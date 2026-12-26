@@ -1201,6 +1201,11 @@ it('views one date of a series: with its own times, else with those the series g
   expect(eventView('cal', series)?.changed_dates).toEqual({ '20261221T090000Z': '2026-12-22T15:00:00Z' });
   expect(eventView('cal', item('a', { series_start: '2026-12-14', series_end: '2026-12-16', all_day: true }), '20261228')).toMatchObject({ start: '2026-12-28', end: '2026-12-30' });
   expect(eventView('cal', series, 'no date')).toBeUndefined();
+  // One date of somebody else's series that they called off, and the others.
+  const meeting = { organizer: 'pat@y.test', mine: false, ended: false, mark: false, answer: '', guests: [] };
+  const called = { ...series, meeting, overrides: { '20261221T090000Z': { ...series.overrides!['20261221T090000Z'], cancelled: true as const } } };
+  expect(eventView('cal', called, '20261221T090000Z')?.cancelled).toBe(true);
+  expect(eventView('cal', called, '20261228T090000Z')?.cancelled).toBe(false);
 });
 
 // A calendar whose key is replaced while its entries are read: they open only with the newer record.

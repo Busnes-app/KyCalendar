@@ -63,11 +63,13 @@ export interface Waiting {
   later?: true;
 }
 export interface InboxItem { id: string; method: string; uid: string; skeleton: string; envelope_record: string; sealed?: string;
-  mail_from?: string; proof?: string; message_id?: string; inbox_key_version?: number; inbox_key_hash?: string; created_at?: string }
+  mail_from?: string; proof?: string; message_id?: string; inbox_key_version?: number; inbox_key_hash?: string; created_at?: string;
+  /** Krotri Mail's signature over a part that came by mail; the client core checks it. */
+  signed?: { key_version: number; arrived_at: number; signature: string } }
 /** `date`: only this date of a series is called off, by its occurrence key. */
 export interface GuestChange extends Mailing { body?: EventBody; cancel?: true; date?: string; guests: string[]; notTold: string[] }
-/** `date`: the answer is for this date of a series only. */
-type Reply = { answer?: Answer; remove?: true; quiet?: true; date?: string };
+/** `date`: the answer is for this date of a series only. `undo`: takes back what a cancellation by mail marked. */
+type Reply = { answer?: Answer; remove?: true; undo?: true; quiet?: true; date?: string };
 
 export interface GuestData {
   /** Who has the address. Without `mail` nobody outside this organization is looked for (undefined). */
@@ -488,7 +490,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
         const dates = unanswered(invite.answer) ? [undefined] : (invite.dates ?? []).filter((d) => unanswered(d.answer)).map((d) => d.date);
         return dates.flatMap((date) => {
           const event = host.view(c.id, item, date);
-          if (!event) return [];
+          if (!event || event.cancelled) return [];
           // A series is over after its last date. An all-day event is over at midnight here, not at midnight in UTC.
           const last = event.repeat?.freq && !date ? event.last_end : event.end;
           const end = last === undefined ? Infinity : event.all_day ? parseLocal(last).getTime() : Date.parse(last);
@@ -628,5 +630,5 @@ const BY_MAIL: Outside = { mail: true, told: () => true };
 /** What one pass over several messages reads only once. */
 type Found = GuestLookups & { pins?: ReturnType<typeof readPins> };
 
-const input = ({ answer, remove, quiet, date }: Reply) =>
-  ({ ...(date ? { Date: date } : {}), ...(answer ? { Answer: answer } : {}), ...(remove ? { Remove: true } : {}), ...(quiet ? { Quiet: true } : {}) });
+const input = ({ answer, remove, undo, quiet, date }: Reply) =>
+  ({ ...(date ? { Date: date } : {}), ...(answer ? { Answer: answer } : {}), ...(remove ? { Remove: true } : {}), ...(undo ? { Undo: true } : {}), ...(quiet ? { Quiet: true } : {}) });

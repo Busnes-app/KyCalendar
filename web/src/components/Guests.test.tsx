@@ -514,6 +514,7 @@ describe('being invited', () => {
       [says({ answerable: false }), 'because nobody has proven who sent it', 'Answer in the mail itself.', ['Add without answering', 'Dismiss without answering']],
       [says({ outcome: 'update', missing: undefined }), 'sent a change of this event', 'Nobody has proven who wrote this. The mail names pat@y.test as its sender.', ['Yes', 'Maybe', 'No', 'Change it in my calendar', 'Dismiss without answering']],
       [says({ outcome: 'cancel', missing: undefined }), 'cancelled this event', 'Nobody has proven who wrote this.', ['Cross it out', 'Dismiss']],
+      [says({ outcome: 'cancel', missing: undefined, date: '20991012T090000Z' }), 'cancelled only this date', 'Nobody has proven who wrote this.', ['Cross out this date', 'Dismiss']],
       [says({ outcome: 'cancel', event: event(undefined, { title: '' }) }, 'Cancelled event'), 'cancelled this event', "It isn't in your calendar", ['Dismiss']],
       [says({ outcome: 'beside', organizer: 'zoe@y.test' }), 'From pat@y.test, by mail', "Calendar can't add it", ['Dismiss without answering']],
       [says({ outcome: 'beside', missing: undefined }), 'From pat@y.test, by mail', 'Your calendar keeps the event as it is.', ['Dismiss without answering']],
@@ -569,6 +570,39 @@ describe('being invited', () => {
     expect(screen.getByRole('note').textContent).toContain('Answer in the mail itself. What you choose here is only for you.');
     click('No');
     await waitFor(() => expect(other.answer).toHaveBeenCalledWith(by(false), { answer: 'DECLINED', quiet: true }));
+  });
+
+  it('says who cancelled by mail, and takes the mark back with one click', async () => {
+    const by = (extra: Partial<SealedInvite>, more: Partial<EventInfo> = {}) =>
+      event(invite({ mine: false, organizer: pat, by_mail: true, answerable: true, guests: [], ...extra }), { editable: false, cancelled: true, ...more });
+    const all = source(), whole = by({ ended: true, undo: true });
+    const { onDone } = dialog(all, { event: whole });
+    expect(screen.getByText('Cancelled.').parentElement!.textContent).toBe('Cancelled. This event was called off.');
+    expect(screen.getByText(/^Cancelled by e-mail by/).textContent).toBe('Cancelled by e-mail by pat@y.test.');
+    click('Undo');
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(vi.mocked(all.answer).mock.calls).toEqual([[whole, { undo: true, quiet: true }]]);
+    cleanup();
+    const date = '20991012T090000Z', weekly: Partial<EventInfo> = { recurring: true, repeat: { freq: 'weekly' }, rule: 'FREQ=WEEKLY', recurrence_id: date };
+    const one = source(), single = by({ answer: 'ACCEPTED', undo_dates: [date] }, weekly);
+    dialog(one, { event: single });
+    expect(screen.getByText('Cancelled.').parentElement!.textContent).toBe('Cancelled. This date was called off.');
+    expect(screen.getByRole('group', { name: 'Your answer for all dates' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Your answer for this date' })).toBeNull(); // nothing to come to
+    click('Undo');
+    await waitFor(() => expect(one.answer).toHaveBeenCalledWith(single, { undo: true, quiet: true, date }));
+    cleanup();
+    // Another date than the cancelled one, and an event that its organizer here called off: nothing to undo.
+    for (const ev of [by({ undo_dates: ['20991019T090000Z'] }, { ...weekly, cancelled: false }), by({ ended: true, by_mail: undefined })]) {
+      dialog(source(), { event: ev });
+      expect(screen.queryByText(/^Cancelled by e-mail/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+      cleanup();
+    }
+    // In somebody else's calendar only its owner takes it back.
+    dialog(source(), { event: whole, calendars: [{ ...cals[0], role: 'reader' }] });
+    expect(screen.getByText(/^Cancelled by e-mail by/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 
   it('lets the organizer set the answer of a guest outside only', async () => {

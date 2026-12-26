@@ -24,7 +24,17 @@ import (
 
 const testCell, pat = "eu-central-1", "pat@partner.example"
 
-// pinKyPost pins a test key for testCell, and returns what opens mail sealed to it.
+// arrivals is the test key KyPost signs what arrives with, its version 9 in the pins.
+var arrivals = func() *hybridsig.PrivateKey {
+	a, b := sha256.Sum256([]byte("test-only kypost arrival key A")), sha256.Sum256([]byte("test-only kypost arrival key B"))
+	k, err := hybridsig.FromSeeds(a[:], b[:])
+	if err != nil {
+		panic(err)
+	}
+	return k
+}()
+
+// pinKyPost pins test keys for testCell, and returns what opens mail sealed to it.
 func pinKyPost(t *testing.T) func(wireMessage, contentkey.KyPostMail) (ics, record string) {
 	t.Helper()
 	a, b := sha256.Sum256([]byte("test-only kypost release key A")), sha256.Sum256([]byte("test-only kypost release key B"))
@@ -37,16 +47,20 @@ func pinKyPost(t *testing.T) func(wireMessage, contentkey.KyPostMail) (ics, reco
 		t.Fatal(err)
 	}
 	at := func(d time.Duration) []byte { return []byte(fmt.Sprint(time.Now().Add(d).Unix())) }
-	rec, err := contentkey.NewRecord(contentkey.TypeKyPostKey, testCell, []byte("7"), key.PublicKey(), at(-time.Hour), at(24*time.Hour*30))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := rec.Sign(contentkey.SignerRef{Kind: contentkey.SignerKyPostRelease, ID: "test-release-1"}, rel); err != nil {
-		t.Fatal(err)
+	record := func(typ, version string, public []byte) []string {
+		rec, err := contentkey.NewRecord(typ, testCell, []byte(version), public, at(-time.Hour), at(24*time.Hour*30))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Sign(contentkey.SignerRef{Kind: contentkey.SignerKyPostRelease, ID: "test-release-1"}, rel); err != nil {
+			t.Fatal(err)
+		}
+		return []string{base64.StdEncoding.EncodeToString(rec.Encode())}
 	}
 	pins, err := contentkey.ParseKyPostPins(mustJSON(t, map[string]any{"format": contentkey.KyPostPinFormat, "cells": map[string]any{testCell: map[string]any{
 		"release_keys": map[string]string{"test-release-1": base64.StdEncoding.EncodeToString(rel.Public().Bytes())},
-		"sending_keys": []string{base64.StdEncoding.EncodeToString(rec.Encode())}}}}))
+		"sending_keys": record(contentkey.TypeKyPostKey, "7", key.PublicKey()),
+		"arrival_keys": record(contentkey.TypeKyPostArrivalKey, "9", arrivals.Public().Bytes())}}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +108,21 @@ func (g *guest) mailed(object, method, from, proof string) {
 		g.t.Fatal(err)
 	}
 	g.inbox = append(g.inbox, in)
+}
+
+// signed has KyPost sign g's newest message.
+func (g *guest) signed() {
+	g.t.Helper()
+	in := &g.inbox[len(g.inbox)-1]
+	at := uint64(in.CreatedAt.Unix())
+	sig, err := contentkey.SignKyPostArrival(arrivals, contentkey.KyPostArrival{KyPostInbound: contentkey.KyPostInbound{Cell: testCell, Org: "org-a", Account: g.m.id, From: in.MailFrom,
+		Method: in.Method, EventID: in.MessageID, InboxKeyVersion: in.InboxKeyVersion, InboxKeyHash: in.InboxKeyHash, Proof: in.Proof}, KeyVersion: 9, Mailbox: g.m.id + "@example.test", ArrivedAt: at}, in.Sealed)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if err := json.Unmarshal(mustJSON(g.t, map[string]any{"signed": map[string]any{"key_version": 9, "mailbox": g.m.id + "@example.test", "arrived_at": at, "signature": sig}}), in); err != nil {
+		g.t.Fatal(err)
+	}
 }
 
 func (g *guest) guestAt(address string) map[string]any {
@@ -163,6 +192,15 @@ func TestAnswersByMailInTheModule(t *testing.T) {
 	}
 	if g := alice.guestAt(pat); g["answer"] != "TENTATIVE" {
 		t.Fatalf("set by hand: %v", g)
+	}
+	time.Sleep(2100 * time.Millisecond) // later than what she set
+	reply("ACCEPTED", contentkey.ProofSender)
+	alice.signed()
+	if body := alice.do(fileInboxItem, alice.newest(guestRequest{Auto: true, Cell: testCell}), 0); !body.GuestsUnchanged || len(body.Messages) != 0 {
+		t.Fatalf("a signed answer: %+v", body)
+	}
+	if g := alice.guestAt(pat); g["answer"] != "ACCEPTED" || g["answer_by"] != skeleton.AnswerMail {
+		t.Fatalf("filed by itself: %v", g)
 	}
 	// An answer to somebody else, passed on by a guest who knows the UID.
 	alice.mailed("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:"+lunch+"\r\nDTSTAMP:20301201T090000Z\r\nORGANIZER:mailto:zoe@example.org\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:"+
@@ -246,4 +284,59 @@ func TestInvitationNobodyProved(t *testing.T) {
 	r.Quiet = true
 	alice.do(answerGuests, r, 0)
 	is(t, "for themselves", alice.meeting(), map[string]any{"answer": "ACCEPTED"})
+}
+
+// A cancellation KyPost signed for crosses the event out, or one date, by itself, and one click takes that back.
+func TestSignedCancellationInTheModule(t *testing.T) {
+	defer wipeAccount()
+	pinKyPost(t)
+	alice := newTown(t, "alice").people["alice"]
+	const date = "20301217T090000Z"
+	mail := func(method, line string, seq int) {
+		alice.mailed(fmt.Sprintf("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:%s\r\nBEGIN:VEVENT\r\nUID:%s\r\nDTSTAMP:20261201T09000%dZ\r\nSEQUENCE:%d\r\n%s\r\nSUMMARY:SECRET demo\r\nORGANIZER:mailto:%s\r\nATTENDEE:mailto:alice@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+			method, lunch, seq, seq, line, pat), method, pat, contentkey.ProofSender)
+		alice.signed()
+	}
+	const series = "DTSTART:20301210T090000Z\r\nDTEND:20301210T100000Z\r\nRRULE:FREQ=WEEKLY;COUNT=3"
+	in := func(r guestRequest) guestRequest { r.Cell = testCell; return alice.newest(r) }
+	own := func() map[string]any {
+		all, _ := alice.view()["overrides"].(map[string]any)
+		one, _ := all[date].(map[string]any)
+		return one
+	}
+
+	mail("REQUEST", series, 0)
+	if out := alice.try(fileInboxItem, in(guestRequest{Auto: true})); out["ask"] != true {
+		t.Fatalf("an invitation filed by itself: %v", out)
+	}
+	alice.do(fileInboxItem, in(guestRequest{Unconfirmed: true}), 0)
+
+	mail("CANCEL", "RECURRENCE-ID:20301217T090000Z\r\nDTSTART:20301217T090000Z", 1)
+	is(t, "one date", alice.try(openInboxItem, in(guestRequest{})), map[string]any{"outcome": "cancel", "date": date})
+	alice.do(fileInboxItem, in(guestRequest{Auto: true}), 0)
+	if m := alice.meeting(); own()["cancelled"] != true || own()["title"] != "SECRET demo" || m["ended"] != false || m["undo"] != nil || !reflect.DeepEqual(m["undo_dates"], []any{date}) {
+		t.Fatalf("one date crossed out: %v %v", own(), m)
+	}
+	if out := alice.try(answerGuests, guestRequest{Answer: "ACCEPTED", Quiet: true, Date: date, Cell: testCell}); out["problem"] != "event_ended" {
+		t.Fatalf("an answer for it: %v", out)
+	}
+	if out := alice.try(answerGuests, guestRequest{Undo: true, Answer: "ACCEPTED", Cell: testCell}); out["body"] != nil {
+		t.Fatalf("both at once: %v", out)
+	}
+	if body := alice.do(answerGuests, guestRequest{Undo: true, Date: date, Cell: testCell}, 0); len(body.Messages) != 0 {
+		t.Fatalf("somebody was told: %+v", body)
+	}
+	if m := alice.meeting(); own() != nil || m["undo_dates"] != nil {
+		t.Fatalf("taken back: %v %v", own(), m)
+	}
+
+	mail("CANCEL", series, 2)
+	alice.do(fileInboxItem, in(guestRequest{Auto: true}), 0)
+	is(t, "all of it", alice.meeting(), map[string]any{"ended": true, "undo": true, "mark": false})
+	alice.do(answerGuests, guestRequest{Undo: true, Cell: testCell}, 0)
+	is(t, "all of it, taken back", alice.meeting(), map[string]any{"ended": false, "undo": nil})
+	mail("CANCEL", series, 2)
+	if out := alice.try(fileInboxItem, in(guestRequest{Auto: true})); out["drop"] != true {
+		t.Fatalf("the same once more: %v", out)
+	}
 }

@@ -175,6 +175,10 @@ func (c *Collection) meeting(o *OpenedItem) (map[string]any, error) {
 	if mailed, answerable := clientitip.ByMail(cp.State); mailed {
 		m["by_mail"], m["answerable"] = true, answerable
 	}
+	whole, dates := clientitip.Crossed(cal, cp.State)
+	if whole {
+		m["undo"] = true
+	}
 	guests := []any{}
 	if m["mine"] == true {
 		gs, err := clientitip.Guests(cp.Base, cp.State)
@@ -194,6 +198,13 @@ func (c *Collection) meeting(o *OpenedItem) (map[string]any, error) {
 	m["guests"] = guests
 	if own := ownDates(cal, c.self); m["mine"] == false && len(own) > 0 {
 		m["dates"] = own
+	}
+	if len(dates) > 0 {
+		undo := make([]any, len(dates))
+		for i, d := range dates {
+			undo[i] = d
+		}
+		m["undo_dates"] = undo
 	}
 	return m, nil
 }

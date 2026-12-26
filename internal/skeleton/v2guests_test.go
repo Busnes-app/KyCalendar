@@ -46,6 +46,27 @@ func TestGuestsEncoding(t *testing.T) {
 	if err := DecodeGuests(longer, &s); err != nil || s.Instance("").Guests[0].Told != ToldOutside || s.Instance("").Guests[0].Invited != 2 {
 		t.Fatalf("a guest by mail doesn't come back: %v", err)
 	}
+	// What later clients keep as well: a colleague's invitation, and the key that signed an answer's arrival. A
+	// state without them keeps its bytes.
+	kept := guestState()
+	kept[0].Guests[0].Told, kept[0].Guests[0].Invited = ToldInside, 2
+	kept[0].Guests[1].Earlier = &GuestAnswer{PartStat: "DECLINED", By: AnswerMail, Key: 7}
+	b, err := EncodeGuests(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = nil
+	if err := DecodeGuests(b, &s); err != nil || s[0].Guests[0].Invited != 2 || s[0].Guests[0].Told != ToldInside ||
+		*s[0].Guests[1].Earlier != *kept[0].Guests[1].Earlier {
+		t.Fatalf("a colleague's invitation or an answer's key doesn't come back: %+v, %v", s, err)
+	}
+	if again, _ := EncodeGuests(s); !bytes.Equal(again, b) {
+		t.Fatal("they don't round-trip byte for byte")
+	}
+	kept[0].Guests[0].Invited, kept[0].Guests[1].Earlier = 0, guestState()[0].Guests[1].Earlier
+	if same, _ := EncodeGuests(kept); !bytes.Equal(same, enc) {
+		t.Fatal("a colleague whose invitation isn't known has other bytes than before")
+	}
 	if none, err := EncodeGuests(State{{RecurrenceID: "", Moved: 1}, {RecurrenceID: "x"}}); none != nil || err != nil {
 		t.Fatalf("no guests: %x, %v", none, err)
 	}
@@ -74,7 +95,10 @@ func TestGuestsEncoding(t *testing.T) {
 		"a number with a zero":       g(guest("a", bindB(v("01", "0", "m")), nil)),
 		"an unknown answer":          g(guest("a", nil, bindB([]byte("MAYBE"), nil, nil))),
 		"told in an unknown way":     g(bindB([]byte("a"), nil, nil, nil, nil, []byte("fax"), []byte("1"))),
-		"a colleague written out":    g(bindB([]byte("a"), nil, nil, nil, nil, []byte(ToldInside), []byte("1"))),
+		"a colleague with a zero":    g(bindB([]byte("a"), nil, nil, nil, nil, []byte(ToldInside), []byte("0"))),
+		"an answer's key of zero":    g(guest("a", nil, bindB([]byte("ACCEPTED"), nil, []byte(AnswerMail), []byte("0")))),
+		"a key without mail":         g(guest("a", nil, bindB([]byte("ACCEPTED"), nil, []byte(AnswerUnconfirmed), []byte("1")))),
+		"an answer of five":          g(guest("a", nil, bindB([]byte("ACCEPTED"), nil, []byte(AnswerMail), []byte("1"), nil))),
 		"told without a version":     g(bindB([]byte("a"), nil, nil, nil, nil, []byte(ToldOutside))),
 		"a version without a number": g(bindB([]byte("a"), nil, nil, nil, nil, []byte(ToldOutside), nil)),
 		"an unknown source":          g(guest("a", nil, bindB([]byte("ACCEPTED"), nil, []byte("server")))),

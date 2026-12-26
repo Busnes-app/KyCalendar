@@ -26,7 +26,7 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
   SAS, build-pinned KyPost keys), `v2meta.go` (P6: sealed calendar metadata, one calendar-level part, and the server's shape
   check `CalendarMetaVersion`), `v2booking.go` (P6, EE14: the booking hold, booker copy and
   booker mail payload, and the server's shape check `BookingParts`), `v2kypost.go` (P5: the release pin file `kypost-pins.json` (`KyPostPinFile`, written by `cmd/kycalendar-kypost-keys`),
-  `ParseKyPostPins`/`ReleaseKyPostPins`, `SealKyPostMail` for external iMIP, `OpenKyPostInbound` for mail KyPost sealed at its edge), `v2slots.go` (P2 slot descriptor chains and the slots a new
+  `ParseKyPostPins`/`ReleaseKyPostPins`, `SealKyPostMail` for external iMIP, `OpenKyPostInbound` for mail KyPost sealed at its edge), `v2arrival.go` (KyPost's arrival keys from the same pin file and `VerifyArrival`, the one place that says whether an arriving part's `proof` counts; no caller learns why it doesn't), `v2slots.go` (P2 slot descriptor chains and the slots a new
   account key version may reach), `v2pins.go` (P2 pin store: sealed deltas and checkpoints, the
   join, trust decisions), `v2pins_plan.go` (`PlanPinChoice`: the owner's confirmation of one pinned identity after a key change, a `contact-choice` over the current candidate root with `choice` evidence; `PlanPinContacts`: first-use contact pins the
   web-keyring signer may sign; a changed identity key becomes a second candidate and so a

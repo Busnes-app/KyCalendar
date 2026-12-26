@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
+
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
 )
@@ -103,6 +105,22 @@ type SealedInbound struct {
 	InboxKeyVersion uint64 `json:"inbox_key_version"`
 	InboxKeyHash    string `json:"inbox_key_hash"`
 	Sealed          []byte `json:"sealed"`
+	// Signed is nil for a part KyPost didn't sign. The server checks its form and hands on what the
+	// account's client needs: only that can judge it, by the keys its build pins (contentkey.VerifyArrival).
+	Signed *SignedArrival `json:"signed,omitempty"`
+}
+
+// SignedArrival is KyPost's signature over a part and its arrival (contentkey.KyPostArrival).
+type SignedArrival struct {
+	KeyVersion uint64 `json:"key_version"`
+	Mailbox    string `json:"mailbox"`
+	ArrivedAt  uint64 `json:"arrived_at"` // Unix seconds
+	Signature  []byte `json:"signature"`
+}
+
+func plainAddress(s string) bool {
+	a, ok := itip.ParseAddress("mailto:" + s)
+	return ok && a.Email() == s
 }
 
 // UnmarshalJSON takes the contract's body and nothing else: an unknown field, another version or a
@@ -114,12 +132,12 @@ func (in *SealedInbound) UnmarshalJSON(b []byte) error {
 	if err := d.Decode((*plain)(in)); err != nil {
 		return err
 	}
-	from, ok := itip.ParseAddress("mailto:" + in.From)
-	switch {
-	case !ok || from.Email() != in.From, in.Version != SealedVersion, in.InboxKeyVersion == 0, len(in.InboxKeyHash) != 64,
+	switch s := in.Signed; {
+	case !plainAddress(in.From), in.Version != SealedVersion, in.InboxKeyVersion == 0, len(in.InboxKeyHash) != 64,
 		len(in.Skeleton) == 0, len(in.Sealed) == 0,
 		in.Method != itip.MethodRequest && in.Method != itip.MethodCancel && in.Method != itip.MethodReply,
-		in.Proof != contentkey.ProofSender && in.Proof != contentkey.ProofSenderPartly && in.Proof != contentkey.ProofProvider:
+		in.Proof != contentkey.ProofSender && in.Proof != contentkey.ProofSenderPartly && in.Proof != contentkey.ProofProvider,
+		s != nil && (s.KeyVersion == 0 || !plainAddress(s.Mailbox) || s.ArrivedAt == 0 || len(s.Signature) != hybridsig.SignatureBytes):
 		return errors.New("kypost: not a sealed inbound body of this version")
 	}
 	return nil

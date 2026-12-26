@@ -64,6 +64,8 @@ type guestRequest struct {
 	// answerGuests and fileInboxItem (clientitip.AnswerEdit), and setGuestAnswer
 	Answer        string
 	Remove, Quiet bool
+	// Undo: answerGuests takes back what a cancellation by mail marked, everywhere or on Date.
+	Undo bool
 
 	Inbox inboxItem
 	// Auto: no person asked for it. Unconfirmed: they did, knowing that nobody can say who sent it.
@@ -84,6 +86,12 @@ type inboxItem struct {
 	InboxKeyVersion uint64    `json:"inbox_key_version"`
 	InboxKeyHash    string    `json:"inbox_key_hash"`
 	CreatedAt       time.Time `json:"created_at"`
+	// Signed is what KyPost signed it with, nil when it signed nothing.
+	Signed *struct {
+		KeyVersion uint64 `json:"key_version"`
+		ArrivedAt  uint64 `json:"arrived_at"`
+		Signature  []byte `json:"signature"`
+	} `json:"signed"`
 }
 
 // guestWork is one operation's opened inputs.
@@ -516,14 +524,15 @@ func discardGuests(in [][]byte) (any, error) {
 	return w.finish(plan, skeleton.Holder, err)
 }
 
-// answerGuests answers with, or removes, the account's stored copy of somebody else's event.
+// answerGuests answers with, or removes, the account's stored copy of somebody else's event, or takes the mark of a
+// cancellation by mail off it.
 func answerGuests(in [][]byte) (any, error) {
 	w, err := openGuests(in)
 	if err != nil {
 		return nil, err
 	}
 	defer w.close()
-	if w.opened == nil || (w.req.Answer == "" && !w.req.Remove) || w.req.Date != "" && w.req.Remove {
+	if w.opened == nil || (w.req.Answer == "" && !w.req.Remove && !w.req.Undo) || w.req.Date != "" && w.req.Remove {
 		return nil, errInput
 	}
 	// The answer is sealed with the event's text, under the newest key: text that isn't the holder's would
@@ -545,7 +554,7 @@ func (w *guestWork) answer(object []byte, state skeleton.State, src skeleton.Sou
 			return w.refused(refused)
 		}
 	}
-	plan, err := w.env.PlanAnswer(clientitip.AnswerEdit{Object: object, State: state, Answer: r.Answer, Remove: r.Remove, Quiet: r.Quiet, Date: r.Date})
+	plan, err := w.env.PlanAnswer(clientitip.AnswerEdit{Object: object, State: state, Answer: r.Answer, Remove: r.Remove, Quiet: r.Quiet, Date: r.Date, Undo: r.Undo})
 	return w.finish(plan, src, err)
 }
 
@@ -685,14 +694,14 @@ func openInboxItem(in [][]byte) (any, error) {
 
 // fileInboxItem files a message from the scheduling inbox in this calendar: a guest's answer on the
 // account's own event, or somebody's invitation or cancellation, with an answer if there is one. It does
-// by itself (Auto) only what a remembered person signed, and never brings back what ended.
+// by itself (Auto) only what a remembered person signed or KyPost proved the sender of, and never brings back what ended.
 func fileInboxItem(in [][]byte) (any, error) {
 	w, err := openGuests(in)
 	if err != nil {
 		return nil, err
 	}
 	defer w.close()
-	if w.req.Auto && (w.req.Answer != "" || w.req.Remove || w.req.Unconfirmed) || w.req.Date != "" {
+	if w.req.Auto && (w.req.Answer != "" || w.req.Remove || w.req.Unconfirmed) || w.req.Date != "" || w.req.Undo {
 		return nil, errInput // a person's decisions; and a message is answered for all dates
 	}
 	if w.req.Inbox.MailFrom != "" {

@@ -134,7 +134,7 @@ function facts(item: PersonalItem, kind: ItemKind): [string, string][] {
   add('Notes', item.notes);
   for (const [key, own] of Object.entries(item.overrides ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))) {
     const { on, times } = changed(item, key, own);
-    add(`Changed on ${on}`, [...times, own.title, own.location, own.notes].filter(Boolean).join('\n'));
+    add(`${own.cancelled ? 'Cancelled' : 'Changed'} on ${on}`, [...times, own.title, own.location, own.notes].filter(Boolean).join('\n'));
   }
   return out;
 }

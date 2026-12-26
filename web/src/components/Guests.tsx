@@ -524,6 +524,13 @@ export function guestParts(data: GuestData) {
       await data.answer(event, value === 'remove' ? { remove: true, quiet } : { answer: value, quiet, ...(date ? { date } : {}) });
       onDone();
     }, value === 'remove' ? 'Could not remove the event' : 'Could not send your answer');
+    // What a cancellation by mail marked: the whole event, or only the date on the screen.
+    const day = !invite.undo && event.recurrence_id && invite.undo_dates?.includes(event.recurrence_id) ? event.recurrence_id : undefined;
+    const undo = () => act.act(async () => {
+      setLast(undefined);
+      await data.answer(event, { undo: true, quiet: true, ...(day ? { date: day } : {}) });
+      onDone();
+    }, 'Could not undo this');
     const [asking, setAsking] = useState(false);
     if (own && invite.mine) {
       const waiting = invite.guests.some((g) => deliveries.of(g)?.state === 'pending');
@@ -546,6 +553,12 @@ export function guestParts(data: GuestData) {
       <>
         {repeats && <p>{repeats}</p>}
         <p>Organized by <bdi>{shownText(invite.organizer)}</bdi></p>
+        {(invite.undo || day) && (
+          <div className="kc-actions">
+            <p>Cancelled by e-mail by <bdi>{shownText(invite.organizer)}</bdi>.</p>
+            {own && !event.origin && <button type="button" className="btn-secondary btn-sm" aria-disabled={act.busy} onClick={() => void undo()}>Undo</button>}
+          </div>
+        )}
         {invite.by_mail ? (
           <p role="note"><strong>Not confirmed.</strong> This came by ordinary mail.{answers && (invite.answerable ? ' ' + MAILED_ANSWER : ' ' + NO_ANSWER + ' What you choose here is only for you.')}</p>
         ) : !invite.signed_by && <p role="note"><strong>Not confirmed.</strong> We can't tell who sent this.{answers && ' Your answer goes to the address above. Answer only if you expected this.'}</p>}
@@ -556,7 +569,7 @@ export function guestParts(data: GuestData) {
             {ANSWERS.map(([value, label]) => <button key={value} type="button" className="btn-secondary kc-answer" aria-pressed={invite.answer === value} aria-disabled={act.busy} onClick={() => void answer(value)}>{label}</button>)}
           </div>
         )}
-        {answers && repeats && event.recurrence_id && (
+        {answers && repeats && event.recurrence_id && !event.cancelled && (
           <div className="kc-actions" role="group" aria-label="Your answer for this date">
             <span className="kc-hint">Only this date:</span>
             {ANSWERS.map(([value, label]) => <button key={value} type="button" className="btn-secondary kc-answer" aria-pressed={answerOn(invite, event.recurrence_id) === value} aria-disabled={act.busy} onClick={() => void answer(value, event.recurrence_id)}>{label}</button>)}
@@ -619,7 +632,7 @@ export function guestParts(data: GuestData) {
             w.outcome === 'one_date' ? <p>{from} answered for one date. Open the mail.</p>
               : w.outcome === 'history' ? <p>{answered}. {w.missing ? "It doesn't belong to an invitation of yours." : "It doesn't count for your invitation as it is now."} Nothing in your calendar was changed.</p>
                 : <><p>{answered}</p>{unproven('sent this answer')}{!w.current && <p className="kc-hint">It may be about an earlier time or place.</p>}</>
-          ) : cancelled ? <><p>{from} cancelled this event{w.missing && ". It isn't in your calendar."}</p>{!w.missing && unproven('wrote this')}</>
+          ) : cancelled ? <><p>{from} cancelled {w.date ? 'only this date' : 'this event'}{w.missing && ". It isn't in your calendar."}</p>{!w.missing && unproven('wrote this')}</>
             : w.outcome === 'beside' ? <><p>From {from}, by mail</p><p className="kc-hint">{w.missing ? "Calendar can't add it: it isn't addressed to you, or it isn't from the event's organizer. Open the mail." : 'Your calendar keeps the event as it is.'}</p></>
               : w.outcome === 'update' ? <><p>{from} sent a change of this event</p>{unproven('wrote this')}</>
                 : <><p>{from} invites you{w.outcome === 'again' && <strong> again</strong>}, by mail</p><p role="note"><strong>Not confirmed.</strong>{w.answerable && ' Nobody has proven who sent this. Add it only if you expected it.'}</p></>}
@@ -629,7 +642,7 @@ export function guestParts(data: GuestData) {
           {(act.error.refused || act.error.text) && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void give(last, true)}>Save “{saying(last)}” without telling them</button></p>}
           <div className="kc-actions">
             {w.kind === 'answer' && w.outcome === 'offered' && file('Accept as current answer')}
-            {w.kind === 'invitation' && (cancelled ? !w.missing && file('Cross it out') : w.outcome === 'update' ? file('Change it in my calendar') : w.outcome !== 'beside' && file('Add without answering'))}
+            {w.kind === 'invitation' && (cancelled ? !w.missing && file(w.date ? 'Cross out this date' : 'Cross it out') : w.outcome === 'update' ? file('Change it in my calendar') : w.outcome !== 'beside' && file('Add without answering'))}
             {dismiss}
           </div>
         </li>

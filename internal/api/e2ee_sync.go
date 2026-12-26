@@ -800,6 +800,8 @@ type e2eeInboxView struct {
 	Proof           string `json:"proof,omitempty"`
 	InboxKeyVersion uint64 `json:"inbox_key_version,omitempty"`
 	InboxKeyHash    string `json:"inbox_key_hash,omitempty"`
+	// Signed is KyPost's signature over the message and its arrival (filedSignature). The client checks it.
+	Signed json.RawMessage `json:"signed,omitempty"`
 }
 
 func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
@@ -844,6 +846,7 @@ func (s *Server) handleE2EEListInbox(w http.ResponseWriter, r *http.Request) {
 			Proof:           it.Proof,
 			InboxKeyVersion: it.InboxKeyVersion,
 			InboxKeyHash:    it.InboxKeyHash,
+			Signed:          json.RawMessage(it.Signed),
 		}
 	}
 	page := map[string]any{"items": out}

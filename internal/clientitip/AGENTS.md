@@ -102,12 +102,19 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     and in no other way (`byMail`); what was encrypted until now never goes out as mail by itself
     (`outside_test.go`). KyPost refuses an answer to an invitation nobody proved, so none is planned
     (`mailUnrecorded`, `ErrNoRecord`).
-  - What came by mail (`mailed.go`) changes nothing without the person's decision, whatever `Proof` says: nobody
-    signed it with a key this module can check. Offered are only an answer from a guest last told by mail
-    (`ToldOutside`) who gave no signed answer (`TestMailedAnswerForAColleague`), and a change or cancellation from
-    who invited by mail, addressed to this account and newer than what the copy holds. The rest is history. An
-    accepted answer is the organizer's word (`AnswerOrganizer`), for the series or the one date it names, and about
-    the version it answered: a date moved since stays unanswered (`TestSingleDatesByMail`). An event from a signed invitation is never touched.
+  - What came by mail (`mailed.go`): `Proof` counts only under KyPost's signature (`Env.proven`: the build's arrival
+    key, this account's own address, the sealed bytes), and so does the arrival it names. With `sender` proven, two
+    things are filed without a question. An answer about the event or date as it is, start included if it names one
+    (`TestProvenAnswerFilesItself`), as `AnswerMail`. And a cancellation (`Invitation.Proven`), which only marks
+    (`TestProvenCancellationMarks`). Both keep the key's version. New and changed invitations always wait for the person.
+  - Only an answer from a guest last told by mail (`ToldOutside`) who gave no signed answer counts or is offered
+    (`TestMailedAnswerForAColleague`), and only a change or cancellation from who invited by mail, addressed to this
+    account and newer than what the copy holds. The rest is history. An answer the organizer accepts is their word
+    (`AnswerOrganizer`), for the series or the one date it names, and about the version it answered: a date moved
+    since stays unanswered (`TestSingleDatesByMail`). An event from a signed invitation is never touched.
+  - Marks (`marks.go`): the message keeps what it marked (`Message.Marked`), and `AnswerEdit.Undo` puts exactly that
+    back and keeps the message, so the same or an older cancellation marks nothing again. A signed message for the
+    event replaces them (`TestSignedMessageReplacesMarks`).
 - Every safety rule has a test that fails with the rule reverted (the PR records the run).
 
 ## Verification

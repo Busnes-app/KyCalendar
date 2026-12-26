@@ -688,6 +688,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 67, Name: "subscription_feed_mark", SQLite: subscriptionFeedMark, Postgres: subscriptionFeedMark},
 	{Version: 68, Name: "org_export_revision", SQLite: orgExportRevision, Postgres: orgExportRevision, PostgresLockTimeout: "5s"},
 	{Version: 69, Name: "guests_by_mail", SQLite: guestsByMail, Postgres: guestsByMail, PostgresLockTimeout: "5s"},
+	{Version: 70, Name: "signed_arrivals", SQLite: signedArrivals, Postgres: signedArrivals, PostgresLockTimeout: "5s"},
 }
 
 // The revision whose answer admits export-only sign-ins of an org KyIdentity suspended
@@ -717,6 +718,10 @@ const guestsByMail = `ALTER TABLE scheduling_outbox ADD COLUMN class TEXT NOT NU
 ALTER TABLE scheduling_outbox ADD COLUMN event_uid TEXT NOT NULL DEFAULT '';
 ALTER TABLE scheduling_inbox ADD COLUMN inbox_key_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE scheduling_inbox ADD COLUMN proof TEXT NOT NULL DEFAULT '';`
+
+// signed is KyPost's signature over a mailed message and its arrival, as JSON (key_version, arrived_at, signature), empty
+// for one without. The server stores it and never judges it.
+const signedArrivals = `ALTER TABLE scheduling_inbox ADD COLUMN signed TEXT NOT NULL DEFAULT '';`
 
 // digest is what a message about an event with guests was, kept after its content is gone, so that its
 // ID used again for another message is noticed. Empty for every other row, and such a row never passes

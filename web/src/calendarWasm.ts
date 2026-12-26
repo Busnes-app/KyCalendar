@@ -36,7 +36,7 @@ export interface PersonalItemView {
   alone?: boolean;
   // A changed occurrence's own text, its own times where they read, and the end the series gave it, by occurrence key.
   overrides?: Record<string, { title: string; notes: string; location: string;
-    start?: string; end?: string; all_day?: boolean; zone?: string; floating?: boolean; was_end?: string }>;
+    start?: string; end?: string; all_day?: boolean; zone?: string; floating?: boolean; was_end?: string; cancelled?: true }>;
   // An imported item's import key (a digest of its source form), kept sealed with it.
   import_key?: string;
   /** A task's fields as the Tasks API answers them (times UTC); absent when it does not read. */
@@ -68,6 +68,8 @@ export interface SealedInvite {
   dates?: { date: string; answer: string }[];
   /** Somebody outside invited this account by ordinary mail. Krotri Mail takes an answer to them only if `answerable`. */
   by_mail?: true; answerable?: boolean;
+  /** Cancelled by mail, the whole event or these dates by occurrence key: the user can take the mark back. */
+  undo?: true; undo_dates?: string[];
 }
 /** Somebody as their served identity says. `trust`: seen first, remembered, compared, or another one than remembered. */
 export interface GuestPerson { account: string; email: string; safetyNumber: string; head: string; trust: 'new' | 'known' | 'verified' | 'changed';
@@ -90,7 +92,7 @@ export type GuestResult = {
   kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed' | 'mail'; from?: GuestPerson; mailFrom?: string; current?: boolean; answerable?: boolean;
   outcome?: 'new' | 'update' | 'again' | 'cancel' | 'old' | 'beside' | MailAnswerOutcome; organizer?: string; timesOnly?: boolean; event?: PersonalItemView;
   guest?: string; answer?: string; old?: boolean;
-  /** The occurrence key of the only date an answer is for. */
+  /** The occurrence key of the only date an answer or a cancellation is for. */
   date?: string;
 };
 /** A sealed object to PUT, or `delete` when an occurrence delete left nothing: delete the object. */

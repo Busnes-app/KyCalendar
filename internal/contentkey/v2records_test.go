@@ -59,6 +59,8 @@ func sampleRecords(t testing.TB) ([]Record, func(SignerRef) (*hybridsig.PublicKe
 		signed(t, mustRecord(t, TypePins, tOrg, s(tAccount), u(1), emptyList, hb(hashOf("n"))), dev, d1),
 		signed(t, mustRecord(t, TypeKyPostKey, "us-east-2", u(1), kemPub(t, 0x24), u(1796000000), u(1830000000)),
 			releaseRef, sigKey(t, 0x77)),
+		signed(t, mustRecord(t, TypeKyPostArrivalKey, "us-east-2", u(1), identityKey(t, 0x25), u(1796000000), u(1830000000)),
+			releaseRef, sigKey(t, 0x77)),
 	}
 	return recs, keys
 }

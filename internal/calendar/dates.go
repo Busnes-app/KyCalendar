@@ -46,3 +46,11 @@ func SameTimes(a, b *ical.Component) bool {
 	return errX == nil && errY == nil && x.allDay == y.allDay && x.floating == y.floating &&
 		x.start.Equal(y.start) && x.endAt(x.start).Equal(y.endAt(y.start))
 }
+
+// SameStart reports whether a and b start at the same instant, or on the same day if both are all-day, in whatever
+// form each is written. A start in a zone nobody here knows is the same as none.
+func SameStart(a, b *ical.Component) bool {
+	x, errX := spanOf(a, time.UTC)
+	y, errY := spanOf(b, time.UTC)
+	return errX == nil && errY == nil && !x.unknown && !y.unknown && x.allDay == y.allDay && x.floating == y.floating && x.start.Equal(y.start)
+}

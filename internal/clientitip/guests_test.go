@@ -25,6 +25,8 @@ type desk struct {
 	p    *person
 	env  *Env
 	copy Copy
+
+	kypost *testKyPost // withPat's
 }
 
 // office is people of one organization, each with everybody else's key pinned.

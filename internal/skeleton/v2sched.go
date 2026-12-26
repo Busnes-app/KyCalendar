@@ -41,11 +41,24 @@ func NextDTStamp(now time.Time, lastSent *Pair) time.Time {
 }
 
 // Message is the last message a copy applied: bind(SEQUENCE, DTSTAMP, message ID, method,
-// skeleton hash).
+// skeleton hash), with bind(…, key, marked) as two more only where there is one of them.
 type Message struct {
 	Pair
 	MessageID, Method string
 	SkeletonHash      []byte
+	// Key is the version of the key with which Krotri Mail signed the arrival of an unsigned message that was
+	// filed on its word. 0: none.
+	Key uint64
+	// Marked is what an unsigned CANCEL crossed out on the copy, for taking that back. Empty: nothing, or it was
+	// taken back.
+	Marked []Mark
+}
+
+// Mark is one event of a copy that was marked as cancelled.
+type Mark struct {
+	RecurrenceID string // "" for the event itself or the whole series
+	Status       string // the STATUS it had, "" for none
+	Added        bool   // the series had no entry for this date before
 }
 
 // ReplyState is one attendee's last signed and unsigned reply pair on the organizer's copy.
@@ -133,22 +146,54 @@ func encMessage(m *Message) []byte {
 	if m == nil {
 		return nil
 	}
-	return bindB(strconv.AppendUint(nil, m.Sequence, 10), []byte(m.DTStamp.UTC().Format(dtstampLayout)), []byte(m.MessageID), []byte(m.Method), m.SkeletonHash)
+	f := [][]byte{encUint(m.Sequence), []byte(m.DTStamp.UTC().Format(dtstampLayout)), []byte(m.MessageID), []byte(m.Method), m.SkeletonHash}
+	if m.Key != 0 || len(m.Marked) > 0 {
+		var ms [][]byte
+		for _, k := range m.Marked {
+			ms = append(ms, bindB([]byte(k.RecurrenceID), []byte(k.Status), encFlag(k.Added)))
+		}
+		f = append(f, encUint(m.Key), bindB(ms...))
+	}
+	return bindB(f...)
 }
 
 func decMessage(b []byte) (*Message, error) {
 	if len(b) == 0 {
 		return nil, nil
 	}
-	f, err := unbindN(b, 5)
-	if err != nil {
+	f, err := unbindN(b, -1)
+	if err != nil || len(f) != 5 && len(f) != 7 {
 		return nil, ErrState
 	}
 	p, err := pairOf(f[0], f[1])
 	if err != nil || len(f[2]) == 0 || len(f[3]) == 0 || len(f[4]) != 32 {
 		return nil, ErrState
 	}
-	return &Message{*p, string(f[2]), string(f[3]), f[4]}, nil
+	m := &Message{Pair: *p, MessageID: string(f[2]), Method: string(f[3]), SkeletonHash: f[4]}
+	if len(f) == 5 {
+		return m, nil
+	}
+	if m.Key, err = decUint(f[5]); err != nil {
+		return nil, err
+	}
+	ms, err := unbindN(f[6], -1)
+	if err != nil || m.Key == 0 && len(ms) == 0 {
+		return nil, ErrState
+	}
+	seen := map[string]bool{}
+	for _, e := range ms {
+		t, err := unbindN(e, 3)
+		if err != nil || seen[string(t[0])] {
+			return nil, ErrState
+		}
+		seen[string(t[0])] = true
+		k := Mark{RecurrenceID: string(t[0]), Status: string(t[1])}
+		if k.Added, err = decFlag(t[2]); err != nil {
+			return nil, err
+		}
+		m.Marked = append(m.Marked, k)
+	}
+	return m, nil
 }
 
 // EncodeState is the sorted list of bind(RECURRENCE-ID, signed, unsigned, sent, replies,

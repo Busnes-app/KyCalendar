@@ -103,7 +103,7 @@ export function toEventInfo(calendarID: string, item: Omit<PersonalItem, 'partsV
     ...(item.rule ? { rule: item.rule } : {}), ...(item.last_end ? { last_end: item.last_end } : {}),
     ...(!item.unreadable && item.overrides && Object.keys(item.overrides).length > 0
       ? { changed_dates: Object.fromEntries(Object.entries(item.overrides).map(([key, d]) => [key, d.start ?? ''])) } : {}),
-    ...(invite ? { invite, cancelled: invite.ended } : {}),
+    ...(invite ? { invite, cancelled: invite.ended || own?.cancelled === true } : {}),
     ...(item.origin && !item.unreadable ? { origin: item.origin } : {}),
     ...(own && !item.unreadable && !item.alone ? { series_text: { title: item.title, description: item.notes, location: item.location ?? '' } } : {}),
   };
