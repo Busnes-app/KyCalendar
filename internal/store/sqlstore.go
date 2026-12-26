@@ -1176,8 +1176,18 @@ var grantTables = []string{"sessions", "mfa_challenges", "device_pairings", "app
 
 // revokeGrants deletes every session, MFA challenge, device pairing and app password of userID.
 func (u *userStore) revokeGrants(ctx context.Context, tx *sql.Tx, userID string) error {
+	return u.store.revokeGrants(ctx, tx, userID, time.Time{})
+}
+
+// revokeGrants with an until spares what was made after it. KyIdentity's clock said until and this server's
+// made created_at, so what was made within a minute after goes too. A challenge has no time and always goes.
+func (s *SQLStore) revokeGrants(ctx context.Context, tx *sql.Tx, userID string, until time.Time) error {
 	for _, table := range grantTables {
-		if _, err := tx.ExecContext(ctx, u.store.rebind("DELETE FROM "+table+" WHERE user_id = ?"), userID); err != nil {
+		q, args := "DELETE FROM "+table+" WHERE user_id = ?", []any{userID}
+		if !until.IsZero() && table != "mfa_challenges" {
+			q, args = q+" AND created_at <= ?", append(args, until.UTC().Add(time.Minute))
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(q), args...); err != nil {
 			return err
 		}
 	}
@@ -1577,21 +1587,25 @@ func (u *userStore) RevokeSCIMUser(ctx context.Context, scope SCIMScope, id stri
 }
 
 func (u *userStore) RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error {
-	return u.revokeSSOUser(ctx, userID, deactivate, nil, false)
+	return u.revokeSSOUser(ctx, userID, deactivate, nil, false, time.Time{})
+}
+
+func (u *userStore) EndSSOSignIns(ctx context.Context, userID string, until time.Time) error {
+	return u.revokeSSOUser(ctx, userID, false, nil, false, until)
 }
 
 func (u *userStore) RevokeErasedSSOUser(ctx context.Context, userID string) error {
-	return u.revokeSSOUser(ctx, userID, true, nil, true)
+	return u.revokeSSOUser(ctx, userID, true, nil, true, time.Time{})
 }
 
 func (u *userStore) EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error {
-	return u.revokeSSOUser(ctx, userID, true, &at, false)
+	return u.revokeSSOUser(ctx, userID, true, &at, false, time.Time{})
 }
 
 // revokeSSOUser: at is set for a removal by the directory (EndSSOUser), which deactivates; erased is
-// RevokeErasedSSOUser. A deletion or an erasure frees the username: the directory gives it to the next
+// RevokeErasedSSOUser; until is EndSSOSignIns's. A deletion or an erasure frees the username: the directory gives it to the next
 // person at once.
-func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder, erased bool) error {
+func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder, erased bool, until time.Time) error {
 	tx, err := u.store.beginTx(ctx)
 	if err != nil {
 		return err
@@ -1624,8 +1638,8 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 	switch {
 	case erased:
 		set += ", username = 'removed:' || id, display_name = '', email = ''"
-	case at != nil && at.Deleted: // people still see the name they knew
-		set += ", display_name = CASE WHEN display_name = '' AND username <> 'removed:' || id THEN username ELSE display_name END, username = 'removed:' || id"
+	case at != nil && at.Deleted: // people still see the name they knew, or the calendar address; never what the person signed in with
+		set += ", display_name = CASE WHEN display_name = '' THEN email ELSE display_name END, username = 'removed:' || id"
 	}
 	args = append(args, userID)
 	if at != nil && !at.Deleted && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
@@ -1648,7 +1662,7 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 			return err
 		}
 	}
-	if err := u.revokeGrants(ctx, tx, userID); err != nil {
+	if err := u.store.revokeGrants(ctx, tx, userID, until); err != nil {
 		return err
 	}
 	// While the account is inactive every app is told so. After an activation these sign-ins have only expired.
@@ -1823,6 +1837,54 @@ func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayNa
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, displayName, address string, tokenAt int64) (string, error) {
+	tx, err := u.store.lockedTx(ctx, "user-names") // two people can't be given one address side by side
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	// The write comes before the reads: on SQLite a second process that wrote in between would fail it.
+	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = COALESCE(NULLIF(?, ''), display_name), updated_at = ?
+ WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id`), displayName, time.Now().UTC(), userID)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", ErrNotFound
+	}
+	if tokenAt != 0 {
+		var older int // the directory has spoken since: its own write follows ResumeSSOUser's, so it wins either way
+		if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND email <> '' AND pause_signed >= ?`), userID, tokenAt).Scan(&older); err != nil {
+			return "", err
+		}
+		if older > 0 {
+			address = ""
+		}
+	}
+	var taken error
+	if address != "" {
+		var others int
+		if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE LOWER(email) = LOWER(?) AND id <> ? AND username <> 'removed:' || id`), address, userID).Scan(&others); err != nil {
+			return "", err
+		}
+		if others > 0 {
+			address, taken = "", ErrAddressTaken
+		}
+	}
+	if address != "" {
+		if _, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET email = ? WHERE id = ?`), address, userID); err != nil {
+			return "", err
+		}
+	}
+	if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT email FROM users WHERE id = ?`), userID).Scan(&address); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return address, taken
 }
 
 func (u *userStore) SetRole(ctx context.Context, actor Actor, userID, role string) error {
