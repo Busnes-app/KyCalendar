@@ -178,6 +178,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 			"code":  "personal_group_grants_exist",
 			"count": count,
 		})
+	case errors.Is(err, store.ErrAddressChanged):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "The key bundle names another address than your account has", "code": "address_changed"})
 	case errors.Is(err, store.ErrDeviceRevoked):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device has been revoked", "code": "device_revoked"})
 	case errors.Is(err, store.ErrEventHasGuests):

@@ -1301,6 +1301,11 @@ func (e *e2eeStore) insertChainRecordTx(ctx context.Context, tx *sql.Tx, org Org
 	if err := e.chainRoom(rec.Type, use, seq); err != nil {
 		return contentkey.Record{}, err
 	}
+	if kind == "bundle" {
+		if err := e.checkBundleAddressTx(ctx, tx, scopeID, string(rec.Field("email"))); err != nil {
+			return contentkey.Record{}, err
+		}
+	}
 	h := rec.Hash()
 	if kind == "pins" {
 		if len(sealed) == 0 || akv == 0 {
@@ -1323,6 +1328,20 @@ VALUES (?, 'pins', ?, ?, ?, ?, ?, ?)`), scopeID, seq, h[:], raw, sealed, akv, no
 		return contentkey.Record{}, err
 	}
 	return rec, nil
+}
+
+// checkBundleAddressTx refuses, in multi-tenant mode, a bundle that names another address than its account has.
+// It takes no lock on the account: an address that changes just after is one that changed after the bundle.
+func (e *e2eeStore) checkBundleAddressTx(ctx context.Context, tx *sql.Tx, userID, email string) error {
+	var mode, address string
+	if err := tx.QueryRowContext(ctx, e.q(`SELECT COALESCE((SELECT value FROM server_settings WHERE key = ?), ''), email FROM users WHERE id = ?`),
+		TenancySetting, userID).Scan(&mode, &address); err != nil {
+		return err
+	}
+	if mode != "single" && !strings.EqualFold(email, address) {
+		return ErrAddressChanged
+	}
+	return nil
 }
 
 // validateSlotWrite is shared by insert-only setup and all slot/chain upserts.
