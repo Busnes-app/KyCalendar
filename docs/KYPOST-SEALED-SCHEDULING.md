@@ -87,9 +87,13 @@ when it ended with "OK".
   `new.json` the new one), and give the result to `check` with the new pin file:
 
   ```
-  jq -s --arg cell <cell> '.[1].cells[$cell] as $add | if ($add|length)==0 then error("no keys for " + $cell)
-    else .[0].cells[$cell] += $add | .[0] end' has.json new.json > merged.json
+  (umask 077; set -C; jq -s --arg cell <cell> '.[1].cells[$cell] as $add |
+    if ($add|length)==0 then error("no keys for " + $cell)
+    else .[0].cells[$cell] += $add | .[0] end' has.json new.json > merged.json)
   ```
+
+  All three files hold secrets. `merged.json` is made with mode 0600, and the command stops if there is one
+  already. KyPost's file keeps that mode, readable by KyPost's user alone. Delete the working copies afterwards.
 
 - `new` writes a pin file with its own cell alone. Join it with the pins of the other cells; for the same
   cell the new entry takes the old one's place:
