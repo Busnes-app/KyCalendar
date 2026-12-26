@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -144,6 +145,14 @@ func (s *Server) handleSealedInbound(w http.ResponseWriter, r *http.Request) {
 	item := &store.SchedulingInboxItem{ID: "inb_" + uuid.NewString(), UserID: u.ID, Method: in.Method, UID: o.UID,
 		RecurrenceID: skeletonRID(cal), MessageID: syncauth.FromRequest(r).EventID, Skeleton: sk, Sealed: in.Sealed, Provenance: "mail",
 		MailFrom: in.From, InboxKeyVersion: v, InboxKeyHash: in.InboxKeyHash, Proof: in.Proof}
+	if in.Signed != nil {
+		signed, err := json.Marshal(in.Signed)
+		if err != nil {
+			s.writeError(w, http.StatusInternalServerError, "Internal error")
+			return
+		}
+		item.Signed = string(signed)
+	}
 	switch err := s.store.E2EE().PutSchedulingInbox(r.Context(), org, item); {
 	case errors.Is(err, store.ErrQuotaExceeded):
 		s.retryKyPost(r)

@@ -15,8 +15,15 @@ import (
 )
 
 type sealedExamples struct {
-	Payload struct{ Body json.RawMessage }
-	Inbound struct{ Body json.RawMessage }
+	Payload  struct{ Body json.RawMessage }
+	Inbound  struct{ Body json.RawMessage }
+	Arrivals struct {
+		Signed  map[string]struct{ Signed json.RawMessage }
+		Refused []struct {
+			Name   string
+			Signed json.RawMessage
+		}
+	}
 	Answers struct {
 		Final, Again []struct {
 			Status        int
@@ -157,6 +164,48 @@ func TestSealedInboundIsStrict(t *testing.T) {
 			t.Errorf("%s is taken", name)
 		}
 	}
+}
+
+// KyPost's signature over an arrival is taken whole or not at all, and the server doesn't judge it.
+func TestSealedInboundWithASignature(t *testing.T) {
+	ex := readExamples(t)
+	take := func(signed json.RawMessage) (*SignedArrival, error) {
+		m := asMap(t, ex.Inbound.Body)
+		m["signed"] = signed
+		b, _ := json.Marshal(m)
+		var in SealedInbound
+		err := json.Unmarshal(b, &in)
+		return in.Signed, err
+	}
+	for name, s := range ex.Arrivals.Signed {
+		got, err := take(s.Signed)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if again, _ := json.Marshal(got); !bytes.Equal(canonical(t, again), canonical(t, s.Signed)) {
+			t.Errorf("%s: %s", name, again)
+		}
+	}
+	if len(ex.Arrivals.Signed) == 0 || len(ex.Arrivals.Refused) == 0 {
+		t.Fatal("no examples")
+	}
+	signature := asMap(t, ex.Arrivals.Signed["the older of two keys"].Signed)["signature"].(string)
+	for _, r := range ex.Arrivals.Refused {
+		if _, err := take(bytes.Replace(r.Signed, []byte(`"$"`), []byte(`"`+signature+`"`), 1)); err == nil {
+			t.Errorf("%s is taken", r.Name)
+		}
+	}
+	if got, err := take(json.RawMessage("null")); got != nil || err != nil {
+		t.Errorf("null: %+v, %v", got, err)
+	}
+}
+
+func canonical(t *testing.T, raw []byte) []byte {
+	b, err := json.Marshal(asMap(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // The two questions: their bodies, their answers, and what a refusal is.

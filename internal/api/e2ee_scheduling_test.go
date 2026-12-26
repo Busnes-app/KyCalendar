@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
@@ -656,6 +657,7 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 		"DTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:" + p5Marker + "\r\nORGANIZER:mailto:pat@partner.example\r\n" +
 		"ATTENDEE:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	skel := cutSkeleton(t, object, "REQUEST")
+	var signed map[string]any
 	inbound := func(eventID string, version uint64) (*httptest.ResponseRecorder, contentkey.KyPostInbound, []byte) {
 		f := w.mailFields(w.bob, "pat@partner.example", "REQUEST", eventID)
 		f.InboxKeyVersion = version
@@ -664,8 +666,18 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := mailBody("bob", f, skel, ct)
+		if signed != nil {
+			body["signed"] = signed
+		}
 		return signedPost(t, w.srv, "/api/itip/inbound", kypost.EventInbound, eventID, body), f, ct
 	}
+	// A signature that says nothing in particular: the server hands it on as it came, and judges only its form.
+	signed = map[string]any{"key_version": 7, "mailbox": "bob@example.com", "arrived_at": 1798280105, "signature": []byte("short")}
+	if r, _, _ := inbound("kypost-inbound-form", w.bob.dev.InboxVer); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "bad_body") {
+		t.Fatalf("half a signature: %d %s", r.Code, r.Body.String())
+	}
+	signature := bytes.Repeat([]byte("s"), hybridsig.SignatureBytes)
+	signed["signature"] = signature
 	if r, _, _ := inbound("kypost-inbound-old", w.bob.dev.InboxVer+1); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "stale_key") {
 		t.Fatalf("an old key: %d %s", r.Code, r.Body.String())
 	}
@@ -680,6 +692,14 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 		t.Fatalf("bob's inbox: %+v", items)
 	}
 	noMarkerIn(t, "the filed mail", items[0].Skeleton)
+	var arrival kypost.SignedArrival
+	if err := json.Unmarshal([]byte(items[0].Signed), &arrival); err != nil || arrival.KeyVersion != 7 || arrival.Mailbox != "bob@example.com" ||
+		arrival.ArrivedAt != 1798280105 || !bytes.Equal(arrival.Signature, signature) {
+		t.Fatalf("the signature: %s, %v", items[0].Signed, err)
+	}
+	if r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox", nil, nil); !strings.Contains(r.Body.String(), `"signed":`+items[0].Signed) {
+		t.Fatalf("the inbox bob's browser reads: %s", r.Body.String())
+	}
 	// What the server filed is all bob's client needs to open it, and only bob's key opens it.
 	f := contentkey.KyPostInbound{Cell: fields.Cell, Org: string(p5Org), Account: items[0].UserID, From: items[0].MailFrom, Method: items[0].Method,
 		EventID: items[0].MessageID, InboxKeyVersion: items[0].InboxKeyVersion, InboxKeyHash: items[0].InboxKeyHash, Proof: items[0].Proof}

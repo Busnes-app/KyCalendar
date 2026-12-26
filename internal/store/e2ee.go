@@ -137,6 +137,8 @@ type SchedulingInboxItem struct {
 	InboxKeyVersion uint64
 	InboxKeyHash    string
 	Proof           string
+	// Signed is KyPost's signature over it and its arrival, as JSON (kypost.SignedArrival), "" for none.
+	Signed string
 }
 
 // InboxCursor is where a page of the inbox ended.
@@ -2189,7 +2191,7 @@ func (e *e2eeStore) listInbox(ctx context.Context, userID string, after *InboxCu
 	if after != nil {
 		from, args = ` AND (created_at > ? OR (created_at = ? AND id > ?))`, append(args, after.CreatedAt.UTC(), after.CreatedAt.UTC(), after.ID)
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version, inbox_key_hash, proof
+	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version, inbox_key_hash, proof, signed
 FROM scheduling_inbox WHERE user_id = ?`+from+` ORDER BY created_at ASC, id ASC LIMIT ?`), append(args, limit)...)
 	if err != nil {
 		return nil, err
@@ -2200,7 +2202,7 @@ FROM scheduling_inbox WHERE user_id = ?`+from+` ORDER BY created_at ASC, id ASC 
 		var it SchedulingInboxItem
 		var iv int64
 		if err := rows.Scan(&it.ID, &it.UserID, &it.SenderID, &it.Method, &it.UID, &it.RecurrenceID, &it.MessageID,
-			&it.Skeleton, &it.EnvelopeRecord, &it.Sealed, &it.Provenance, &it.CreatedAt, &it.MailFrom, &iv, &it.InboxKeyHash, &it.Proof); err != nil {
+			&it.Skeleton, &it.EnvelopeRecord, &it.Sealed, &it.Provenance, &it.CreatedAt, &it.MailFrom, &iv, &it.InboxKeyHash, &it.Proof, &it.Signed); err != nil {
 			return nil, err
 		}
 		it.InboxKeyVersion = uint64(iv)
@@ -2279,7 +2281,8 @@ func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *Sch
 		return ErrInvalidParts // a version is a small counter; the column is signed
 	}
 	dbKeyVersion := int64(keyVersion)
-	if item.MessageID == "" || len(item.Skeleton)+len(item.EnvelopeRecord)+len(item.Sealed) > calendar.MaxObjectSize {
+	size := len(item.Skeleton) + len(item.EnvelopeRecord) + len(item.Sealed) + len(item.Signed) // inboxBytes
+	if item.MessageID == "" || size > calendar.MaxObjectSize {
 		return ErrInvalidParts // nothing larger than an object it would be filed as
 	}
 	if item.EnvelopeRecord == nil {
@@ -2327,14 +2330,13 @@ func (e *e2eeStore) PutSchedulingInbox(ctx context.Context, org OrgID, item *Sch
 FROM scheduling_inbox WHERE user_id = ?`), item.UserID).Scan(&n, &mail, &mailBytes); err != nil {
 			return struct{}{}, err
 		}
-		size := int64(len(item.Skeleton) + len(item.EnvelopeRecord) + len(item.Sealed))
-		if n >= MaxSchedulingInbox || (item.SenderID == "" && (mail >= MaxInboxMail || mailBytes+size > MaxInboxMailBytes)) {
+		if n >= MaxSchedulingInbox || (item.SenderID == "" && (mail >= MaxInboxMail || mailBytes+int64(size) > MaxInboxMailBytes)) {
 			return struct{}{}, ErrQuotaExceeded
 		}
-		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO scheduling_inbox (id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version, inbox_key_hash, proof)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, message_id) DO NOTHING`),
+		if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO scheduling_inbox (id, user_id, sender_id, method, uid, recurrence_id, message_id, skeleton, envelope_record, sealed, provenance, created_at, mail_from, inbox_key_version, inbox_key_hash, proof, signed)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, message_id) DO NOTHING`),
 			item.ID, item.UserID, item.SenderID, item.Method, item.UID, item.RecurrenceID, item.MessageID,
-			item.Skeleton, item.EnvelopeRecord, item.Sealed, item.Provenance, item.CreatedAt, item.MailFrom, dbKeyVersion, item.InboxKeyHash, item.Proof); err != nil {
+			item.Skeleton, item.EnvelopeRecord, item.Sealed, item.Provenance, item.CreatedAt, item.MailFrom, dbKeyVersion, item.InboxKeyHash, item.Proof, item.Signed); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()

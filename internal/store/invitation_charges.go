@@ -16,7 +16,7 @@ import (
 )
 
 // inboxBytes is one scheduling_inbox row's bytes.
-const inboxBytes = `LENGTH(skeleton) + LENGTH(envelope_record) + COALESCE(LENGTH(sealed), 0)`
+const inboxBytes = `LENGTH(skeleton) + LENGTH(envelope_record) + COALESCE(LENGTH(sealed), 0) + LENGTH(signed)`
 
 // FoldResealAllowance is how much larger than the delivered inbox item a filed copy may be and
 // still be charged to its sender: a client re-seals the content under the calendar key and
