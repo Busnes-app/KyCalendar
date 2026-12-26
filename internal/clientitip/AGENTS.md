@@ -63,9 +63,27 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     names no guest is refused: whoever was meant would be told.
   - A guest gets only `guestProps`, a CANCEL no text and nobody else's address. The same filter is applied to
     what arrives, time zones and parameters included. At most `MaxGuestText` (40 KB) and `itip.MaxGuests`.
-  - A series is one event: every message carries its rule and deleted dates (`RRULE`, `EXDATE`) under one version
-    number, and there is one answer for all dates (`TestWholeSeries`). Refused (`ErrRepeats`): single dates changed
-    (`RECURRENCE-ID`), and what `calendar.Shareable` doesn't take, on both sides.
+  - A series is one event: every message of the organizer carries its rule, its deleted dates and every date changed
+    on its own (`RRULE`, `EXDATE`, `RECURRENCE-ID`) under one version number (`TestWholeSeries`). Refused
+    (`ErrRepeats`, `ErrEnvelope`): what `calendar.ShareableSeries` doesn't take and a date with other guests than
+    the rest (`itip.OneList`), on both sides.
+  - An answer is for the series or for one date, never both: a REPLY has exactly one component. The state keeps one
+    per date (`State.Instance(rid)`; the versions sent stay on the series), and one for an unchanged date stays
+    there: the other guests aren't told. One that arrives counts if neither the series nor that date moved since
+    the version it names (`AnsweredOn`), else it is `Earlier`. One already filed for a changed date stays
+    for as long as that date's own time, place and status stay, also when the series gets another end or place
+    (`askAgain`, `TestSeriesChangesAroundADate`); for an unchanged date it goes with the series. An answer to
+    the series leaves an answer to a date as it is.
+    Known limit: an answer to a changed date that crosses a change of the series is filed as `Earlier`, though
+    that date is what it was. The guest's own copy keeps it, the organizer sees "Said … before" and, for that
+    date, what the guest says to the series. Answering that date again puts it right (same test). An
+    answer for a date the event doesn't have (cancelled, never there) is dropped. A guest's own copy holds
+    their answer to one date as an override, and `SeriesCopy` carries it over an update (`TestSingleDates`,
+    `TestSingleDatesMeet`, `TestSingleDatesByMail`).
+  - An older message that arrives late changes nothing, for one date or the series; the next one, or a
+    reminder, makes good one that never arrived, with the dates cancelled since (`TestSingleDatesOutOfOrder`).
+    The mail to a guest outside puts what was changed last first (`newestFirst`): its text names ten dates
+    at most, and at least one of each kind (`TestMailNamesTheDateItIsAbout`).
   - A changed time or place asks everybody again; an answer to an earlier version is kept beside the one that
     counts, and so is one from before a removal or to an event that was called off (`TestAnswerFromBefore`).
     Somebody invited again after a removal starts over (`TestAnswerFromBeforeARemoval`).
@@ -88,7 +106,8 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     signed it with a key this module can check. Offered are only an answer from a guest last told by mail
     (`ToldOutside`) who gave no signed answer (`TestMailedAnswerForAColleague`), and a change or cancellation from
     who invited by mail, addressed to this account and newer than what the copy holds. The rest is history. An
-    accepted answer is the organizer's word (`AnswerOrganizer`). An event from a signed invitation is never touched.
+    accepted answer is the organizer's word (`AnswerOrganizer`), for the series or the one date it names, and about
+    the version it answered: a date moved since stays unanswered (`TestSingleDatesByMail`). An event from a signed invitation is never touched.
 - Every safety rule has a test that fails with the rule reverted (the PR records the run).
 
 ## Verification

@@ -1193,6 +1193,16 @@ it('has no view of an event whose times no browser can show', () => {
   }
 });
 
+it('views one date of a series: with its own times, else with those the series gives it', () => {
+  const series = item('a', { series_start: '2026-12-14T09:00:00Z', series_end: '2026-12-14T10:30:00Z',
+    overrides: { '20261221T090000Z': { title: 'Moved', notes: '', location: '', start: '2026-12-22T15:00:00Z', end: '2026-12-22T16:00:00Z' } } });
+  expect(eventView('cal', series, '20261221T090000Z')).toMatchObject({ title: 'Moved', recurrence_id: '20261221T090000Z', start: '2026-12-22T15:00:00.000Z', end: '2026-12-22T16:00:00.000Z' });
+  expect(eventView('cal', series, '20261228T090000Z')).toMatchObject({ title: 'Title a', start: '2026-12-28T09:00:00.000Z', end: '2026-12-28T10:30:00.000Z' });
+  expect(eventView('cal', series)?.changed_dates).toEqual({ '20261221T090000Z': '2026-12-22T15:00:00Z' });
+  expect(eventView('cal', item('a', { series_start: '2026-12-14', series_end: '2026-12-16', all_day: true }), '20261228')).toMatchObject({ start: '2026-12-28', end: '2026-12-30' });
+  expect(eventView('cal', series, 'no date')).toBeUndefined();
+});
+
 // A calendar whose key is replaced while its entries are read: they open only with the newer record.
 const newer = (c: PersonalCalendar): PersonalCalendar => ({ ...c, snapshot: { ...c.snapshot, WrapRecord: 'newer' }, keyVersion: 2 });
 const opensWith = (record: string) => vi.mocked(syncPersonalItems).mockImplementation(async (c, _s, _signal, prior) => {

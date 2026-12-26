@@ -115,6 +115,16 @@ func (g *GuestState) Settle(delivered, failed []string) {
 // Answered files a, an answer that came in, and reports whether it counts for the newest version:
 // the rest is about an earlier time, or can't be trusted, and is only kept to be shown.
 func (g *GuestState) Answered(a GuestAnswer) bool {
+	if !g.heard(a) {
+		g.Earlier = &a
+		return false
+	}
+	g.Answer = &a
+	return a.Sequence >= g.Newest().Since
+}
+
+// heard takes what a proves about the versions, and reports whether it is an answer to the one g has.
+func (g *GuestState) heard(a GuestAnswer) bool {
 	if a.Named && (a.By == "" || a.By == AnswerMail) { // it proves which version arrived
 		if i := slices.IndexFunc(g.Versions, func(v GuestVersion) bool { return v.Sequence == a.Sequence }); i >= 0 {
 			g.arrived(i)
@@ -124,7 +134,6 @@ func (g *GuestState) Answered(a GuestAnswer) bool {
 	// Before a cancellation it was an answer to an invitation that is over, also when a new one followed.
 	over := slices.ContainsFunc(g.Versions, func(v GuestVersion) bool { return v.Cancel && v.Sequence > a.Sequence })
 	if n == nil || !a.Named || a.By == AnswerUnconfirmed || g.Removed || over || a.Sequence > n.Sequence {
-		g.Earlier = &a
 		return false
 	}
 	has := n
@@ -133,12 +142,101 @@ func (g *GuestState) Answered(a GuestAnswer) bool {
 			has = &g.Versions[i] // at most one: arrived drops the older ones
 		}
 	}
-	if a.Sequence < has.Since {
-		g.Earlier = &a
+	return a.Sequence >= has.Since
+}
+
+// A single date of a series has an entry of its own only for what differs from the series: Moved, the version
+// since which its time and place are what they are, and the guests' answers to that date alone. What each guest
+// was sent, and when, stays with the series: every message carries all of it.
+
+// AnsweredOn is Answered for an answer to date rid alone, by a guest of the series. One from before a change of
+// that date, or of the whole series, isn't counted, even for who hasn't got the change yet. For a date with a
+// time and place of its own a change of the series makes no difference, so what was filed before it stays; one
+// that arrives after it is only kept as an earlier one until the guest answers that date again.
+func (s *State) AnsweredOn(rid, address string, a GuestAnswer) bool {
+	g := s.Instance("").Guest(address)
+	heard, newest := g.heard(a), g.Newest()
+	told := g.Told
+	moved := s.Instance("").Moved
+	if newest != nil {
+		moved = max(moved, newest.Since)
+	}
+	in := s.Instance(rid) // g may be a stale pointer from here on
+	d := in.Guest(address)
+	d.Told = told
+	if !heard || a.Sequence < max(moved, in.Moved) {
+		d.Earlier = &a
 		return false
 	}
-	g.Answer = &a
-	return a.Sequence >= n.Since
+	d.Answer = &a
+	return true
+}
+
+// DateMoved records that date rid is at another time or place from version seq on: whoever answered for it is
+// asked again.
+func (s *State) DateMoved(rid string, seq uint64) {
+	in := s.Instance(rid)
+	in.Moved = seq
+	for i := range in.Guests {
+		if g := &in.Guests[i]; g.Answer != nil {
+			g.Earlier, g.Answer = g.Answer, nil
+		}
+	}
+}
+
+// DateGone forgets date rid, which the series doesn't have any more.
+func (s *State) DateGone(rid string) {
+	*s = slices.DeleteFunc(*s, func(in InstanceState) bool { return rid != "" && in.RecurrenceID == rid })
+}
+
+// Uninvited forgets the answers address gave to single dates: a new invitation asks for all of them.
+func (s State) Uninvited(address string) {
+	for i := range s {
+		if s[i].RecurrenceID != "" {
+			s[i].Guests = slices.DeleteFunc(s[i].Guests, func(g GuestState) bool { return g.Address == NormalizeAddress(address) })
+		}
+	}
+}
+
+// Dates are the single dates s has an entry for.
+func (s State) Dates() []string {
+	var out []string
+	for _, in := range s {
+		if in.RecurrenceID != "" {
+			out = append(out, in.RecurrenceID)
+		}
+	}
+	return out
+}
+
+// AnswerOn is what counts of the guest at address for date rid: their answer to that date, else to the series
+// unless the date was moved after it, nil for none. earlier is their last one to that date that doesn't count,
+// and apart reports whether all this is something else than for the series.
+func (s State) AnswerOn(rid, address string) (counts, earlier *GuestAnswer, apart bool) {
+	address = NormalizeAddress(address)
+	var series, date *GuestState
+	var moved uint64
+	for i := range s {
+		for j := range s[i].Guests {
+			if g := &s[i].Guests[j]; g.Address == address && s[i].RecurrenceID == "" {
+				series = g
+			} else if g.Address == address && s[i].RecurrenceID == rid {
+				date = g
+			}
+		}
+		if s[i].RecurrenceID == rid {
+			moved = s[i].Moved
+		}
+	}
+	if date != nil {
+		if earlier = date.Earlier; date.Answer != nil {
+			return date.Answer, earlier, true
+		}
+	}
+	if series != nil && series.Answer != nil && series.Answer.Sequence >= moved {
+		return series.Answer, earlier, earlier != nil
+	}
+	return nil, earlier, earlier != nil || series != nil && series.Answer != nil
 }
 
 // Guest is the guest at address on in, added if new.
@@ -221,13 +319,13 @@ func decAnswer(b []byte) (*GuestAnswer, error) {
 }
 
 // EncodeGuests is s's guests: the sorted list of bind(RECURRENCE-ID, moved, guests) over the
-// instances that have any, guests the sorted list of bind(address, removed, versions, answer,
+// instances that have any and the single dates that were moved, guests the sorted list of bind(address, removed, versions, answer,
 // earlier), with told and invited as two more only for who isn't a colleague, and versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in
 // order. It is nil when there are none.
 func EncodeGuests(s State) ([]byte, error) {
 	var el [][]byte
 	for _, in := range s {
-		if len(in.Guests) == 0 {
+		if len(in.Guests) == 0 && (in.RecurrenceID == "" || in.Moved == 0) {
 			continue
 		}
 		var gs [][]byte
@@ -279,7 +377,7 @@ func DecodeGuests(b []byte, s *State) error {
 			return err
 		}
 		gl, err := decSorted(f[2])
-		if err != nil || len(gl) == 0 {
+		if err != nil || len(gl) == 0 && (in.RecurrenceID == "" || in.Moved == 0) {
 			return ErrState
 		}
 		seen := map[string]bool{}

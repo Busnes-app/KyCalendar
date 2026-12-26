@@ -37,9 +37,8 @@ your Krotri Emergency Kit). In the web app you can:
 - take bookings through booking pages, which seal the visitor's details in their browser. Hosted
   booking stays off until a release pins KyPost's sending key.
 
-Not yet in the browser: sharing a calendar of your own (it comes with a way to stop), group calendars,
-and changing single dates of a repeating event that has
-guests. Also:
+Not yet in the browser: sharing a calendar of your own (it comes with a way to stop) and group calendars.
+Also:
 
 - **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**
   (`AGENTS.md`, Option 2 Cleanup-2), so the phone, app-password and AI-agent sections of this
@@ -59,9 +58,13 @@ guests. Also:
 - **Change or cancel.** Every change asks again who is told. An event with guests is moved in its window,
   not by dragging. A cancelled event stays crossed out until everybody was told; then you can remove it. It
   can't be switched on again: use *Copy as new event*.
-- **Repeating events** are one invitation: guests see how it repeats and answer once, for all dates. A change
-  or a cancellation is for all dates too. An event can't have guests if single dates of it were changed on
-  their own, or if it repeats more than once a day. It has to start on one of its own days, each date can last up to 7 days,
+- **Repeating events** are one invitation: guests see how it repeats, answer for all dates, and can
+  answer differently for the date they opened. The same people are invited to every date. *This event* changes
+  or cancels only the date that is open, and only that date asks again if its time or place changed; a cancelled
+  date disappears from everybody's calendar. *All events* changes or cancels the whole event: another start or
+  another repeat rule puts dates that you had changed or cancelled back, and Calendar says so first. "This and
+  all following" isn't offered. People outside get the whole event again by mail, with the change in words. An
+  event can't have guests if it repeats more than once a day. It has to start on one of its own days, each date can last up to 7 days,
   and at most 500 dates can be left out.
 - **Each guest's line** shows the answer and whether the last message arrived. A message that couldn't be
   delivered within 24 hours is given up; *Send again* sends the event as it is now. *Times only* means that

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/emersion/go-ical"
 
@@ -63,9 +64,9 @@ var outsideProps = map[string]map[string]bool{
 	itip.MethodRequest: requestProps(),
 	itip.MethodCancel: {ical.PropUID: true, ical.PropSequence: true, ical.PropDateTimeStart: true, ical.PropDateTimeEnd: true,
 		ical.PropDuration: true, ical.PropStatus: true, ical.PropSummary: true, ical.PropOrganizer: true,
-		ical.PropRecurrenceRule: true, ical.PropExceptionDates: true},
+		ical.PropRecurrenceRule: true, ical.PropExceptionDates: true}, // the series alone: with it every date is off
 	itip.MethodReply: {ical.PropUID: true, ical.PropSequence: true, ical.PropDateTimeStart: true, ical.PropDateTimeEnd: true,
-		ical.PropDuration: true, ical.PropSummary: true, ical.PropOrganizer: true},
+		ical.PropDuration: true, ical.PropSummary: true, ical.PropOrganizer: true, ical.PropRecurrenceID: true},
 }
 
 // requestProps is guestProps without TRANSP: the mail's text doesn't show it, so the organizer couldn't approve it.
@@ -78,18 +79,23 @@ func requestProps() map[string]bool {
 // forOutside is cal's event for one person outside and nobody else's name: a REQUEST or CANCEL to guest, or
 // guest's own REPLY with answer.
 func forOutside(cal *ical.Calendar, method string, organizer, guest itip.Address, answer string, pair skeleton.Pair) *ical.Calendar {
-	out := onlyProperties(cal, outsideProps[method])
+	if method == itip.MethodCancel {
+		cal = oneEvent(cal, "")
+	}
+	out := onlyProperties(newestFirst(cal), outsideProps[method])
 	out.Props.SetText(ical.PropMethod, method)
 	for _, ev := range events(out) {
 		for name, ps := range ev.Props {
 			for i := range ps {
 				switch name {
-				case ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropExceptionDates, "CONFERENCE":
+				case ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropExceptionDates, ical.PropRecurrenceID, "CONFERENCE":
 				default:
 					ps[i].Params = ical.Params{}
 				}
 			}
-			if name != ical.PropExceptionDates {
+			if name == ical.PropExceptionDates {
+				slices.Reverse(ps) // the last one deleted was added last
+			} else {
 				ev.Props[name] = ps[:1]
 			}
 		}
@@ -115,6 +121,33 @@ func forOutside(cal *ical.Calendar, method string, organizer, guest itip.Address
 			ev.Props.SetText(ical.PropStatus, "CANCELLED")
 		case method == itip.MethodRequest && ev.Props.Get(ical.PropStatus) == nil:
 			ev.Props.SetText(ical.PropStatus, "CONFIRMED")
+		}
+	}
+	return out
+}
+
+// newestFirst is cal with the dates changed last before the others: the mail's text names only so many.
+func newestFirst(cal *ical.Calendar) *ical.Calendar {
+	key := func(c *ical.Component) string {
+		if p := c.Props.Get(ical.PropLastModified); p != nil && ridOf(c) != "" {
+			return p.Value // in UTC, as calendar.EditOne writes it
+		}
+		return ""
+	}
+	series := oneEvent(cal, "")
+	dates := slices.DeleteFunc(slices.Clone(cal.Children), func(c *ical.Component) bool { return slices.Contains(series.Children, c) })
+	slices.Reverse(dates)
+	slices.SortStableFunc(dates, func(a, b *ical.Component) int { return strings.Compare(key(b), key(a)) })
+	series.Children = append(series.Children, dates...)
+	return series
+}
+
+// oneEvent is cal with one of its events, date rid or "" for the series.
+func oneEvent(cal *ical.Calendar, rid string) *ical.Calendar {
+	out := &ical.Calendar{Component: &ical.Component{Name: cal.Name, Props: cal.Props}}
+	for _, c := range cal.Children {
+		if c.Name != ical.CompEvent || ridOf(c) == rid {
+			out.Children = append(out.Children, c)
 		}
 	}
 	return out
@@ -184,15 +217,21 @@ func byMail(in *skeleton.InstanceState) bool {
 	return in.Signed == nil && in.Unsigned != nil && strings.HasPrefix(in.Unsigned.MessageID, mailEvent)
 }
 
-// mailAnswer is the account's answer to an organizer outside, as they get it by mail.
-func (e *Env) mailAnswer(r Recipient, cal *ical.Calendar, self, org itip.Address, pair skeleton.Pair) (*Message, error) {
-	reply := forOutside(cal, itip.MethodReply, org, self, itip.Answer(cal, self), pair)
+// mailAnswer is the account's answer to an organizer outside, for date rid or "" for the series, as they get it by mail.
+func (e *Env) mailAnswer(r Recipient, cal *ical.Calendar, rid string, self, org itip.Address, pair skeleton.Pair) (*Message, error) {
+	reply := forOutside(oneEvent(cal, rid), itip.MethodReply, org, self, itip.AnswerOn(cal, rid, self), pair)
 	raw, _, err := outgoing(reply, itip.MethodReply, self, org)
 	if errors.Is(err, ErrNotMailable) {
 		// Their zone, not ours: the answer is as good without the times.
 		reply.Children = events(reply)
 		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropDuration} {
 			events(reply)[0].Props.Del(name)
+		}
+		if p := events(reply)[0].Props.Get(ical.PropRecurrenceID); p != nil {
+			if t, err := p.DateTime(time.UTC); err == nil && p.Params.Get(ical.ParamTimezoneID) != "" {
+				p.Value = t.UTC().Format("20060102T150405Z")
+			}
+			p.Params.Del(ical.ParamTimezoneID)
 		}
 		raw, _, err = outgoing(reply, itip.MethodReply, self, org)
 	}

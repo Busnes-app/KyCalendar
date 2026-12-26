@@ -44,9 +44,9 @@ export interface EventInfo {
   series_text?: { title: string; description: string; location: string };
   // The series' own all-day status (hosted), which a changed occurrence's may differ from.
   series_all_day?: boolean;
-  // Hosted: a series with guests' own RRULE and when its last date ends (none without end), and whether single
-  // dates of a series were changed on their own.
-  rule?: string; last_end?: string; changed_dates?: true;
+  // Hosted: a series with guests' own RRULE and when its last date ends (none without end), and the dates of a
+  // series that were changed on their own: when each starts now, by occurrence key.
+  rule?: string; last_end?: string; changed_dates?: Record<string, string>;
   // A changed occurrence without its series (hosted): edited and deleted as this occurrence only.
   alone?: boolean;
   // Meetings: status is the PARTSTAT; my_status is set only for an invited viewer who is not the organizer.

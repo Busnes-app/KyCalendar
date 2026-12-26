@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -222,7 +223,7 @@ func TestAnswersByMail(t *testing.T) {
 	offered := func(what string, in MailIn, current bool) {
 		t.Helper()
 		before := alice.outside(patAddr)
-		if a := alice.mailReply(in, false); a.Outcome != MailOffered || a.Current != current || a.Object != nil || a.State != nil || alice.outside(patAddr) != before {
+		if a := alice.mailReply(in, false); a.Outcome != MailOffered || a.Current != current || a.Object != nil || a.State != nil || !reflect.DeepEqual(alice.outside(patAddr), before) {
 			t.Fatalf("%s: %+v", what, a)
 		}
 	}

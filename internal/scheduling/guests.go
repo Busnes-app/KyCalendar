@@ -90,8 +90,10 @@ func (w GuestWrite) Check() (added []itip.Address, err error) {
 		if m.Calendar == nil {
 			continue
 		}
-		if err := whole(m.Calendar); err != nil {
-			return nil, err
+		if m.Method != itip.MethodReply { // checkAnswer reads an answer
+			if err := whole(m.Calendar); err != nil {
+				return nil, err
+			}
 		}
 		if eventUID(m.Calendar) != eventUID(w.Next) {
 			return nil, refuse("bad_message", "A message is about another event", m.To)
@@ -144,15 +146,11 @@ func (w GuestWrite) checkOrganizer(after []itip.Address, told map[itip.Address]b
 	return slices.DeleteFunc(after, func(a itip.Address) bool { return slices.Contains(before, a) }), nil
 }
 
-// checkAnswer checks a write to a copy of organizer's event: at most one REPLY, theirs alone, that
-// says what the copy says. Removing the event (its mark), or calling a copy off that its organizer
-// didn't, answers DECLINED.
+// checkAnswer checks a write to a copy of organizer's event: at most one REPLY, theirs alone, to the event
+// or to one date of it, that says what the copy says there. Any other date whose answer changed has the one to
+// the event. Removing the event (its mark), or calling a copy off that its organizer didn't, answers DECLINED.
 func (w GuestWrite) checkAnswer(organizer itip.Address) error {
-	answer := itip.Answer(w.Next, w.Self)
-	gone := itip.Ended(w.Next) && (w.Filed == itip.MethodCancel || (w.Prev != nil && itip.Ended(w.Prev))) // the organizer called it off
-	if itip.Ended(w.Next) && !gone {
-		answer = "DECLINED"
-	}
+	answered := w.answered()
 	if len(w.NotTold) > 0 && w.NotTold[0] != organizer {
 		return refuse("bad_guest", "Only the organizer is told your answer", w.NotTold[0])
 	}
@@ -167,28 +165,61 @@ func (w GuestWrite) checkAnswer(organizer itip.Address) error {
 			return nil // the organizer is outside; KyPost reads the answer
 		}
 		from, err := itip.Guests(m.Calendar)
-		if err != nil || len(from) != 1 || from[0] != w.Self || itip.Answer(m.Calendar, w.Self) != answer {
+		dates := itip.Dates(m.Calendar)
+		if err != nil || len(from) != 1 || from[0] != w.Self || len(dates) != 1 {
 			return refuse("bad_message", "The answer sent isn't the answer saved", m.To)
+		}
+		said := itip.ReplyAnswer(m.Calendar.Events()[0].Component, w.Self)
+		if said != w.answerOn(dates[0]) {
+			return refuse("bad_message", "The answer sent isn't the answer saved", m.To)
+		}
+		for _, rid := range answered {
+			if rid != dates[0] && (dates[0] != "" || w.answerOn(rid) != said) {
+				return refuse("guest_missing", "Say whether the organizer is told your answer", organizer)
+			}
 		}
 		return nil
 	}
-	if len(w.NotTold) == 1 || gone || answer == "NEEDS-ACTION" {
-		return nil
-	}
-	was := answer // a copy that is new and not from the inbox is a file's, and nobody waits for it
-	if w.Prev != nil {
-		was = itip.Answer(w.Prev, w.Self)
-	} else if w.Filed != "" {
-		was = "NEEDS-ACTION"
-	}
-	if was != answer {
+	if len(w.NotTold) == 0 && len(answered) > 0 {
 		return refuse("guest_missing", "Say whether the organizer is told your answer", organizer)
 	}
 	return nil
 }
 
+// calledOff reports a copy that ends because its organizer called the event off.
+func (w GuestWrite) calledOff() bool {
+	return itip.Ended(w.Next) && (w.Filed == itip.MethodCancel || (w.Prev != nil && itip.Ended(w.Prev)))
+}
+
+// answerOn is the writer's answer to date rid as w saves it: no, when the writer calls the event off.
+func (w GuestWrite) answerOn(rid string) string {
+	if itip.Ended(w.Next) && !w.calledOff() {
+		return "DECLINED"
+	}
+	return itip.AnswerOn(w.Next, rid, w.Self)
+}
+
+// answered are the dates (itip.Dates) w gives the writer's answer to, or changes it on. A copy that is new and
+// not from the inbox is a file's, and nobody waits for it.
+func (w GuestWrite) answered() []string {
+	if (w.Prev == nil && w.Filed == "") || w.calledOff() {
+		return nil
+	}
+	dates := itip.Dates(w.Next)
+	if w.Prev != nil {
+		dates = slices.Compact(slices.Sorted(slices.Values(slices.Concat(dates, itip.Dates(w.Prev)))))
+	}
+	return slices.DeleteFunc(dates, func(rid string) bool {
+		is, was := w.answerOn(rid), "NEEDS-ACTION"
+		if w.Prev != nil {
+			was = itip.AnswerOn(w.Prev, rid, w.Self)
+		}
+		return is == "NEEDS-ACTION" || is == was
+	})
+}
+
 // whole refuses what isn't one event with all its dates: a series goes out whole, by one rule
-// (calendar.Shareable), and single dates changed on their own come later.
+// (calendar.Shareable) and with the single dates changed in it, and has one guest list.
 func whole(cal *ical.Calendar) error {
 	events := 0
 	for _, c := range cal.Children {
@@ -196,16 +227,17 @@ func whole(cal *ical.Calendar) error {
 		case c.Name == ical.CompTimezone:
 		case c.Name != ical.CompEvent:
 			return refuse("bad_event", "Only an event has guests")
-		case c.Props.Get(ical.PropRecurrenceID) != nil:
-			return refuse("event_repeats", "A repeating event with single dates changed can't have guests yet")
-		case !calendar.Shareable(c):
-			return refuse("event_repeats", "An event with guests repeats by one rule, at most once a day and from its first date on, with dates of up to 7 days and at most 500 left out")
-		default:
+		case c.Props.Get(ical.PropRecurrenceID) == nil:
 			events++
 		}
 	}
-	if events != 1 {
+	switch {
+	case events != 1:
 		return refuse("bad_event", "One event at a time")
+	case !calendar.ShareableSeries(cal):
+		return refuse("event_repeats", "An event with guests repeats by one rule, at most once a day and from its first date on, with dates of up to 7 days and at most 500 left out")
+	case !itip.OneList(cal):
+		return refuse("bad_guest", "All dates of an event have the same guests")
 	}
 	return nil
 }

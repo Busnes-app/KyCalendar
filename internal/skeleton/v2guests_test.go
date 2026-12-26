@@ -46,7 +46,7 @@ func TestGuestsEncoding(t *testing.T) {
 	if err := DecodeGuests(longer, &s); err != nil || s.Instance("").Guests[0].Told != ToldOutside || s.Instance("").Guests[0].Invited != 2 {
 		t.Fatalf("a guest by mail doesn't come back: %v", err)
 	}
-	if none, err := EncodeGuests(State{{RecurrenceID: "x", Moved: 1}}); none != nil || err != nil {
+	if none, err := EncodeGuests(State{{RecurrenceID: "", Moved: 1}, {RecurrenceID: "x"}}); none != nil || err != nil {
 		t.Fatalf("no guests: %x, %v", none, err)
 	}
 	g := func(gs ...[]byte) []byte {
@@ -190,5 +190,112 @@ func TestLateAnswers(t *testing.T) {
 	}
 	if len(g.Versions) != maxGuestVersions || g.Newest().Sequence != 22 {
 		t.Fatalf("versions kept: %+v", g.Versions)
+	}
+}
+
+// 1: invited. 2: date d moved. 3: the series moved, d with it.
+func TestAnswersToSingleDates(t *testing.T) {
+	const ben, d, other = "mailto:ben@example.com", "20261218T090000", "20261225T090000"
+	yes := func(seq uint64) GuestAnswer { return GuestAnswer{PartStat: "ACCEPTED", Sequence: seq, Named: true} }
+	no := func(seq uint64) GuestAnswer { return GuestAnswer{PartStat: "DECLINED", Sequence: seq, Named: true} }
+	state := func(seqs ...uint64) *State {
+		s := &State{{Moved: 1, Guests: []GuestState{{Address: ben, Told: ToldInside}}}}
+		for _, seq := range seqs {
+			s.Instance("").Guest(ben).Sent(GuestVersion{Sequence: seq, Since: 1, MessageID: "m" + string(rune('0'+seq))})
+		}
+		return s
+	}
+	check := func(s *State, rid, want, was string, apart bool) {
+		t.Helper()
+		enc, err := EncodeGuests(*s)
+		var back State
+		if err != nil || DecodeGuests(enc, &back) != nil {
+			t.Fatalf("doesn't come back: %v", err)
+		}
+		for _, s := range []State{*s, back} {
+			a, e, own := s.AnswerOn(rid, "mailto:Ben@example.com")
+			got, had := "", ""
+			if a != nil {
+				got = a.PartStat
+			}
+			if e != nil {
+				had = e.PartStat
+			}
+			if got != want || had != was || own != apart {
+				t.Fatalf("%s: %q, before %q, apart %v", rid, got, had, own)
+			}
+		}
+	}
+
+	s := state(1)
+	check(s, d, "", "", false)
+	if !s.AnsweredOn(d, "mailto:Ben@example.com", no(1)) || !s.Instance("").Guests[0].Versions[0].Arrived {
+		t.Fatal("an answer to one date counts, and proves what arrived")
+	}
+	if s.Instance("").Guests[0].Answer != nil {
+		t.Fatal("it became one to the series")
+	}
+	if !s.Instance("").Guest(ben).Answered(yes(1)) {
+		t.Fatal("the answer to the series doesn't count")
+	}
+	check(s, d, "DECLINED", "", true) // not overwritten
+	check(s, other, "ACCEPTED", "", false)
+
+	s.Instance("").Guest(ben).Sent(GuestVersion{Sequence: 2, Since: 1, MessageID: "m2"})
+	s.DateMoved(d, 2)
+	check(s, d, "", "DECLINED", true)
+	check(s, other, "ACCEPTED", "", false)
+	if s.AnsweredOn(d, ben, yes(1)) {
+		t.Fatal("yes to the old time of a date that was moved")
+	}
+	check(s, d, "", "ACCEPTED", true)
+	if !s.AnsweredOn(other, ben, no(1)) || !s.AnsweredOn(d, ben, no(2)) {
+		t.Fatal("answers to what each date is now")
+	}
+	check(s, d, "DECLINED", "ACCEPTED", true)
+	check(s, other, "DECLINED", "", true)
+	for name, a := range map[string]GuestAnswer{"a version never sent": yes(7), "no version": {PartStat: "ACCEPTED"},
+		"not confirmed": {PartStat: "ACCEPTED", Sequence: 2, Named: true, By: AnswerUnconfirmed}} {
+		if s.AnsweredOn(d, ben, a) {
+			t.Fatal(name, "counts")
+		}
+	}
+	check(s, d, "DECLINED", "ACCEPTED", true)
+
+	s.DateGone(d)
+	s.DateGone("")
+	if ds := s.Dates(); len(ds) != 1 || ds[0] != other || len(*s) != 2 {
+		t.Fatalf("after %s went: %v", d, *s)
+	}
+	s.Uninvited(ben)
+	check(s, other, "ACCEPTED", "", false)
+
+	// The whole series moved, or the guest was asked anew, after an answer under way: no date has to say so itself.
+	s = state(1, 2)
+	s.Instance("").Moved = 2
+	if s.AnsweredOn(d, ben, yes(1)) || !s.AnsweredOn(other, ben, yes(2)) {
+		t.Fatal("yes to a date before the series moved")
+	}
+	s = state(1)
+	s.Instance("").Guest(ben).Sent(GuestVersion{Sequence: 2, Since: 2, MessageID: "m2"})
+	if s.AnsweredOn(d, ben, yes(1)) || !s.AnsweredOn(other, ben, yes(2)) {
+		t.Fatal("yes to a date before a new invitation")
+	}
+
+	// Moved before anybody answered: kept, so an answer to the series from before isn't one to it.
+	s = state(1, 2)
+	s.DateMoved(d, 2)
+	s.Instance("").Guest(ben).Answered(yes(1))
+	check(s, d, "", "", true)
+	check(s, other, "ACCEPTED", "", false)
+	s.Instance("").Guest(ben).Answered(yes(2))
+	check(s, d, "ACCEPTED", "", false)
+
+	// Called off for him, and invited again: an answer from before is over.
+	s = state(1)
+	s.Instance("").Guest(ben).Sent(GuestVersion{Sequence: 2, Since: 2, MessageID: "m2", Cancel: true})
+	s.Instance("").Guest(ben).Sent(GuestVersion{Sequence: 3, Since: 3, MessageID: "m3"})
+	if s.AnsweredOn(d, ben, yes(1)) {
+		t.Fatal("an answer to an invitation that is over")
 	}
 }

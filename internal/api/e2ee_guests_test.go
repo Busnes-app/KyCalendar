@@ -120,17 +120,21 @@ func (w *guestWorld) sign(c *p4Client, rec *contentkey.Record) {
 	}
 }
 
-// reply is c's signed answer to alice.
-func (w *guestWorld) reply(c *p4Client, partstat string, seq int) map[string]any {
+// reply is c's signed answer to alice, for one date if rid says which (a UTC date-time).
+func (w *guestWorld) reply(c *p4Client, partstat string, seq int, rid ...string) map[string]any {
 	w.t.Helper()
-	sk := strings.Replace(w.event(seq, []string{c.user.Email}, "NEEDS-ACTION=>"+partstat), "BEGIN:VEVENT", "METHOD:REPLY\r\nBEGIN:VEVENT", 1)
+	edits, date := []string{"NEEDS-ACTION=>" + partstat}, strings.Join(rid, "")
+	if date != "" {
+		edits = append(edits, "DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z=>RECURRENCE-ID:"+date+"\r\nDTSTART:"+date)
+	}
+	sk := strings.Replace(w.event(seq, []string{c.user.Email}, edits...), "BEGIN:VEVENT", "METHOD:REPLY\r\nBEGIN:VEVENT", 1)
 	rec, err := contentkey.NewRecord(contentkey.TypeReply, string(p5Org), []byte(c.user.ID), nil, []byte(w.alice.user.ID), nil,
-		[]byte(w.uid), nil, fmt.Append(nil, seq), []byte("20261209T090000Z"), []byte(partstat), nil)
+		[]byte(w.uid), []byte(date), fmt.Append(nil, seq), []byte("20261209T090000Z"), []byte(partstat), nil)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	w.sign(c, &rec)
-	return map[string]any{"recipient": "mailto:alice@example.com", "method": "REPLY", "uid": w.uid, "message_id": p5MessageID(w.t),
+	return map[string]any{"recipient": "mailto:alice@example.com", "method": "REPLY", "uid": w.uid, "recurrence_id": date, "message_id": p5MessageID(w.t),
 		"skeleton": sk, "envelope_record": rec.Encode()}
 }
 
@@ -354,11 +358,16 @@ func TestGuestsEveryoneIsAccountedFor(t *testing.T) {
 	refused("another organizer", w.save(strings.Replace(moved, "ORGANIZER:mailto:alice", "ORGANIZER:mailto:bob", 1), nil), 403, "not_organizer")
 	other := strings.Replace(moved, "UID:"+w.uid, "UID:uid-other", 1)
 	refused("another UID", w.save(other, nil), 422, "bad_event")
-	for name, line := range map[string]string{"RRULE": "RRULE:FREQ=HOURLY", "RDATE": "RDATE:20261221T090000Z", "RECURRENCE-ID": "RECURRENCE-ID:20261214T090000Z"} {
+	for name, line := range map[string]string{"RRULE": "RRULE:FREQ=HOURLY", "RDATE": "RDATE:20261221T090000Z"} {
 		ev := w.event(1, []string{bob, dave}, "ORGANIZER:=>"+line+"\r\nORGANIZER:")
 		refused(name, w.save(ev, []map[string]any{req(ev, 1, bob, w.bob), req(ev, 1, dave, w.dave)}), 422, "event_repeats")
 		refused(name+" in a message", w.save(moved, []map[string]any{req(ev, 1, bob, w.bob), req(moved, 1, dave, w.dave)}), 422, "event_repeats")
 	}
+	oneDate := w.event(1, []string{bob, dave}, "ORGANIZER:=>RECURRENCE-ID:20261214T090000Z\r\nORGANIZER:")
+	refused("one date without its series", w.save(oneDate, nil), 422, "bad_event")
+	about := req(moved, 1, bob, w.bob)
+	about["recurrence_id"] = "20261214T090000Z"
+	refused("an invitation to one date", w.save(moved, []map[string]any{about, req(moved, 1, dave, w.dave)}), 422, "bad_message")
 	outside := w.event(1, []string{bob, dave, "eve@other.example"})
 	refused("somebody outside", w.save(outside, []map[string]any{req(outside, 1, bob, w.bob), req(outside, 1, dave, w.dave), req(outside, 1, "eve@other.example", nil)}), 422, "guest_outside", "eve@other.example")
 	refused("somebody outside, not told", w.save(outside, []map[string]any{req(outside, 1, bob, w.bob), req(outside, 1, dave, w.dave)}, w.notTold("eve@other.example")), 422, "guest_outside", "eve@other.example")
@@ -1363,19 +1372,51 @@ func TestGuestsSeries(t *testing.T) {
 		etag = w.ok(w.bob.putGuests(w.bobPath(), etag, body))
 		busy(c.answer, w.bob.user, c.want, c.typ)
 	}
+	// Bob takes his yes back for one date: the answer names that date, and the date alone is free.
+	const rid = "20261215T090000Z"
+	one := func(attendees, start, end string) string {
+		return "END:VCALENDAR=>BEGIN:VEVENT\r\nUID:" + w.uid + "\r\nRECURRENCE-ID:" + rid + "\r\nSEQUENCE:0\r\nDTSTAMP:20261209T090000Z\r\nDTSTART:" + start +
+			"\r\nDTEND:" + end + "\r\nORGANIZER:mailto:alice@example.com\r\n" + attendees + "END:VEVENT\r\nEND:VCALENDAR"
+	}
+	but := w.event(0, guests, rule, "NEEDS-ACTION:mailto:bob=>ACCEPTED:mailto:bob",
+		one("ATTENDEE;PARTSTAT=DECLINED:mailto:bob@example.com\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:dave@example.com\r\n", rid, "20261215T100000Z"))
+	if r := w.bob.putGuests(w.bobPath(), etag, w.save(but, []map[string]any{w.reply(w.bob, "DECLINED", 0)})); r.Code != 422 || !strings.Contains(r.Body.String(), "bad_message") {
+		t.Fatalf("one date changed, the whole series answered: %d %s", r.Code, r.Body.String())
+	}
+	toOne := w.reply(w.bob, "DECLINED", 0, rid)
+	toOne["recurrence_id"] = "20261217T090000Z"
+	if r := w.bob.putGuests(w.bobPath(), etag, w.save(but, []map[string]any{toOne})); r.Code != 422 || !strings.Contains(r.Body.String(), "bad_message") {
+		t.Fatalf("an answer that names two dates: %d %s", r.Code, r.Body.String())
+	}
+	etag = w.ok(w.bob.putGuests(w.bobPath(), etag, w.save(but, []map[string]any{w.reply(w.bob, "DECLINED", 0, rid)})))
+	busy("one date declined", w.bob.user, 3, scheduling.FreeBusy)
+	w.deliver()
+	if in := w.inbox(w.alice.user); len(in) == 0 || in[len(in)-1].RecurrenceID != rid {
+		t.Fatalf("the answer to one date arrives as %+v", in)
+	}
+	// Alice moves that date: the whole series goes out, and a guest who hasn't answered is held at the new time.
+	moved := w.event(1, guests, rule, one("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:dave@example.com\r\n", "20261215T140000Z", "20261215T150000Z"),
+		"SEQUENCE:0=>SEQUENCE:1")
+	aliceETag = w.ok(w.alice.putGuests(w.path(), aliceETag, w.save(moved, tell("REQUEST", moved, 1))))
+	w.deliver()
+	busy("one date moved", w.dave.user, 4, scheduling.FreeBusyTentative)
+	got, err := scheduling.PersonalBusy(w.ctx, w.st, w.dave.user, true, time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), scheduling.NewFreeBusyBudget(1))
+	if err != nil || len(got) != 1 || got[0].Start.Hour() != 14 {
+		t.Errorf("the moved date: %+v, %v", got, err)
+	}
 	// Another rule is for everybody to hear, and an invitation says the rule that is saved.
-	fewer := w.event(1, guests, rule, "COUNT=5=>COUNT=4")
-	if r := w.alice.putGuests(w.path(), aliceETag, w.save(fewer, tell("REQUEST", fewer, 1)[:1])); r.Code != 422 || !strings.Contains(r.Body.String(), "guest_missing") {
+	fewer := w.event(2, guests, rule, "COUNT=5=>COUNT=4")
+	if r := w.alice.putGuests(w.path(), aliceETag, w.save(fewer, tell("REQUEST", fewer, 2)[:1])); r.Code != 422 || !strings.Contains(r.Body.String(), "guest_missing") {
 		t.Fatalf("a new rule told to one of two: %d %s", r.Code, r.Body.String())
 	}
-	if r := w.alice.putGuests(w.path(), aliceETag, w.save(fewer, tell("REQUEST", w.event(1, guests, rule), 1))); r.Code != 422 || !strings.Contains(r.Body.String(), "bad_message") {
+	if r := w.alice.putGuests(w.path(), aliceETag, w.save(fewer, tell("REQUEST", w.event(2, guests, rule), 2))); r.Code != 422 || !strings.Contains(r.Body.String(), "bad_message") {
 		t.Fatalf("the old rule in the invitation: %d %s", r.Code, r.Body.String())
 	}
-	aliceETag = w.ok(w.alice.putGuests(w.path(), aliceETag, w.save(fewer, tell("REQUEST", fewer, 1))))
+	aliceETag = w.ok(w.alice.putGuests(w.path(), aliceETag, w.save(fewer, tell("REQUEST", fewer, 2))))
 	w.deliver()
 	busy("fewer dates", w.bob.user, 3, scheduling.FreeBusyTentative)
-	off := w.event(2, guests, rule, "COUNT=5=>COUNT=4", "ORGANIZER:=>STATUS:CANCELLED\r\nORGANIZER:")
-	w.ok(w.alice.putGuests(w.path(), aliceETag, w.save(off, tell("CANCEL", off, 2))))
+	off := w.event(3, guests, rule, "COUNT=5=>COUNT=4", "ORGANIZER:=>STATUS:CANCELLED\r\nORGANIZER:")
+	w.ok(w.alice.putGuests(w.path(), aliceETag, w.save(off, tell("CANCEL", off, 3))))
 	w.deliver()
 	busy("cancelled, organizer", w.alice.user, 0, "")
 	busy("cancelled, bob", w.bob.user, 0, "")

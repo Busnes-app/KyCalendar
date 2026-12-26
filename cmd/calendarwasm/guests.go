@@ -14,6 +14,7 @@ import (
 
 	"github.com/emersion/go-ical"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/clientitip"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
@@ -55,6 +56,9 @@ type guestRequest struct {
 	Fields, Edit    json.RawMessage `json:",omitempty"`
 	Cancel          bool
 	Guests, NotTold []string
+	// Date is one date of a repeating event, as calendar.Expand names it. saveGuests with Cancel calls only it
+	// off; answerGuests answers for only it.
+	Date string
 	// remindGuests
 	To []string
 	// answerGuests and fileInboxItem (clientitip.AnswerEdit), and setGuestAnswer
@@ -310,6 +314,7 @@ func guestProblem(err error) (any, error) {
 	for code, is := range map[string]error{"too_many_guests": clientitip.ErrTooManyGuests, "text_too_long": clientitip.ErrTextTooLong,
 		"event_repeats": clientitip.ErrRepeats, "event_ended": clientitip.ErrEnded, "no_guests": clientitip.ErrNoGuests, "not_invited": clientitip.ErrNotInvited,
 		"not_yours": clientitip.ErrNotYours, "not_attendee": skeleton.ErrNotAttendee, "uid_taken": skeleton.ErrUIDTaken,
+		"no_date":      clientitip.ErrNoDate,
 		"not_mailable": clientitip.ErrNotMailable, "mail_off": clientitip.ErrNoMail, "no_record": clientitip.ErrNoRecord} {
 		if errors.Is(err, is) {
 			return map[string]any{"problem": code}, nil
@@ -325,6 +330,7 @@ type wireMessage struct {
 	Recipient      string    `json:"recipient"`
 	Method         string    `json:"method"`
 	UID            string    `json:"uid"`
+	RecurrenceID   string    `json:"recurrence_id,omitempty"`
 	MessageID      string    `json:"message_id"`
 	Skeleton       string    `json:"skeleton,omitempty"`
 	EnvelopeRecord []byte    `json:"envelope_record,omitempty"`
@@ -393,7 +399,7 @@ func (w *guestWork) finish(plan *clientitip.GuestPlan, src skeleton.Source, err 
 }
 
 func onWire(m clientitip.Message) wireMessage {
-	wire := wireMessage{Recipient: m.To.Address, Method: m.Method, UID: m.UID, MessageID: m.MessageID,
+	wire := wireMessage{Recipient: m.To.Address, Method: m.Method, UID: m.UID, RecurrenceID: m.RecurrenceID, MessageID: m.MessageID,
 		Skeleton: string(m.Skeleton), EnvelopeRecord: m.Record, Sealed: m.Sealed}
 	if k := m.KyPost; k != nil {
 		wire.KyPost = &wireMail{k.Cell, k.KeyVersion, k.Class, k.Expires}
@@ -440,17 +446,23 @@ func saveGuests(in [][]byte) (any, error) {
 	r := &w.req
 	edit := clientitip.GuestEdit{Old: w.copy.Base, Guests: r.Guests, NotTold: r.NotTold, State: w.copy.State}
 	switch {
+	case r.Date != "" && (!r.Cancel || w.opened == nil):
+		err = errInput
 	case w.opened == nil && len(r.Fields) > 0 && !r.Cancel:
 		edit.New, err = newEventObject(w.item.UID, r.Fields)
 	case w.opened == nil || len(r.Fields) > 0 || !w.opened.HolderOnly():
 		err = errInput
+	case r.Date != "":
+		edit.New, err = clientcore.DeleteOccurrence(bytes.Clone(w.copy.Base), r.Date, time.Now())
 	case r.Cancel:
 	case len(r.Edit) > 0:
 		edit.New, err = clientcore.EditEvent(bytes.Clone(w.copy.Base), r.Edit, time.Now())
 	default:
 		edit.New = bytes.Clone(w.copy.Base)
 	}
-	if err != nil {
+	if errors.Is(err, calendar.ErrNoSuchOccurrence) {
+		return guestProblem(clientitip.ErrNoDate) // another browser took it away
+	} else if err != nil {
 		return nil, errInput
 	}
 	defer clear(edit.New)
@@ -511,7 +523,7 @@ func answerGuests(in [][]byte) (any, error) {
 		return nil, err
 	}
 	defer w.close()
-	if w.opened == nil || (w.req.Answer == "" && !w.req.Remove) {
+	if w.opened == nil || (w.req.Answer == "" && !w.req.Remove) || w.req.Date != "" && w.req.Remove {
 		return nil, errInput
 	}
 	// The answer is sealed with the event's text, under the newest key: text that isn't the holder's would
@@ -533,7 +545,7 @@ func (w *guestWork) answer(object []byte, state skeleton.State, src skeleton.Sou
 			return w.refused(refused)
 		}
 	}
-	plan, err := w.env.PlanAnswer(clientitip.AnswerEdit{Object: object, State: state, Answer: r.Answer, Remove: r.Remove, Quiet: r.Quiet})
+	plan, err := w.env.PlanAnswer(clientitip.AnswerEdit{Object: object, State: state, Answer: r.Answer, Remove: r.Remove, Quiet: r.Quiet, Date: r.Date})
 	return w.finish(plan, src, err)
 }
 
@@ -656,6 +668,9 @@ func openInboxItem(in [][]byte) (any, error) {
 	}
 	if m.reply != nil {
 		out["kind"], out["guest"], out["answer"], out["old"] = "answer", m.attendee.Email(), m.reply.Answer, m.isOld()
+		if m.reply.Date != "" {
+			out["date"] = m.reply.Date
+		}
 		return out, nil
 	}
 	inv := m.invitation
@@ -677,8 +692,8 @@ func fileInboxItem(in [][]byte) (any, error) {
 		return nil, err
 	}
 	defer w.close()
-	if w.req.Auto && (w.req.Answer != "" || w.req.Remove || w.req.Unconfirmed) {
-		return nil, errInput // a person's decisions
+	if w.req.Auto && (w.req.Answer != "" || w.req.Remove || w.req.Unconfirmed) || w.req.Date != "" {
+		return nil, errInput // a person's decisions; and a message is answered for all dates
 	}
 	if w.req.Inbox.MailFrom != "" {
 		return w.fileMailed()

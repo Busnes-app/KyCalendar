@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -408,10 +409,10 @@ func TestAnswerFromBeforeARemoval(t *testing.T) {
 			want := GuestView{Address: "bob@acme.example", Earlier: "ACCEPTED", Behind: BehindNever, Told: skeleton.ToldInside}
 			if g := alice.guest("bob"); told {
 				want.Behind, want.MessageID = "", msgTo(t, back, "bob").MessageID
-				if g != want {
+				if !reflect.DeepEqual(g, want) {
 					t.Fatalf("bob: %+v, want %+v", g, want)
 				}
-			} else if g != want {
+			} else if !reflect.DeepEqual(g, want) {
 				t.Fatalf("bob, whom nothing reached: %+v, want %+v", g, want)
 			}
 			if !told { // told now, his answer counts
@@ -648,7 +649,7 @@ func TestWhatCantBePlanned(t *testing.T) {
 		"26 guests":        {GuestEdit{New: lunch(), Guests: many}, ErrTooManyGuests},
 		"every hour":       {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=HOURLY"), Guests: mails([]string{"bob"})}, ErrRepeats},
 		"more dates":       {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRDATE:20261211T090000Z"), Guests: mails([]string{"bob"})}, ErrRepeats},
-		"a date changed":   {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY", "END:VCALENDAR=>BEGIN:VEVENT\r\nUID:uid-lunch\r\nDTSTAMP:20261201T080000Z\r\nRECURRENCE-ID:20261211T090000Z\r\nDTSTART:20261211T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR"), Guests: mails([]string{"bob"})}, ErrRepeats},
+		"no such date":     {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRRULE:FREQ=DAILY", "END:VCALENDAR=>BEGIN:VEVENT\r\nUID:uid-lunch\r\nDTSTAMP:20261201T080000Z\r\nRECURRENCE-ID:20261211T100000Z\r\nDTSTART:20261211T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR"), Guests: mails([]string{"bob"})}, ErrRepeats},
 		"one date of it":   {GuestEdit{New: lunch("SEQUENCE:0=>SEQUENCE:0\r\nRECURRENCE-ID:20261211T090000Z"), Guests: mails([]string{"bob"})}, ErrRepeats},
 		"a very long text": {GuestEdit{New: lunch("DESCRIPTION:agenda=>DESCRIPTION:" + strings.Repeat("a", MaxGuestText)), Guests: mails([]string{"bob"})}, ErrTextTooLong},
 		"no address":       {GuestEdit{New: lunch(), Guests: []string{"bob"}}, ErrPlan},

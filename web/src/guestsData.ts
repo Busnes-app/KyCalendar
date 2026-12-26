@@ -4,6 +4,7 @@ import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type G
 import type { CalendarSession } from './calendarSession';
 import { type GuestOperation, type GuestPerson, type GuestResult, type MailPreview, type SealedInvite } from './calendarWasm';
 import { parseLocal } from './eventForm';
+import { unanswered } from './guestDates';
 import { keyChanged, keyChangedText, type ItemSnapshot, type PersonalItem } from './personalItems';
 
 /** Events with guests in a sealed calendar: the browser plans, signs and seals every message, and sends the
@@ -54,6 +55,8 @@ export interface Waiting {
   event?: EventInfo;
   guest?: string;
   answer?: string;
+  /** The only date of a series that it is about, by its occurrence key; `event` is then that date. */
+  date?: string;
   /** An answer from somebody who isn't invited (any more). */
   uninvited?: true;
   /** Something didn't answer while this message was read: the next pass tries again. */
@@ -61,8 +64,10 @@ export interface Waiting {
 }
 export interface InboxItem { id: string; method: string; uid: string; skeleton: string; envelope_record: string; sealed?: string;
   mail_from?: string; proof?: string; message_id?: string; inbox_key_version?: number; inbox_key_hash?: string; created_at?: string }
-export interface GuestChange extends Mailing { body?: EventBody; cancel?: true; guests: string[]; notTold: string[] }
-type Reply = { answer?: Answer; remove?: true; quiet?: true };
+/** `date`: only this date of a series is called off, by its occurrence key. */
+export interface GuestChange extends Mailing { body?: EventBody; cancel?: true; date?: string; guests: string[]; notTold: string[] }
+/** `date`: the answer is for this date of a series only. */
+type Reply = { answer?: Answer; remove?: true; quiet?: true; date?: string };
 
 export interface GuestData {
   /** Who has the address. Without `mail` nobody outside this organization is looked for (undefined). */
@@ -105,8 +110,8 @@ export interface GuestHost {
   item(event: Pick<EventInfo, 'calendar_id' | 'uid' | 'etag'>): Promise<{ c: PersonalCalendar; item: PersonalItem }>;
   /** Fields of an event as the client core takes them. */
   fields(body: EventBody): object;
-  /** An event as the views show it. */
-  view(calendarID: string, item: Pick<PersonalItem, 'etag' | 'wire' | 'name'> & NonNullable<GuestResult['event']>): EventInfo | undefined;
+  /** An event as the views show it, or one date of it. */
+  view(calendarID: string, item: Pick<PersonalItem, 'etag' | 'wire' | 'name'> & NonNullable<GuestResult['event']>, date?: string): EventInfo | undefined;
   conflict(): Error;
   /** The calendar's key isn't the one this page knew: the calendars are listed again. */
   readAgain(): void;
@@ -117,7 +122,8 @@ export interface GuestHost {
 const PROBLEMS: Record<string, string> = {
   too_many_guests: `An event can have up to ${MAX_GUESTS} guests. Nothing was saved.`,
   text_too_long: 'The text is too long to send to guests. Shorten the description, then save again.',
-  event_repeats: "This event can't have guests the way it repeats. It must repeat at most once a day and start on one of its own days, each date can last up to 7 days, at most 500 dates can be left out, and no single date can be changed on its own. Nothing was saved.",
+  event_repeats: "This event can't have guests the way it repeats. It must repeat at most once a day and start on one of its own days, each date can last up to 7 days, and at most 500 dates can be left out. Nothing was saved.",
+  no_date: "This date isn't part of the event any more. Close and reopen the event.",
   no_guests: 'This event has no guests any more, so there is nobody to tell.',
   not_attendee: "This person isn't invited to the event any more.",
   event_ended: 'This event was cancelled. You can copy it as a new event.',
@@ -423,7 +429,8 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     if (out.event && !event) return { key, kind: 'closed', message: m }; // times that no browser can show
     return { key, kind: out.kind, message: m, outcome: out.outcome, trust: out.trust, from: out.from, organizer: shownText(out.organizer ?? ''), timesOnly: out.timesOnly,
       ...(m.mail_from ? { mailFrom: shownText(out.mailFrom ?? ''), current: out.current, answerable: out.answerable, ...(item ? {} : { missing: true }) } : {}),
-      event: event || (item && host.view(c.id, item)), guest: shownText(out.guest ?? ''), answer: out.answer };
+      event: event || (item && ((out.date && host.view(c.id, item, out.date)) || host.view(c.id, item))), guest: shownText(out.guest ?? ''), answer: out.answer,
+      ...(out.date ? { date: out.date } : {}) };
   }
 
   async function goOn() {
@@ -476,32 +483,37 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       if (c.readOnly) continue; // no answer can be saved until its key is replaced
       const open = [...items.values()].flatMap((item) => {
         const invite = item.meeting;
-        if (!invite || invite.mine || invite.ended || item.unreadable || item.origin || (invite.answer && invite.answer !== 'NEEDS-ACTION')) return [];
-        const event = host.view(c.id, item);
-        if (!event) return [];
-        // A series is over after its last date. An all-day event is over at midnight here, not at midnight in UTC.
-        const last = event.repeat?.freq ? event.last_end : event.end;
-        const end = last === undefined ? Infinity : event.all_day ? parseLocal(last).getTime() : Date.parse(last);
-        return end > Date.now() ? [{ item, invite, event }] : [];
+        if (!invite || invite.mine || invite.ended || item.unreadable || item.origin) return [];
+        // The whole event, or the dates of an answered series that were moved since.
+        const dates = unanswered(invite.answer) ? [undefined] : (invite.dates ?? []).filter((d) => unanswered(d.answer)).map((d) => d.date);
+        return dates.flatMap((date) => {
+          const event = host.view(c.id, item, date);
+          if (!event) return [];
+          // A series is over after its last date. An all-day event is over at midnight here, not at midnight in UTC.
+          const last = event.repeat?.freq && !date ? event.last_end : event.end;
+          const end = last === undefined ? Infinity : event.all_day ? parseLocal(last).getTime() : Date.parse(last);
+          return end > Date.now() ? [{ key: ['event', c.id, item.name, ...(date ? [date] : [])].join('/'), item, invite, event, ...(date ? { date } : {}) }] : [];
+        });
       });
       if (open.length === 0) continue;
       const people = await who(c, open[0].item, open.filter((o) => !o.invite.by_mail).map((o) => o.invite.organizer), found).catch(() => undefined);
       if (!people) { // nobody can say now who sent them: they stay as they were listed
         await goOn();
-        const keys = open.map(({ item }) => 'event/' + c.id + '/' + item.name);
+        const keys = open.map((o) => o.key);
         next.push(...waiting.filter((w) => keys.includes(w.key)));
         continue;
       }
       const { known, absent } = people;
-      for (const { item, invite, event } of open) {
+      for (const { key, invite, event, date } of open) {
+        const about = { key, event, ...(date ? { date } : {}) };
         if (invite.by_mail) {
           const organizer = shownText(invite.organizer);
-          if (invite.answerable) next.push({ key: 'event/' + c.id + '/' + item.name, kind: 'invitation', trust: 'mail', organizer, mailFrom: organizer, answerable: true, event });
+          if (invite.answerable) next.push({ ...about, kind: 'invitation', trust: 'mail', organizer, mailFrom: organizer, answerable: true });
           continue;
         }
         const from = known.get(invite.organizer.toLowerCase());
         const theirs = invite.signed_by !== undefined && from?.account === invite.signed_by;
-        next.push({ key: 'event/' + c.id + '/' + item.name, kind: 'invitation', organizer: shownText(invite.organizer), event,
+        next.push({ ...about, kind: 'invitation', organizer: shownText(invite.organizer),
           trust: invite.signed_by !== undefined && absent.includes(invite.organizer.toLowerCase()) ? 'left' : 'unconfirmed', ...(theirs ? { from, trust: from.trust } : {}) });
       }
     }
@@ -541,14 +553,15 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       return absent.length === 0 ? 'inside' : undefined;
     },
     reach: (address) => reaches.get(address.toLowerCase()),
-    save: (event, calendarID, { body, cancel, guests, notTold, mail, approved }) => alone(async () => {
+    save: (event, calendarID, { body, cancel, date, guests, notTold, mail, approved }) => alone(async () => {
       const at = event ? await host.item(event) : undefined;
       const c = at?.c ?? host.own().find((o) => o.id === calendarID);
       if (!c || c.readOnly) throw new ApiError(403, 'forbidden', 'Only an event in your own calendar can have guests.');
       const fields = body && host.fields(body);
       const before = at?.item.meeting?.guests.map((g) => g.address) ?? [];
       return change('saveGuests', c, at?.item, [...before, ...guests], {
-        ...(cancel ? { Cancel: true } : { Guests: guests, ...(at ? { Edit: { fields, scope: 'all' } } : { Fields: fields }) }), NotTold: notTold, ...(approved ? { Approved: approved } : {}) },
+        ...(cancel ? { Cancel: true, ...(date ? { Date: date, Guests: guests } : {}) } : { Guests: guests, ...(at ? { Edit: { fields, scope: 'all',
+          ...(body?.scope === 'this' ? { scope: 'this', recurrence_id: body.recurrence_id } : {}) } } : { Fields: fields }) }), NotTold: notTold, ...(approved ? { Approved: approved } : {}) },
       { mail, told: (a) => !notTold.some((n) => n.toLowerCase() === a) });
     }),
     remind: (event, to, { mail, approved } = {}) => alone(async () => {
@@ -563,6 +576,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       const { c, item } = await host.item(event);
       const mailed = item.meeting?.by_mail;
       await change('answerGuests', c, item, mailed && reply.quiet ? [] : [item.meeting?.organizer ?? ''], input(reply), mailed && !reply.quiet ? BY_MAIL : undefined);
+      host.changed(); // answered from the list too, with the calendar open behind it
     }).then(reread),
     setAnswer: (event, guest, answer) => alone(async () => {
       const { c, item } = await host.item(event);
@@ -614,5 +628,5 @@ const BY_MAIL: Outside = { mail: true, told: () => true };
 /** What one pass over several messages reads only once. */
 type Found = GuestLookups & { pins?: ReturnType<typeof readPins> };
 
-const input = ({ answer, remove, quiet }: Reply) =>
-  ({ ...(answer ? { Answer: answer } : {}), ...(remove ? { Remove: true } : {}), ...(quiet ? { Quiet: true } : {}) });
+const input = ({ answer, remove, quiet, date }: Reply) =>
+  ({ ...(date ? { Date: date } : {}), ...(answer ? { Answer: answer } : {}), ...(remove ? { Remove: true } : {}), ...(quiet ? { Quiet: true } : {}) });

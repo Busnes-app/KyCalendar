@@ -30,12 +30,12 @@ const puts = () => calls.filter((c) => c.method === 'PUT');
 const changed = vi.fn(), readAgain = vi.fn();
 
 let own: PersonalCalendar[] = [], mailCell: string | undefined;
-function start(view: (item: object) => EventInfo = (item) => event(item as PersonalItem)) {
+function start(view: (item: object, date?: string) => EventInfo = (item) => event(item as PersonalItem)) {
   const session = { lifetime, mailCell, guard: vi.fn(async () => {}), writeProof: vi.fn(async (_m: string, path: string) => 'proof ' + path), guestRequest: request } as unknown as CalendarSession;
   return guestsData(session, {
     own: () => own, sync: async () => ({ token: '', items: new Map(items.map((i) => [i.name, i])) }),
     item: async (ev) => ({ c: mine, item: items.find((i) => i.wire.uid === ev.uid)! }),
-    fields: (b) => ({ fields: b.title }), view: (_c, item) => view(item), conflict: () => new Error('changed meanwhile'), readAgain, changed,
+    fields: (b) => ({ fields: b.title }), view: (_c, item, date) => view(item, date), conflict: () => new Error('changed meanwhile'), readAgain, changed,
   }, 0);
 }
 
@@ -170,6 +170,29 @@ it('reads past the mail that waits in front of a colleague\'s message', async ()
   vi.mocked(secureFetch).mockImplementation(async () => { asked++; return Response.json({ items: [], next: 'x' }); });
   await data.refresh();
   expect(asked).toBe(2);
+});
+
+it('changes, calls off and answers one date of a series by its key', async () => {
+  const date = '20990108T100000Z';
+  items = [stored(invite()), stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', answer: 'ACCEPTED', guests: [] }), 'u2')];
+  const data = start(), asked = () => request.mock.calls[request.mock.calls.length - 1][3];
+  const guests = ['bob@x.test', 'cleo@x.test'];
+  await data.save(event(items[0]), 'cal/1', { cancel: true, date, guests, notTold: [] });
+  expect(asked()).toMatchObject({ Cancel: true, Date: date, Guests: guests });
+  await data.save(event(items[0]), 'cal/1', { body: { ...body, scope: 'this', recurrence_id: date }, guests, notTold: [] });
+  expect(asked()).toMatchObject({ Guests: guests, Edit: { fields: { fields: 'Lunch' }, scope: 'this', recurrence_id: date } });
+  await data.answer(event(items[1]), { answer: 'DECLINED', date });
+  expect(asked()).toMatchObject({ Answer: 'DECLINED', Date: date });
+  expect(changed).toHaveBeenCalledOnce(); // the calendar behind the list of invitations shows it
+});
+
+it('lists each date of an answered series that was moved since, until it is over', async () => {
+  const dates = [{ date: '20990108T100000Z', answer: '' }, { date: '20200108T100000Z', answer: '' }, { date: '20990115T100000Z', answer: 'DECLINED' }];
+  items = [stored(invite({ mine: false, organizer: 'anna@x.test', signed_by: 'usr_anna', answer: 'ACCEPTED', guests: [], dates }))];
+  request.mockResolvedValue({ people: [{ account: 'usr_anna', email: 'anna@x.test', trust: 'verified' }] });
+  const data = start((_item, date) => ({ ...event(items[0]), recurrence_id: date, end: `${date?.slice(0, 4)}-01-08T11:00:00Z` }));
+  await data.refresh();
+  expect(data.waiting()).toMatchObject([{ key: 'event/cal/1/u1.ics/20990108T100000Z', kind: 'invitation', date: '20990108T100000Z', event: { recurrence_id: '20990108T100000Z' } }]);
 });
 
 it('files by itself what needs no decision and lists the rest', async () => {

@@ -72,6 +72,69 @@ func Shareable(master *ical.Component) bool {
 	return SafeRule(opt, s.start) && (!ends || !opt.Until.Before(s.start)) && startsOn(*opt, s.start)
 }
 
+// ShareableSeries reports whether others can be invited to cal's event: Shareable's, with single dates of it
+// changed. Each change names another date of the series, in the form its start is written in, so everybody finds
+// it by the same RECURRENCE-ID, and doesn't repeat or last longer than any other date.
+func ShareableSeries(cal *ical.Calendar) bool {
+	var masters int
+	changed := map[string]bool{}
+	var first, last time.Time
+	m, err := Master(cal)
+	if err != nil || !Shareable(m) {
+		return false
+	}
+	for _, c := range cal.Children {
+		if c.Name != ical.CompEvent {
+			continue
+		}
+		rid := c.Props.Get(ical.PropRecurrenceID)
+		if rid == nil {
+			masters++
+			continue
+		}
+		key, ok := OccurrenceKey(cal, rid)
+		if !ok || changed[key] || len(c.Props[ical.PropRecurrenceID]) > 1 {
+			return false
+		}
+		changed[key] = true
+		want, at, err := occurrenceProp(m, ical.PropRecurrenceID, key)
+		if err != nil || want.Value != rid.Value || want.Params.Get(ical.ParamTimezoneID) != rid.Params.Get(ical.ParamTimezoneID) || isDate(want) != isDate(rid) {
+			return false
+		}
+		s, err := spanOf(c, time.UTC)
+		if err != nil || !YearsInRange(s.start, s.endAt(s.start)) || s.endAt(s.start).After(s.start.AddDate(0, 0, maxSharedDays)) {
+			return false
+		}
+		for _, name := range []string{ical.PropRecurrenceRule, ical.PropRecurrenceDates, ical.PropExceptionDates} {
+			if len(c.Props[name]) > 0 {
+				return false
+			}
+		}
+		if first.IsZero() || at.Before(first) {
+			first = at
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	if masters != 1 || len(changed) == 0 {
+		return masters == 1
+	}
+	if m.Props.Get(ical.PropRecurrenceRule) == nil {
+		return false
+	}
+	// One walk over the series as it repeats, whatever the number of changes.
+	got, err := Expand(&ical.Calendar{Component: &ical.Component{Name: ical.CompCalendar, Children: []*ical.Component{m}}},
+		first, last.Add(time.Second), time.UTC, maxLastEndOccurrences)
+	if err != nil {
+		return false
+	}
+	for _, in := range got {
+		delete(changed, in.RecurrenceID)
+	}
+	return len(changed) == 0
+}
+
 // startsOn reports whether start is a date of the rule itself. Every period is looked at, not every
 // opt.Interval-th: start lies in the first one, and a later date ends the search.
 func startsOn(opt rrule.ROption, start time.Time) bool {

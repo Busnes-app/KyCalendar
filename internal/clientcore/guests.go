@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/clientitip"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/itip"
@@ -183,7 +184,7 @@ func (c *Collection) meeting(o *OpenedItem) (map[string]any, error) {
 		for _, g := range gs {
 			guests = append(guests, map[string]any{"address": g.Address, "answer": g.Answer, "answer_by": g.AnswerBy, "answer_is_old": g.AnswerIsOld,
 				"earlier": g.Earlier, "earlier_by": g.EarlierBy, "message_id": g.MessageID, "delivered": g.Delivered,
-				"times_only": g.TimesOnly, "removed": g.Removed, "behind": g.Behind, "told": g.Told})
+				"times_only": g.TimesOnly, "removed": g.Removed, "behind": g.Behind, "told": g.Told, "dates": datesView(g.Dates)})
 		}
 	} else if people, err := itip.Guests(cal); err == nil {
 		for _, a := range people {
@@ -191,7 +192,42 @@ func (c *Collection) meeting(o *OpenedItem) (map[string]any, error) {
 		}
 	}
 	m["guests"] = guests
+	if own := ownDates(cal, c.self); m["mine"] == false && len(own) > 0 {
+		m["dates"] = own
+	}
 	return m, nil
+}
+
+func datesView(dates []clientitip.DateAnswer) []any {
+	out := []any{}
+	for _, d := range dates {
+		out = append(out, map[string]any{"date": d.Date, "answer": d.Answer, "answer_by": d.AnswerBy, "answer_is_old": d.AnswerIsOld,
+			"earlier": d.Earlier, "earlier_by": d.EarlierBy})
+	}
+	return out
+}
+
+// ownDates are self's answers to single dates of somebody else's series that aren't the one to the series.
+func ownDates(cal *ical.Calendar, self itip.Address) []any {
+	out := []any{}
+	m, err := calendar.Master(cal)
+	if err != nil {
+		return out
+	}
+	for _, c := range cal.Children {
+		p := c.Props.Get(ical.PropRecurrenceID)
+		if c.Name != ical.CompEvent || p == nil {
+			continue
+		}
+		key, ok := calendar.OccurrenceKey(cal, p)
+		if a := itip.AnswerOf(c, self); ok && a != itip.AnswerOf(m, self) {
+			out = append(out, map[string]any{"date": key, "answer": a})
+		}
+	}
+	slices.SortFunc(out, func(a, b any) int {
+		return strings.Compare(a.(map[string]any)["date"].(string), b.(map[string]any)["date"].(string))
+	})
+	return out
 }
 
 // EventView is what a client shows of one event's plaintext, such as an invitation not filed yet,

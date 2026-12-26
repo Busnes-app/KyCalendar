@@ -30,7 +30,8 @@ and pass tests as WebAssembly (`GOOS=js GOARCH=wasm`, EE5).
 - `Guests` is the base header's fourth field, there only when an event has guests: every other base keeps
   its bytes. An older client refuses such a base (`TestGuestsInABase`). Only a guest who isn't a colleague has
   two more fields, how they are told (`Told…`) and the version that invited them (`Unmoved`): events with
-  colleagues alone keep their bytes too.
+  colleagues alone keep their bytes too. An instance named by a RECURRENCE-ID holds when that date moved and
+  who answered it, never a version sent: those are the series' (`AnsweredOn`, `DateMoved`, `DateGone`).
 - Trust entries move only by copying them from the part an item came from, or through a holder's
   edit or `Accept`.
 - **Patches (`EncodePatchV2`/`DecodePatchV2`):**
