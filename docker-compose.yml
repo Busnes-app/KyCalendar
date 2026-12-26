@@ -124,6 +124,8 @@ services:
       # never the proxy's address, guest Wi-Fi or a VPN exit. Admins can add more under Server settings.
       - KY_RATE_LIMIT_EXEMPT_NETWORKS=${KY_RATE_LIMIT_EXEMPT_NETWORKS:-}
       - KY_RATE_LIMIT_SSO_START_PER_MINUTE=${KY_RATE_LIMIT_SSO_START_PER_MINUTE:-}
+      # Days to keep audit records (default 365; docs/RUNNING.md).
+      - KY_AUDIT_RETENTION_DAYS=${KY_AUDIT_RETENTION_DAYS:-}
       - KY_SSO_ENABLED=true
       # SCIM provisioning is on only when KY_SCIM_TOKEN (32+ characters) is set in .env.
       - KY_SCIM_TOKEN=${KY_SCIM_TOKEN:-}

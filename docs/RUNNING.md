@@ -95,7 +95,7 @@ run failed. Results are cached for 5 seconds. Compose probes it every 30 seconds
 ## Settings in `.env`
 
 Compose passes these from `.env` to the server: `KY_APP_URL`, `KY_ENV`, `KY_SESSION_SECRET`,
-`KY_ADMIN_PASSWORD`, `KY_TRUSTED_PROXIES`, `KY_RATE_LIMIT_EXEMPT_NETWORKS`, `KY_RATE_LIMIT_SSO_START_PER_MINUTE`, `KY_SCIM_TOKEN`, `KY_KYSIGNON_ISSUER`,
+`KY_ADMIN_PASSWORD`, `KY_TRUSTED_PROXIES`, `KY_RATE_LIMIT_EXEMPT_NETWORKS`, `KY_RATE_LIMIT_SSO_START_PER_MINUTE`, `KY_AUDIT_RETENTION_DAYS`, `KY_SCIM_TOKEN`, `KY_KYSIGNON_ISSUER`,
 `KY_KYSIGNON_CLIENT_ID`, `KY_KYSIGNON_SECRET`, `KY_KYSIGNON_HMAC_SECRET` and the
 `KYCALENDAR_*` settings below. Unset, each keeps the server's default. A production `.env`
 (mode 600) holds at least:
@@ -109,6 +109,14 @@ KY_TRUSTED_PROXIES=<your proxy's address>/32
 
 Switches that weaken security (`KY_ALLOW_INSECURE_HTTP`, `KY_COOKIE_SECURE`) are not passed;
 for local testing, set them in a local override's `environment:`.
+
+## How long the audit log is kept
+
+`KY_AUDIT_RETENTION_DAYS` is how many days the server keeps audit records: a whole number from 1 to
+36500, 365 if unset; anything else stops the start. Older records are deleted at the start and then once
+a day, or more often for a period under 24 days (hourly for one day). They can't be brought back except from a backup.
+With a short period, a restore from an older backup can no longer tell from the log which passwords
+changed since (`docs/RESTORE.md`, Step 3).
 
 ## Office networks and rate limits
 
@@ -298,7 +306,7 @@ never their values. A different encryption key is reported alone and is never ac
   `KYCALENDAR_BACKUP_ALLOW_PRIVATE_RECOVERY`, every `KY_CALENDAR_MAX_*` cap.
 - **Per host:** `KY_HOST`, `KY_PORT`, `KY_DATA_DIR`, `KY_DB_DSN`, the pool sizes,
   `KY_TRUSTED_PROXIES`, `KYCALENDAR_BACKUP_DIR`, `KYCALENDAR_BACKUP_KEEP`, `KY_ADMIN_PASSWORD`
-  (bootstrap only).
+  (bootstrap only), `KY_AUDIT_RETENTION_DAYS` (the server that runs the scheduled jobs applies its own).
 
 To change a shared setting: stop every replica, change it everywhere, record it once, start them:
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -432,7 +433,15 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 			srv.PruneBookings(ctx)
 		}
 	}
+	// A configuration nobody loaded keeps the default, never nothing.
+	auditKept := cmp.Or(cfg.AuditRetention, config.DefaultAuditRetentionDays*24*time.Hour)
 	jobs := []worker.Job{
+		// Daily, and hourly when a day is kept, so that a record goes soon after its time.
+		{Name: "audit-prune", Every: min(24*time.Hour, auditKept/24), AtStart: true, Run: func(ctx context.Context) {
+			if err := st.Audit().PruneAudit(ctx, time.Now().Add(-auditKept)); err != nil {
+				log.Printf("audit prune failed: %s", store.Cause(err))
+			}
+		}},
 		{Name: "prune", Every: 24 * time.Hour, AtStart: true, Run: func(ctx context.Context) { prune(ctx, st) }},
 		{Name: "subscriptions", Every: time.Minute, Run: refreshSubscriptions},
 		// EE10: a sealed outbox payload is gone at its expiry (24 hours at most), even while its
@@ -482,10 +491,6 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 func prune(ctx context.Context, st store.Store) {
 	if err := st.Calendars().PruneChanges(ctx, time.Now().Add(-90*24*time.Hour)); err != nil {
 		log.Printf("calendar change prune failed: %s", store.Cause(err))
-	}
-	// A year of audit: covers an annual access review and a late-found incident.
-	if err := st.Audit().PruneAudit(ctx, time.Now().Add(-365*24*time.Hour)); err != nil {
-		log.Printf("audit prune failed: %s", store.Cause(err))
 	}
 	// Finished scheduling messages keep their dedupe keys for 30 days, never their bodies.
 	if err := st.Calendars().PruneOutbox(ctx, time.Now().Add(-30*24*time.Hour)); err != nil {

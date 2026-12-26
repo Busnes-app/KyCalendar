@@ -152,8 +152,8 @@ func sameCells(confirm string, cells []string) bool {
 }
 
 func printRestored(out io.Writer, r store.RestoredReport) {
-	fmt.Fprintf(out, "Cell: %s\nSchema: %d (this version: %d)\nNewest audit entry: %s\nCustomer organizations: %d\nWould end: %s\n",
-		r.Tenancy.Cell, r.Schema, r.Known, r.LastEvent, r.Customers, strings.Join(r.Ends, ", "))
+	fmt.Fprintf(out, "Cell: %s\nSchema: %d (this version: %d)\nLast write: %s\nCustomer organizations: %d\nWould end: %s\n",
+		r.Tenancy.Cell, r.Schema, r.Known, r.LastWrite, r.Customers, strings.Join(r.Ends, ", "))
 	at := func(mark int64) string {
 		if mark == 0 {
 			return "none"

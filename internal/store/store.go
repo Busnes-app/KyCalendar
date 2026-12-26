@@ -448,7 +448,7 @@ type AuditStore interface {
 	ListOrgAuditRecords(ctx context.Context, org OrgID, offset, limit int) ([]*AuditRecord, int, error)
 	// LogPlatformAudit writes a platform row (org_id NULL) that names a user: a staff read.
 	LogPlatformAudit(ctx context.Context, r *AuditRecord) error
-	// PruneAudit deletes records created before before.
+	// PruneAudit deletes records created before before, in short transactions.
 	PruneAudit(ctx context.Context, before time.Time) error
 }
 

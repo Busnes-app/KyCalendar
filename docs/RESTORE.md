@@ -275,6 +275,9 @@ sudo sqlite3 data/kycalendar.db "ATTACH 'old-data/kycalendar.db' AS old; SELECT 
 Reset every account in the list; an account deleted after the capsule should then be deleted
 or disabled again (step 5 re-applies what happened since).
 
+The old audit log goes back only as far as `KY_AUDIT_RETENTION_DAYS` (365 days unless you set it). If the
+capsule is older than that, treat the log as unavailable: the list above may miss an account.
+
 If the old audit log is unavailable, you cannot know which passwords changed: reset every
 local account, administrators first. List them from the restored database:
 
@@ -451,7 +454,8 @@ old numbers. **Run `fence-restored-database` after every such restore, also when
    kycalendar fence-restored-database
    ```
 
-   It prints the cell, the time of the newest audit entry, what would end, and both restore marks. Check
+   It prints the cell, the time of the last write it can date (a running
+   server makes one about every four minutes), what would end, and both restore marks. Check
    that this is the database, and the time, that you expect.
 4. Fence it. `-confirm` takes the cells as `KY_CELLS` lists them, `-restore-id` a name of this restore,
    such as the backup's label. Every restore needs a name of its own:
