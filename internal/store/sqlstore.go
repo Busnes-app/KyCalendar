@@ -594,11 +594,12 @@ INSERT INTO users (
 	return tx.Commit()
 }
 
-// reservedUsername says that no person may have name: it is what a deleted person's account gets
-// (revokeSSOUser). Their bare ID would not do: others can see it, so somebody could be given it as a
-// username, and then the deletion could never be applied.
+// reservedUsername says that no person may be given name: it is what a deleted person's account gets
+// (revokeSSOUser), or one whose own name is taken (UpdateHostedProfile). Their bare ID would not do: others can
+// see it, so somebody could be given it as a username, and then the deletion could never be applied.
 func reservedUsername(name string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "removed:")
+	name = strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(name, "removed:") || strings.HasPrefix(name, "member-usr_")
 }
 
 // refuseDeleted is ErrSubjectEnded for the account of somebody the directory deleted that is still here: its

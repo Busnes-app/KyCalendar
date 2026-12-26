@@ -188,11 +188,19 @@ func TestHostedUsernameFollowsKyIdentity(t *testing.T) {
 	if carol, dave := user("carol"), user("dave"); carol.Status != "inactive" || dave.Status != store.AccountPaused {
 		t.Errorf("carol is %s, dave %s", carol.Status, dave.Status)
 	}
+
+	// Nobody is given the name that another account would get in place of a taken one.
+	signIn("erin", "Member-"+user("bob").ID)
+	goesBy("erin", "")
+	signIn("bob", "bob@example.com")
+	goesBy("bob", "")
+	feed(ok, "user.updated", "bob", "bob@example.com", false, store.ReasonOrgNotActive)
+	goesBy("bob", "")
 	feed(ok, "user.deleted", "erin", "alice@example.com", false, "")
 	goesBy("erin", "removed:"+user("erin").ID)
 	feed(ok, "user.updated", "erin", "erin@example.com", false, "")
 	goesBy("erin", "removed:"+user("erin").ID)
-	if got := auditDetails(t, s, "sso.username_refused"); len(got) != 4 || !strings.HasSuffix(got[0], " reason=taken") {
+	if got := auditDetails(t, s, "sso.username_refused"); len(got) != 7 || !strings.HasSuffix(got[0], " reason=taken") {
 		t.Errorf("audit: %q", got)
 	}
 }
