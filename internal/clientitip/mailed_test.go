@@ -120,13 +120,15 @@ func TestArrivedMailAsAgreed(t *testing.T) {
 	if len(ex.ArrivedAnswers) == 0 || len(ex.Cancellations) == 0 {
 		t.Fatal("no examples")
 	}
-	ps := map[string]*person{}
+	ps, kp := map[string]*person{}, newTestKyPost(t, tCell, tNow)
 	at := func(address string) *desk {
 		if ps[address] == nil {
 			ps[address] = enrollWeb(t, "p"+fmt.Sprint(len(ps)), address)
 		}
 		p := ps[address]
-		return &desk{t: t, p: p, env: newOrg(t, p).env(p, pins(t, p, nil))}
+		d := &desk{t: t, p: p, env: newOrg(t, p).env(p, pins(t, p, nil)), kypost: kp}
+		d.env.KyPost = kp.pins
+		return d
 	}
 	for _, a := range ex.ArrivedAnswers {
 		me := at(a.Event.Organizer)
@@ -150,17 +152,16 @@ func TestArrivedMailAsAgreed(t *testing.T) {
 		if a.Organizer == "" {
 			continue // KyPost doesn't take it, and calpart doesn't read it
 		}
-		got, err := me.env.OpenMailAnswer(me.mailed(answerMail("uid-1", a.Organizer, from, "ACCEPTED", "1", "20261208T080000Z"), "REPLY", from, a.Proof), me.copy, false)
+		got, err := me.env.OpenMailAnswer(me.signed(me.mailed(answerMail("uid-1", a.Organizer, from, "ACCEPTED", "1", "20261208T080000Z"), "REPLY", from, a.Proof), ""), me.copy, false)
 		if err != nil {
 			t.Errorf("%s: %v", a.Name, err)
 			continue
 		}
-		// What the agreement says counts is offered here as well: the organizer decides.
 		result := got.Outcome
-		if result == MailOffered && got.Current && a.Proof == contentkey.ProofSender {
+		if result == MailOffered && got.Object != nil {
 			result = "counts"
 		}
-		if result != a.Result || got.Object != nil || got.State != nil {
+		if result != a.Result || (got.Object == nil) != (got.State == nil) {
 			t.Errorf("%s: %+v", a.Name, got)
 		}
 	}
@@ -193,12 +194,12 @@ func TestArrivedMailAsAgreed(t *testing.T) {
 		}
 		in := me.mailed(strings.Join(append(lines, "END:VEVENT", "END:VCALENDAR", ""), "\r\n"), "CANCEL", c.From, c.Proof)
 		in.Arrived = day(c.Arrived)
-		got, err := me.env.OpenMailInvitation(in, me.copy)
+		got, err := me.env.OpenMailInvitation(me.signed(in, ""), me.copy)
 		if err != nil {
 			t.Errorf("%s: %v", c.Name, err)
 			continue
 		}
-		if marks := got.Outcome == InvitationCancel && c.Proof == contentkey.ProofSender; marks != c.Marks {
+		if marks := got.Proven && got.Object != nil; marks != c.Marks {
 			t.Errorf("%s: marks %v: %+v", c.Name, marks, got)
 		}
 		if got.Object != nil && got.Outcome != InvitationCancel {

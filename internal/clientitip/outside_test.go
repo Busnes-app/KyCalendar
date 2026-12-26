@@ -25,6 +25,7 @@ func withPat(t *testing.T) (alice, bob *desk, read func(Message) (ics, record st
 	alice, bob = o.desk["alice"], o.desk["bob"]
 	for _, d := range o.desk {
 		d.env.KyPost, d.env.Outside = kp.pins, []string{"Pat@Partner.example"}
+		d.kypost = kp
 	}
 	return alice, bob, func(m Message) (string, string) {
 		t.Helper()

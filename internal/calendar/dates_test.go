@@ -100,3 +100,23 @@ func TestDate(t *testing.T) {
 		t.Fatal("a time without a zone is another one")
 	}
 }
+
+func TestSameStart(t *testing.T) {
+	at := func(start string) *ical.Component {
+		return sharedEvent(t, start).Children[0]
+	}
+	const utc, zoned = "DTSTART:20261210T090000Z", "DTSTART;TZID=Europe/Berlin:20261210T100000"
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{utc, zoned, true}, {utc, utc, true}, {utc, "DTSTART:20261210T090100Z", false},
+		{"DTSTART;VALUE=DATE:20261210", "DTSTART;VALUE=DATE:20261210", true}, {"DTSTART;VALUE=DATE:20261210", "DTSTART;VALUE=DATE:20261211", false},
+		{"DTSTART;VALUE=DATE:20261210", "DTSTART:20261210T000000Z", false}, {"DTSTART:20261210T090000", utc, false},
+		{"DTSTART;TZID=Our Office:20261210T090000", utc, false},
+	} {
+		if got := SameStart(at(c.a), at(c.b)); got != c.same {
+			t.Errorf("%s and %s: %v", c.a, c.b, got)
+		}
+	}
+}

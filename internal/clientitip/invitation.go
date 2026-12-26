@@ -44,8 +44,11 @@ type Invitation struct {
 	Object, Shown []byte
 	State         skeleton.State
 	Source        skeleton.Source
-	// Of one that came by mail (OpenMailInvitation): KyPost takes an answer to it.
+	// Of one that came by mail (OpenMailInvitation). Answerable: KyPost takes an answer to it. Date is the one date a
+	// cancellation is for, as calendar.Expand names it. Proven: it cancels, and is filed without asking.
 	Answerable bool
+	Date       string
+	Proven     bool
 }
 
 // OpenInvitation opens one envelope from the scheduling inbox against the account's copy of the event
@@ -108,6 +111,7 @@ func (e *Env) OpenInvitation(in Inbound, cp Copy) (*Invitation, error) {
 			return nil, err
 		}
 	}
+	takeDates(have, out.State) // whoever signs for the event says it for all its dates
 	next, kept, err := out.next(f.method, msg, have, cp.Foreign, self)
 	if err != nil {
 		return nil, err
@@ -237,6 +241,8 @@ type AnswerEdit struct {
 	Remove bool
 	// Quiet doesn't tell the organizer.
 	Quiet bool
+	// Undo takes back what a cancellation by mail marked, on Date or everywhere (Crossed). Nobody is told.
+	Undo bool
 }
 
 // PlanAnswer plans an answer or a removal. The organizer is the only one told.
@@ -256,12 +262,18 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 	plan := &GuestPlan{State: a.State.Clone()}
 	answer, rid := a.Answer, ""
 	if a.Date != "" {
-		if a.Remove || answer == "" {
+		if a.Remove || answer == "" && !a.Undo {
 			return nil, ErrPlan
 		}
 		if rid, err = calendar.RecurrenceValue(cal, a.Date); err != nil || dateKey(cal, rid) != a.Date {
 			return nil, ErrNoDate
 		}
+	}
+	if a.Undo {
+		if answer != "" || a.Remove {
+			return nil, ErrPlan
+		}
+		return plan, undo(plan, cal, rid)
 	}
 	if itip.Ended(cal) {
 		if answer != "" {
@@ -269,6 +281,10 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 		}
 	} else if a.Remove {
 		answer = "DECLINED"
+	} else if rid != "" {
+		if c, err := calendar.Date(cal, rid); err != nil || cancelled(c) {
+			return nil, ErrEnded
+		}
 	}
 	next := cal
 	if answer != "" {
@@ -292,6 +308,7 @@ func (e *Env) PlanAnswer(a AnswerEdit) (*GuestPlan, error) {
 	}
 	if a.Remove {
 		next = markOf(next)
+		forgetMarks(plan.State)
 	}
 	plan.Object, err = encodeCal(next)
 	return plan, err

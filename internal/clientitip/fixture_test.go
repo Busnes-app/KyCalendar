@@ -193,6 +193,7 @@ type testKyPost struct {
 	current, next   *contentkey.KeyPair
 	releasePublic   []byte
 	currentV, nextV uint64
+	signs           *hybridsig.PrivateKey // arrivals, as version 7
 }
 
 func newTestKyPost(t testing.TB, cell string, now time.Time) *testKyPost {
@@ -205,8 +206,12 @@ func newTestKyPost(t testing.TB, cell string, now time.Time) *testKyPost {
 	cur, _ := contentkey.NewKeyPair()
 	nxt, _ := contentkey.NewKeyPair()
 	at := uint64(now.Unix())
-	rec := func(v uint64, k *contentkey.KeyPair, nb, na uint64) []byte {
-		r, err := contentkey.NewRecord(contentkey.TypeKyPostKey, cell, []byte(itoa(v)), k.PublicKey(), u64(nb), u64(na))
+	signs, err := hybridsig.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(typ string, v uint64, public []byte, nb, na uint64) []byte {
+		r, err := contentkey.NewRecord(typ, cell, []byte(itoa(v)), public, u64(nb), u64(na))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,17 +220,21 @@ func newTestKyPost(t testing.TB, cell string, now time.Time) *testKyPost {
 		}
 		return r.Encode()
 	}
+	rec := func(v uint64, k *contentkey.KeyPair, nb, na uint64) []byte {
+		return record(contentkey.TypeKyPostKey, v, k.PublicKey(), nb, na)
+	}
 	file := map[string]any{"format": contentkey.KyPostPinFormat, "cells": map[string]any{cell: map[string]any{
 		"release_keys": map[string]string{"test-release-1": base64.StdEncoding.EncodeToString(rel.Public().Bytes())},
 		"sending_keys": []string{base64.StdEncoding.EncodeToString(rec(1, cur, at-3600, at+3600)),
 			base64.StdEncoding.EncodeToString(rec(2, nxt, at-60, at+30*86400))},
+		"arrival_keys": []string{base64.StdEncoding.EncodeToString(record(contentkey.TypeKyPostArrivalKey, 7, signs.Public().Bytes(), at-3600, at+30*86400))},
 	}}}
 	js, _ := json.Marshal(file)
 	p, err := contentkey.ParseKyPostPins(js)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &testKyPost{pins: p, current: cur, next: nxt, releasePublic: rel.Public().Bytes(), currentV: 1, nextV: 2}
+	return &testKyPost{pins: p, current: cur, next: nxt, releasePublic: rel.Public().Bytes(), currentV: 1, nextV: 2, signs: signs}
 }
 
 func u64(n uint64) []byte { return []byte(itoa(n)) }
