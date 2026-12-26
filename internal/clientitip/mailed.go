@@ -15,7 +15,8 @@ import (
 )
 
 // What arrives by ordinary mail (KyPost's docs/calendar-sealed-send-v2.md, section 8). Nobody signed it with
-// a key this client knows. At best the domain it came from signed the mail, which KyPost checked (Proof).
+// a key this client knows: who sent it, and what KyPost checked (Proof), is only said. So nothing of it reaches
+// an event or its state before the person has decided.
 
 // MailIn is a calendar message that came by mail and that KyPost sealed at its edge to this account's inbox key.
 type MailIn struct {
@@ -63,8 +64,7 @@ func (e *Env) openMail(in MailIn) (*calpart.Object, skelFields, *skeleton.Pair, 
 
 // What an answer by mail means for the account's event.
 const (
-	MailCounts  = "counts"   // the guest's own answer to the event as it is
-	MailOffered = "offered"  // the organizer decides: nobody proved who sent it, or it is about an earlier time
+	MailOffered = "offered"  // the organizer decides
 	MailHistory = "history"  // shown, and never offered
 	MailOneDate = "one_date" // for one date of a series
 	MailOld     = "old"      // not newer than the last one from this guest: drop it
@@ -74,13 +74,15 @@ const (
 type MailAnswer struct {
 	Outcome         string
 	Address, Answer string
-	// Object and State are the copy with it, nil when there is nothing to file.
+	Current         bool // about the event as it is, not an earlier time or place
+	// Object and State are the copy with it, set only when the organizer accepted it.
 	Object []byte
 	State  skeleton.State
 }
 
-// OpenMailAnswer reads an answer that came by mail. With accept, the organizer takes one that is offered: it
-// is theirs then, as if they had set it (SetAnswer).
+// OpenMailAnswer reads an answer that came by mail. It files nothing, unless the organizer takes one that is
+// offered (accept): it is theirs then, as if they had set it (SetAnswer). Only somebody told by mail answers by
+// mail, and an answer they signed stays.
 func (e *Env) OpenMailAnswer(in MailIn, cp Copy, accept bool) (*MailAnswer, error) {
 	o, sf, pair, err := e.openMail(in)
 	if err != nil {
@@ -109,43 +111,36 @@ func (e *Env) OpenMailAnswer(in MailIn, cp Copy, accept bool) (*MailAnswer, erro
 	if guests, _ := itip.Guests(cal); g.Removed || itip.Ended(cal) || !slices.Contains(guests, who) {
 		return out, nil
 	}
+	if g.Told != skeleton.ToldOutside || g.Answer != nil && g.Answer.By == "" {
+		return out, nil
+	}
 	if sf.rid != "" {
 		out.Outcome = MailOneDate
 		return out, nil
 	}
-	n, seq := g.Newest(), sf.seq
-	counts := in.Fields.Proof == contentkey.ProofSender && n != nil && !n.Cancel
-	if n != nil && seq == 0 && n.Sequence > 0 { // some programs never name the version
-		counts = counts && g.Unmoved() && inst.Moved <= n.Since
-		seq, pair.Sequence = n.Since, n.Sequence
-	} else {
-		counts = counts && seq >= max(n.Since, inst.Moved) && slices.ContainsFunc(g.Versions, func(v skeleton.GuestVersion) bool { return v.Sequence == seq })
+	n, newest := g.Newest(), uint64(itip.Sequence(cal))
+	if n != nil {
+		newest = n.Sequence
+		if sf.seq == 0 && newest > 0 { // some programs never name the version
+			out.Current = !n.Cancel && g.Unmoved() && inst.Moved <= n.Since
+			pair.Sequence = newest
+		} else {
+			out.Current = !n.Cancel && sf.seq >= max(n.Since, inst.Moved) && slices.ContainsFunc(g.Versions, func(v skeleton.GuestVersion) bool { return v.Sequence == sf.seq })
+		}
 	}
+	pair.Sequence = min(pair.Sequence, newest) // a version nobody sent doesn't hold up what comes later
 	if inst.ApplyReply(string(who), *pair, false) == skeleton.Ignore {
-		a := skeleton.GuestAnswer{PartStat: out.Answer, Sequence: seq, Named: true, By: skeleton.AnswerMail}
-		if g.Answer == nil || g.Answer.By != skeleton.AnswerOrganizer || g.Earlier != nil && *g.Earlier == a {
+		out.Current = false
+		// Written before the organizer decided: they see it when it says something they haven't seen.
+		if a := g.Answer; a == nil || a.By != skeleton.AnswerOrganizer || a.PartStat == out.Answer || g.Earlier != nil && g.Earlier.PartStat == out.Answer {
 			out.Outcome = MailOld
-			return out, nil
 		}
-		g.Earlier = &a // written before the organizer decided
-		out.Object, out.State = cp.Base, st
 		return out, nil
-	}
-	if counts {
-		before := g.Answer
-		if g.Answered(skeleton.GuestAnswer{PartStat: out.Answer, Sequence: seq, Named: true, By: skeleton.AnswerMail}) {
-			if before != nil && before.By == skeleton.AnswerOrganizer && before.PartStat != out.Answer {
-				g.Earlier = before // the page says what it replaced
-			}
-			out.Outcome = MailCounts
-			out.Object, err = answered(cal, who, out.Answer)
-			out.State = st
-			return out, err
-		}
 	}
 	out.Outcome = MailOffered
 	if accept {
-		out.Object, out.State, err = e.setAnswer(cal, cp.State, who, out.Answer)
+		out.State = st
+		out.Object, err = fileAnswer(cal, inst, who, out.Answer)
 	}
 	return out, err
 }
@@ -165,21 +160,13 @@ func (e *Env) SetAnswer(object []byte, state skeleton.State, guest, answer strin
 	if itip.Ended(cal) {
 		return nil, ErrEnded
 	}
-	plan := &GuestPlan{Unchanged: true}
-	plan.Object, plan.State, err = e.setAnswer(cal, state, who, answer)
-	return plan, err
-}
-
-// setAnswer files answer as the organizer's own, about the newest version and as of now: whatever the guest
-// wrote before doesn't replace it, and whatever they write later does.
-func (e *Env) setAnswer(cal *ical.Calendar, state skeleton.State, who itip.Address, answer string) ([]byte, skeleton.State, error) {
 	if guests, _ := itip.Guests(cal); !slices.Contains(guests, who) {
-		return nil, nil, skeleton.ErrNotAttendee
+		return nil, skeleton.ErrNotAttendee
 	}
-	st := state.Clone()
-	in := st.Instance("")
-	seq := uint64(itip.Sequence(cal))
-	pair := skeleton.Pair{Sequence: seq, DTStamp: skeleton.NextDTStamp(e.now(), nil)}
+	plan := &GuestPlan{Unchanged: true, State: state.Clone()}
+	in := plan.State.Instance("")
+	// As of now: whatever the guest wrote before is older, and whatever they write later isn't.
+	pair := skeleton.Pair{Sequence: uint64(itip.Sequence(cal)), DTStamp: skeleton.NextDTStamp(e.now(), nil)}
 	if n := in.Guest(string(who)).Newest(); n != nil {
 		pair.Sequence = n.Sequence // what they write from now on is about this one
 	}
@@ -189,29 +176,30 @@ func (e *Env) setAnswer(cal *ical.Calendar, state skeleton.State, who itip.Addre
 		}
 	}
 	in.ApplyReply(string(who), pair, false)
+	plan.Object, err = fileAnswer(cal, in, who, answer)
+	return plan, err
+}
+
+// fileAnswer files answer as the organizer's own, about the event as it is.
+func fileAnswer(cal *ical.Calendar, in *skeleton.InstanceState, who itip.Address, answer string) ([]byte, error) {
 	g := in.Guest(string(who))
 	if g.Answer != nil && g.Answer.PartStat != answer {
 		g.Earlier = g.Answer
 	}
-	g.Answer = &skeleton.GuestAnswer{PartStat: answer, Sequence: seq, Named: true, By: skeleton.AnswerOrganizer}
-	raw, err := answered(cal, who, answer)
-	return raw, st, err
-}
-
-func answers(partstat string) bool {
-	return slices.Contains([]string{"ACCEPTED", "TENTATIVE", "DECLINED"}, partstat)
-}
-
-func answered(cal *ical.Calendar, who itip.Address, answer string) ([]byte, error) {
+	g.Answer = &skeleton.GuestAnswer{PartStat: answer, Sequence: uint64(itip.Sequence(cal)), Named: true, By: skeleton.AnswerOrganizer}
 	if itip.SetPartstat(cal, "", who, answer) != nil {
 		return nil, ErrPlan
 	}
 	return encodeCal(cal)
 }
 
+func answers(partstat string) bool {
+	return slices.Contains([]string{"ACCEPTED", "TENTATIVE", "DECLINED"}, partstat)
+}
+
 // OpenMailInvitation reads an invitation, a change or a cancellation that came by mail against the account's copy
-// of the event. It files nothing. A copy is touched only by a mail from who invited by mail, addressed to this
-// account, and by itself only when Proven; a new invitation is always the person's decision.
+// of the event. It files nothing: whether anything of it is filed is always the person's decision, and a copy is
+// touched only by a mail from who invited by mail, addressed to this account.
 func (e *Env) OpenMailInvitation(in MailIn, cp Copy) (*Invitation, error) {
 	o, sf, pair, err := e.openMail(in)
 	if err != nil {
@@ -222,7 +210,7 @@ func (e *Env) OpenMailInvitation(in MailIn, cp Copy) (*Invitation, error) {
 	}
 	self, _ := itip.ParseAddress(e.Address)
 	org := normalize(o.Organizer)
-	out := &Invitation{Organizer: org, Source: "mail", State: cp.State.Clone(), Proven: in.Fields.Proof == contentkey.ProofSender,
+	out := &Invitation{Organizer: org, Source: "mail", State: cp.State.Clone(),
 		Answerable: o.Recorded(in.Fields.From, calpart.Proof(in.Fields.Proof))}
 	cal, err := wholeEvent(o.ICS)
 	if err != nil {

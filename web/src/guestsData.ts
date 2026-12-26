@@ -44,7 +44,7 @@ export interface Waiting {
   from?: GuestPerson;
   /** Of one that came by ordinary mail (`trust` is `mail`): see GuestResult. */
   mailFrom?: string;
-  proven?: boolean;
+  current?: boolean;
   answerable?: boolean;
   /** The user's calendars don't have the event it is about. */
   missing?: true;
@@ -422,7 +422,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     const event = out.event && host.view(c.id, { ...out.event, name: m.id, etag: '', wire: { uid: m.uid, component: 'VEVENT', skeleton: '', sealed: '' } });
     if (out.event && !event) return { key, kind: 'closed', message: m }; // times that no browser can show
     return { key, kind: out.kind, message: m, outcome: out.outcome, trust: out.trust, from: out.from, organizer: shownText(out.organizer ?? ''), timesOnly: out.timesOnly,
-      ...(m.mail_from ? { mailFrom: shownText(out.mailFrom ?? ''), proven: out.proven, answerable: out.answerable, ...(item ? {} : { missing: true }) } : {}),
+      ...(m.mail_from ? { mailFrom: shownText(out.mailFrom ?? ''), current: out.current, answerable: out.answerable, ...(item ? {} : { missing: true }) } : {}),
       event: event || (item && host.view(c.id, item)), guest: shownText(out.guest ?? ''), answer: out.answer };
   }
 

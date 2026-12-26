@@ -79,15 +79,16 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
   - People outside (`outside.go`) get ordinary mail through KyPost, sealed to a pinned sending key (`ErrNoMail`
     without one). `Env.Outside` says who they are; whoever is remembered or served as a colleague never is. A plan
     seals nothing, for anybody, before the organizer has seen each mail word for word (`GuestPlan.Mail`, then
-    `Env.Approved`). `forOutside` names nobody but the guest, and `calpart.CheckOutgoing`, KyPost's own check,
+    `Env.Approved`, which also binds the attached event: `eventHash`, `TestApprovalCoversTheWholeMail`). `forOutside` names nobody but the guest, and `calpart.CheckOutgoing`, KyPost's own check,
     runs on it before it is shown. An organizer outside is answered by mail only if the invitation came by mail
     and in no other way (`byMail`); what was encrypted until now never goes out as mail by itself
     (`outside_test.go`). KyPost refuses an answer to an invitation nobody proved, so none is planned
     (`mailUnrecorded`, `ErrNoRecord`).
-  - What came by mail (`mailed.go`) counts by itself only with `ProofSender`: an answer from a guest to the event
-    as it is (`MailCounts`), a change or cancellation from who invited by mail, addressed to this account and
-    newer than what the copy holds. Everything else is the person's decision or is only shown. What the organizer
-    set (`AnswerOrganizer`) yields only to a mail written later. An event from a signed invitation is never touched.
+  - What came by mail (`mailed.go`) changes nothing without the person's decision, whatever `Proof` says: nobody
+    signed it with a key this module can check. Offered are only an answer from a guest last told by mail
+    (`ToldOutside`) who gave no signed answer (`TestMailedAnswerForAColleague`), and a change or cancellation from
+    who invited by mail, addressed to this account and newer than what the copy holds. The rest is history. An
+    accepted answer is the organizer's word (`AnswerOrganizer`). An event from a signed invitation is never touched.
 - Every safety rule has a test that fails with the rule reverted (the PR records the run).
 
 ## Verification

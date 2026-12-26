@@ -367,7 +367,7 @@ func (w *guestWork) finish(plan *clientitip.GuestPlan, src skeleton.Source, err 
 	if len(plan.Mail) > 0 {
 		mails := []any{}
 		for _, m := range plan.Mail {
-			mails = append(mails, map[string]any{"address": m.Address, "subject": m.Subject, "text": m.Text, "was_inside": m.WasInside})
+			mails = append(mails, map[string]any{"address": m.Address, "subject": m.Subject, "text": m.Text, "was_inside": m.WasInside, "event": m.Event})
 		}
 		return map[string]any{"mail": mails}, nil
 	}

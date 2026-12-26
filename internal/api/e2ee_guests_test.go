@@ -775,17 +775,47 @@ func TestNothingGoesOutUnderAnAddressThatChanged(t *testing.T) {
 	}
 	ev := w.event(0, []string{"bob@example.com", "dave@example.com"})
 	toBob, toDave := w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 0), w.message(w.alice, "dave@example.com", w.dave, "REQUEST", ev, 0)
-	w.ok(w.alice.putGuests(w.path(), "", w.save(ev, []map[string]any{toBob, toDave})))
+	etag := w.ok(w.alice.putGuests(w.path(), "", w.save(ev, []map[string]any{toBob, toDave})))
 	address(w.alice, "alicia@example.com")
 	w.deliver()
-	if n := len(w.inbox(w.bob.user)) + len(w.inbox(w.dave.user)); n != 0 || len(w.pending()) != 0 {
-		t.Errorf("%d delivered under the old address, %d still wait", n, len(w.pending()))
-	}
-	for id, state := range w.states(w.alice, toBob["message_id"], toDave["message_id"]) {
-		if state != "failed address_changed" {
-			t.Errorf("%s: %q", id, state)
+	waits := func(want string, delivered, pending int) {
+		t.Helper()
+		if n := len(w.inbox(w.bob.user)) + len(w.inbox(w.dave.user)); n != delivered || len(w.pending()) != pending {
+			t.Errorf("%d delivered, %d wait, want %d and %d", n, len(w.pending()), delivered, pending)
+		}
+		for id, state := range w.states(w.alice, toBob["message_id"], toDave["message_id"]) {
+			if state != want {
+				t.Errorf("%s: %q, want %q", id, state, want)
+			}
 		}
 	}
+	due := func(set string) {
+		t.Helper()
+		if _, err := w.db().ExecContext(w.ctx, "UPDATE scheduling_outbox SET next_attempt_at = created_at"+set); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waits("pending address_changed", 0, 2)
+	due("")
+	w.deliver()
+	waits("pending address_changed", 0, 2)
+	address(w.alice, "alice@example.com")
+	due("")
+	w.deliver()
+	waits("delivered", 2, 0)
+
+	next := w.event(1, []string{"bob@example.com", "dave@example.com"})
+	toBob, toDave = w.message(w.alice, "bob@example.com", w.bob, "REQUEST", next, 1), w.message(w.alice, "dave@example.com", w.dave, "REQUEST", next, 1)
+	w.ok(w.alice.putGuests(w.path(), etag, w.save(next, []map[string]any{toBob, toDave})))
+	address(w.alice, "alicia@example.com")
+	w.deliver()
+	waits("pending address_changed", 2, 2)
+	due(", expires_at = created_at")
+	w.deliver()
+	if _, err := w.st.Calendars().ExpireOutbox(w.ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	waits("expired address_changed", 2, 0)
 
 	address(w.alice, "alice@example.com")
 	address(w.bob, "bobby@example.com")
@@ -811,7 +841,7 @@ func TestNothingGoesOutUnderAnAddressThatChanged(t *testing.T) {
 		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
 	}
 	w.deliver()
-	if len(w.inbox(w.bob.user)) != 1 || len(w.inbox(w.alice.user)) != 0 {
+	if len(w.inbox(w.bob.user)) != 2 || len(w.inbox(w.alice.user)) != 0 {
 		t.Errorf("bob got %d, alice %+v", len(w.inbox(w.bob.user)), w.inbox(w.alice.user))
 	}
 

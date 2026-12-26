@@ -96,6 +96,7 @@ export function deliveryWords(g: SealedGuest, d?: Delivery): string {
     case 'text': return 'Not told about the last change';
   }
   if (d?.state === 'pending' && d.reason === 'kypost_invite_limit') return "Waiting: today's limit for mail to people outside is reached";
+  if (d?.state === 'pending' && d.reason === 'address_changed') return 'Waiting: ' + NOT_SENT.address_changed;
   if (d?.state === 'pending' || d?.state === 'with_mail') return 'Waiting';
   if (g.times_only) return "Times only: they haven't set up encryption yet";
   return g.delivered || d?.state === 'delivered' ? (g.told === 'outside' ? 'Handed to their mail provider' : 'Delivered to Calendar') : '';
@@ -583,18 +584,18 @@ export function guestParts(data: GuestData) {
           {w.event?.location && w.kind === 'invitation' && <p>{shownText(w.event.location)}</p>}
           {w.kind === 'answer' ? (
             w.outcome === 'one_date' ? <p>{from} answered for one date. Open the mail.</p>
-              : w.outcome === 'history' ? <p>{answered}. It doesn't belong to an invitation of yours as it is now. Nothing in your calendar was changed.</p>
-                : <><p>{answered}</p>{!w.proven ? unproven('sent this answer') : w.outcome === 'offered' && <p className="kc-hint">It may be about an earlier time or place.</p>}</>
-          ) : cancelled ? <><p>{from} cancelled this event{w.missing && ". It isn't in your calendar."}</p>{!w.missing && !w.proven && unproven('wrote this')}</>
+              : w.outcome === 'history' ? <p>{answered}. {w.missing ? "It doesn't belong to an invitation of yours." : "It doesn't count for your invitation as it is now."} Nothing in your calendar was changed.</p>
+                : <><p>{answered}</p>{unproven('sent this answer')}{!w.current && <p className="kc-hint">It may be about an earlier time or place.</p>}</>
+          ) : cancelled ? <><p>{from} cancelled this event{w.missing && ". It isn't in your calendar."}</p>{!w.missing && unproven('wrote this')}</>
             : w.outcome === 'beside' ? <><p>From {from}, by mail</p><p className="kc-hint">{w.missing ? "Calendar can't add it: it isn't addressed to you, or it isn't from the event's organizer. Open the mail." : 'Your calendar keeps the event as it is.'}</p></>
-              : w.outcome === 'update' ? <><p>{from} sent a change of this event</p>{!w.proven && unproven('wrote this')}</>
-                : <><p>{from} invites you{w.outcome === 'again' && <strong> again</strong>}, by mail</p><p role="note"><strong>Not confirmed.</strong>{w.proven ? ' Add it only if you expected this.' : w.answerable && ' Nobody has proven who sent this.'}</p></>}
+              : w.outcome === 'update' ? <><p>{from} sent a change of this event</p>{unproven('wrote this')}</>
+                : <><p>{from} invites you{w.outcome === 'again' && <strong> again</strong>}, by mail</p><p role="note"><strong>Not confirmed.</strong>{w.answerable && ' Nobody has proven who sent this. Add it only if you expected it.'}</p></>}
           {asks && <details><summary>Answer</summary><p>{MAILED_ANSWER}</p>{buttons}</details>}
           {w.kind === 'invitation' && !cancelled && w.outcome !== 'beside' && !w.answerable && w.outcome !== 'update' && <p>{NO_ANSWER}</p>}
           <Trouble data={data} act={act} />
           {(act.error.refused || act.error.text) && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void give(last, true)}>Save “{saying(last)}” without telling them</button></p>}
           <div className="kc-actions">
-            {w.kind === 'answer' && (w.outcome === 'offered' || w.outcome === 'counts') && file('Accept as current answer')}
+            {w.kind === 'answer' && w.outcome === 'offered' && file('Accept as current answer')}
             {w.kind === 'invitation' && (cancelled ? !w.missing && file('Cross it out') : w.outcome === 'update' ? file('Change it in my calendar') : w.outcome !== 'beside' && file('Add without answering'))}
             {dismiss}
           </div>

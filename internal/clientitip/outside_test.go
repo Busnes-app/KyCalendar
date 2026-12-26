@@ -3,8 +3,10 @@ package clientitip
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/ky-primitives/xwing"
 
@@ -111,6 +113,35 @@ func TestGuestOutsideGetsWhatWasShown(t *testing.T) {
 	}
 	if ics, _ = read(end); !strings.Contains(ics, "STATUS:CANCELLED") {
 		t.Fatalf("the cancellation:\n%s", ics)
+	}
+}
+
+// The yes is to the attached event as well, which can say more than the text: the text names only some of many
+// dates. What it never shows isn't sent.
+func TestApprovalCoversTheWholeMail(t *testing.T) {
+	alice, _, read := withPat(t)
+	without := func(uid string, last int) []byte {
+		var days []string
+		for day := 11; day < 22; day++ {
+			days = append(days, fmt.Sprintf("202612%dT090000Z", day))
+		}
+		days = append(days, fmt.Sprintf("202612%dT090000Z", last))
+		return lunch("uid-lunch=>"+uid, "SEQUENCE:0=>SEQUENCE:0\r\nTRANSP:TRANSPARENT\r\nRRULE:FREQ=DAILY\r\nEXDATE:"+strings.Join(days, ","))
+	}
+	shown := alice.plan(without("uid-lunch", 23), patAddr).Mail
+	alice.env.Approved = shown
+	again := alice.plan(without("uid-lunch", 24), patAddr)
+	if len(again.Messages) != 0 || len(again.Mail) != 1 || again.Mail[0].Text != shown[0].Text || again.Mail[0].Event == shown[0].Event {
+		t.Fatalf("another date went out unseen: %+v", again)
+	}
+	// A new event gets another UID each time it is planned, and the time goes on.
+	alice.env.Now = func() time.Time { return tNow.Add(time.Minute) }
+	sent := alice.plan(without("uid-other", 23), patAddr)
+	if len(sent.Messages) != 1 {
+		t.Fatalf("the mail that was shown: %+v", sent)
+	}
+	if ics, _ := read(sent.Messages[0]); strings.Contains(ics, "TRANSP") || !strings.Contains(ics, "UID:uid-other") || !strings.Contains(ics, "20261223T090000Z") {
+		t.Fatalf("the mail:\n%s", ics)
 	}
 }
 
