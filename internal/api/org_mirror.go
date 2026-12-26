@@ -36,7 +36,8 @@ type orgRun struct {
 }
 
 // SyncOrgs mirrors /api/suite/orgs into the orgs table. Multi-tenant installs with a live
-// KyIdentity provider only; a failed poll changes nothing. Logs carry no org data.
+// KyIdentity provider only; a failed poll keeps the portions it wrote, and the next goes on behind them.
+// Logs carry no org data.
 func (s *Server) SyncOrgs(ctx context.Context) {
 	s.orgs.mu.Lock()
 	r := s.pollOrgsLocked()
