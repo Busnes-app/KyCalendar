@@ -398,7 +398,7 @@ func sameTimes(skel string, layers []skeleton.LayerV2) bool {
 }
 
 // overrideTexts is each changed occurrence's own text and, where they read, its own times
-// and the end the series gave it (was_end). A time without a zone is read in viewer, and the text
+// and the end the series gave it (was_end), and whether it is cancelled. A time without a zone is read in viewer, and the text
 // goes through shown.
 func overrideTexts(raw []byte, uid string, viewer *time.Location, shown func(string) string) map[string]any {
 	cal, err := ical.NewDecoder(bytes.NewReader(raw)).Decode()
@@ -421,6 +421,9 @@ func overrideTexts(raw []byte, uid string, viewer *time.Location, shown func(str
 			zone := p.Params.Get(ical.ParamTimezoneID)
 			own["start"], own["end"], own["all_day"], own["zone"] = viewTime(start, allDay), viewTime(end, allDay), allDay, zone
 			own["floating"] = !allDay && zone == "" && !strings.HasSuffix(p.Value, "Z")
+		}
+		if p := c.Props.Get(ical.PropStatus); p != nil && strings.EqualFold(p.Value, "CANCELLED") {
+			own["cancelled"] = true
 		}
 		if end, ok := calendar.OriginalEnd(cal, key, viewer); ok {
 			own["was_end"] = viewTime(end, len(key) == len("20060102"))
