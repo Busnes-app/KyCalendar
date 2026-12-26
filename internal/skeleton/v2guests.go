@@ -154,25 +154,37 @@ func (g *GuestState) heard(a GuestAnswer) *GuestVersion {
 // since which its time and place are what they are, and the guests' answers to that date alone. What each guest
 // was sent, and when, stays with the series: every message carries all of it.
 
-// AnsweredOn is Answered for an answer to date rid alone, by a guest of the series. It counts if it is about a
-// version since which that date is what it is, also for who hasn't got a later one yet. A date that was changed on
-// its own says so itself (Moved), and a change of the series makes no difference to it; any other date goes with
-// the series. An answer from before the guest was invited, or invited again, never counts: where that version
-// isn't known (Invited is 0), one from before the last change of the series doesn't either.
-func (s *State) AnsweredOn(rid, address string, a GuestAnswer) bool {
-	g := s.Instance("").Guest(address)
-	heard := g.heard(a) != nil
-	told, invited, since := g.Told, g.Invited, s.Instance("").Moved
+// Since is the first version of which an answer to date rid, "" for the series, counts from the guest at address.
+// A date that was changed on its own says itself since when it is what it is (Moved), and a change of the series
+// makes no difference to it; any other date goes with the series. An answer from before the guest was invited, or
+// invited again, never counts: where that version isn't known (Invited is 0), one from before the last change of
+// the series doesn't either.
+func (s *State) Since(rid, address string) uint64 {
+	series := s.Instance("")
+	g := series.Guest(address)
+	since, invited := series.Moved, g.Invited
 	if n := g.Newest(); n != nil {
 		since = max(since, n.Since)
 	}
-	in := s.Instance(rid) // g may be a stale pointer from here on
-	if in.Moved > 0 && invited > 0 {
+	if rid == "" {
+		return since
+	}
+	moved := s.Instance(rid).Moved
+	if moved > 0 && invited > 0 {
 		since = invited
 	}
-	d := in.Guest(address)
+	return max(since, moved)
+}
+
+// AnsweredOn is Answered for an answer to date rid alone, by a guest of the series. It counts if it is about a
+// version since which that date is what it is (Since), also for who hasn't got a later one yet.
+func (s *State) AnsweredOn(rid, address string, a GuestAnswer) bool {
+	g := s.Instance("").Guest(address)
+	heard := g.heard(a) != nil
+	told, since := g.Told, s.Since(rid, address) // g may be a stale pointer from here on
+	d := s.Instance(rid).Guest(address)
 	d.Told = told
-	if !heard || a.Sequence < max(since, in.Moved) {
+	if !heard || a.Sequence < since {
 		d.Earlier = &a
 		return false
 	}

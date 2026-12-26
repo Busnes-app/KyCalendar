@@ -165,7 +165,7 @@ func (e *Env) OpenMailAnswer(in MailIn, cp Copy, accept bool) (*MailAnswer, erro
 			out.Current = same && !n.Cancel && g.Unmoved() && moved <= n.Since
 			pair.Sequence = newest
 		} else {
-			out.Current = same && !n.Cancel && sf.seq >= about && slices.ContainsFunc(g.Versions, func(v skeleton.GuestVersion) bool { return v.Sequence == sf.seq })
+			out.Current = same && !n.Cancel && sf.seq >= st.Since(rid, guest) && slices.ContainsFunc(g.Versions, func(v skeleton.GuestVersion) bool { return v.Sequence == sf.seq })
 			if out.Current {
 				about = sf.seq
 			}

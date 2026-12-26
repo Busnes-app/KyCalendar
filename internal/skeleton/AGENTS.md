@@ -32,7 +32,8 @@ and pass tests as WebAssembly (`GOOS=js GOARCH=wasm`, EE5).
   two more fields, how they are told (`Told…`) and the version that invited them (`Unmoved`); a colleague has
   them only when `Invited` isn't 0, and 0 means "not known" there: `AnsweredOn` then also compares with the last change of the series. An answer's or a message's `Key` and a message's
   `Marked` are written only where they say something, so every other state keeps its bytes (`TestGuestsEncoding`,
-  `TestV2MarkedEncoding`). An older client refuses a state with them. An instance named by a RECURRENCE-ID holds when that date moved and
+  `TestV2MarkedEncoding`), and so is a date's `Answered` in the scheduling state (`DateAnswer`, `TestV2AnsweredEncoding`:
+  how a guest's copy knows its own answer to that date). An older client refuses a state with them. An instance named by a RECURRENCE-ID holds when that date moved and
   who answered it, never a version sent: those are the series' (`AnsweredOn`, `DateMoved`, `DateGone`).
 - Trust entries move only by copying them from the part an item came from, or through a holder's
   edit or `Accept`.

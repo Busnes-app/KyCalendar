@@ -74,6 +74,18 @@ type Awaiting struct {
 	SkeletonHash         []byte
 }
 
+// DateAnswer is what a guest's copy notes about its own answer to one date of a series, where the answers alone
+// don't tell whether the next answer to the series is for that date too.
+type DateAnswer uint64
+
+const (
+	// WithSeries is an answer that came from the one to the series, which was asked again since: the next answer
+	// to the series is for this date too.
+	WithSeries DateAnswer = 1
+	// Alone is an answer to this date itself that the organizer wasn't told: it stays when the series is answered.
+	Alone DateAnswer = 2
+)
+
 // InstanceState is one RECURRENCE-ID's state ("" for the whole series).
 type InstanceState struct {
 	RecurrenceID     string
@@ -81,6 +93,7 @@ type InstanceState struct {
 	Sent             *Pair    // the last message this account sent
 	Replies          []ReplyState
 	Awaiting         []Awaiting
+	Answered         DateAnswer // of a date on a guest's copy, 0 for no note
 	// On the organizer's copy of a hosted event with guests (EncodeGuests): the version since which
 	// time and place are what they are, and each guest.
 	Moved  uint64
@@ -197,8 +210,8 @@ func decMessage(b []byte) (*Message, error) {
 }
 
 // EncodeState is the sorted list of bind(RECURRENCE-ID, signed, unsigned, sent, replies,
-// awaiting), each absent message or pair zero bytes and each empty list bind("0") (EE8). The
-// guests are EncodeGuests'.
+// awaiting), each absent message or pair zero bytes and each empty list bind("0") (EE8), and a
+// date's Answered as one more only where there is one. The guests are EncodeGuests'.
 func EncodeState(s State) ([]byte, error) {
 	var el [][]byte
 	for _, in := range s {
@@ -217,7 +230,14 @@ func EncodeState(s State) ([]byte, error) {
 		if err != nil {
 			return nil, ErrState
 		}
-		el = append(el, bindB([]byte(in.RecurrenceID), encMessage(in.Signed), encMessage(in.Unsigned), encPair(in.Sent), rl, al))
+		f := [][]byte{[]byte(in.RecurrenceID), encMessage(in.Signed), encMessage(in.Unsigned), encPair(in.Sent), rl, al}
+		if in.Answered != 0 {
+			if in.RecurrenceID == "" || in.Answered > Alone {
+				return nil, ErrState
+			}
+			f = append(f, encUint(uint64(in.Answered)))
+		}
+		el = append(el, bindB(f...))
 	}
 	b, err := sortedList(el)
 	if err != nil {
@@ -236,12 +256,18 @@ func DecodeState(b []byte) (State, error) {
 	var s State
 	rids := map[string]bool{}
 	for _, e := range el {
-		f, err := unbindN(e, 6)
-		if err != nil || rids[string(f[0])] {
+		f, err := unbindN(e, -1)
+		if err != nil || len(f) != 6 && len(f) != 7 || rids[string(f[0])] {
 			return nil, ErrState
 		}
 		rids[string(f[0])] = true
 		in := InstanceState{RecurrenceID: string(f[0])}
+		if len(f) == 7 {
+			n, err := decUint(f[6])
+			if in.Answered = DateAnswer(n); err != nil || n == 0 || in.Answered > Alone || in.RecurrenceID == "" {
+				return nil, ErrState
+			}
+		}
 		if in.Signed, err = decMessage(f[1]); err != nil {
 			return nil, err
 		}

@@ -221,7 +221,11 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   arrival key on whose word an unsigned message was filed (`0` for none), and the list
   `bind(bind(RECURRENCE-ID, STATUS before, added)…)` of what an unsigned CANCEL marked as cancelled, each
   RECURRENCE-ID once, `added` `1` where the series had no entry for the date before. An empty list with a key: nothing is
-  marked, or it was taken back.
+  marked, or it was taken back. The entry of a single date on a guest's copy has a seventh field, `answered`, only
+  where there is something to note about their own answer to it: `1`, it came from their answer to the series, which
+  was asked again since, so the next answer to the series is for this date too; `2`, it was given to this date alone
+  and the organizer wasn't told, so it stays when the series is answered. Any other value, and the field on the
+  series' entry, is refused. A reader that knows only six fields refuses the state, so it can't drop the note.
 - The **guests** are a fourth header field that only the organizer's copy of a hosted event with guests
   has: `bind(trust map, sidecars, scheduling state, guests)`, the sorted list of `bind(RECURRENCE-ID,
   moved, guests)`. `moved` is the SEQUENCE since which time and place are what they are: 0, or no entry, for a
@@ -232,7 +236,7 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   key as a fourth field if it was filed on that key's word. A guest who isn't a colleague has two more fields: how they were told last, `outside` (ordinary
   mail) or `krotri` (reserved: in the calendar of somebody in another organization), and the sequence of the version
   that invited them; a colleague has them, with the value for a colleague, only when that sequence isn't 0. No answer
-  from before it counts; without it, none to a single date from before the last change of the series does. An answer's `by` is empty for a signed one, else `unconfirmed`,
+  from before it counts, by mail or not; without it, none to a single date from before the last change of the series does. An answer's `by` is empty for a signed one, else `unconfirmed`,
   `mail` or `organizer`. A base without guests keeps the three-field header, byte for byte. A reader that knows
   only three fields refuses a base with four, so it can't drop what it doesn't know. The field follows the
   scheduling state's rules in a merge and a fold.

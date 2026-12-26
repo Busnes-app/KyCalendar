@@ -70,7 +70,8 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
   - An answer is for the series or for one date, never both: a REPLY has exactly one component. The state keeps one
     per date (`State.Instance(rid)`; the versions sent stay on the series), and one for an unchanged date stays
     there: the other guests aren't told. One that arrives counts if it names a
-    version since which that date is what it is, else it is `Earlier` (`AnsweredOn`). A date changed on its own compares with its own last move only,
+    version since which that date is what it is (`State.Since`), else it is `Earlier` (`AnsweredOn`). By mail it is the
+    same for an answer that names its version (`OpenMailAnswer`, `TestAMailedAnswerToAChangedDate`). A date changed on its own compares with its own last move only,
     also after the series got another end or place, and an answer already filed for it stays
     (`TestSeriesChangesAroundADate`); `askAgain` gives such a date the series' old `Moved` when the series moves and
     it has none yet (`TestSeriesChangesAfterItsDates`). Any other date goes with the series. No answer from
@@ -81,6 +82,13 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     answer for a date the event doesn't have (cancelled, never there) is dropped. A guest's own copy holds
     their answer to one date as an override, and `SeriesCopy` carries it over an update (`TestSingleDates`,
     `TestSingleDatesMeet`, `TestSingleDatesByMail`).
+  - A guest's answer to the series is also for every date they never answered on its own (`ownDates`): both copies
+    say the same then. The copy knows a date answered on its own by the message sent for it (`Sent`) or an answer
+    that differs from the series' one. Where that would be wrong it has a note (`skeleton.DateAnswer`): `WithSeries`
+    when the series asks again and a changed date keeps an answer that only came from the series, `Alone` for an
+    answer to the date that the organizer wasn't told. The next answer to the series or to the date takes
+    `WithSeries` away. A copy without notes goes by the two signs above, until the next answer
+    (`TestDatesGoWithTheSeries`, `TestDatesAnsweredAloneStay`, `TestADateAnsweredLikeTheSeriesStays`).
   - An older message that arrives late changes nothing, for one date or the series; the next one, or a
     reminder, makes good one that never arrived, with the dates cancelled since (`TestSingleDatesOutOfOrder`).
     The mail to a guest outside puts what was changed last first (`newestFirst`): its text names ten dates

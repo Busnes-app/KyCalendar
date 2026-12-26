@@ -557,6 +557,50 @@ func TestV2MarkedEncoding(t *testing.T) {
 	}
 }
 
+// A date's note about the answer to it is one field more, and only there: every other copy keeps its bytes. A build
+// from before the note reads six fields and refuses the state, it never drops the note.
+func TestV2AnsweredEncoding(t *testing.T) {
+	const rid = "20261208T090000Z"
+	six := func(rid string) [][]byte {
+		return [][]byte{[]byte(rid), nil, nil, encPair(&Pair{2, at("20261201T090000Z")}), bindB([]byte("0")), bindB([]byte("0"))}
+	}
+	list := func(f [][]byte) []byte { return bindB([]byte("1"), bindB(f...)) }
+	state := func(rid string, a DateAnswer) State {
+		return State{{RecurrenceID: rid, Sent: &Pair{2, at("20261201T090000Z")}, Answered: a}}
+	}
+	if b, err := EncodeState(state(rid, 0)); err != nil || !bytes.Equal(b, list(six(rid))) {
+		t.Fatalf("a date without a note: %x, %v", b, err)
+	}
+	for _, a := range []DateAnswer{WithSeries, Alone} {
+		b, err := EncodeState(state(rid, a))
+		if err != nil || !bytes.Equal(b, list(append(six(rid), encUint(uint64(a))))) {
+			t.Fatalf("note %d: %x, %v", a, b, err)
+		}
+		if s, err := DecodeState(b); err != nil || s[0].Answered != a {
+			t.Fatalf("note %d came back as %+v, %v", a, s, err)
+		}
+		if _, err := EncodeState(state("", a)); err == nil {
+			t.Errorf("note %d on the series was written", a)
+		}
+	}
+	if _, err := EncodeState(state(rid, 3)); err == nil {
+		t.Error("a note nobody knows was written")
+	}
+	for name, f := range map[string][][]byte{
+		"no note":        append(six(rid), []byte("0")),
+		"an empty note":  append(six(rid), nil),
+		"unknown":        append(six(rid), []byte("3")),
+		"a zero before":  append(six(rid), []byte("01")),
+		"two notes":      append(six(rid), []byte("1"), []byte("1")),
+		"on the series":  append(six(""), []byte("1")),
+		"one field less": six(rid)[:5],
+	} {
+		if s, err := DecodeState(list(f)); err == nil {
+			t.Errorf("%s: decoded as %+v", name, s)
+		}
+	}
+}
+
 // EE8: a weekly 30-person meeting with 20 overrides: its organizer's state fits its header.
 func TestV2SchedulingStateFits(t *testing.T) {
 	var s State
