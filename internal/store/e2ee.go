@@ -137,7 +137,7 @@ type SchedulingInboxItem struct {
 	InboxKeyVersion uint64
 	InboxKeyHash    string
 	Proof           string
-	// Signed is KyPost's signature over it and its arrival, as JSON (kypost.SignedArrival), "" for none.
+	// Signed is KyPost's signature over it and its arrival, as JSON (key_version, arrived_at, signature), "" for none.
 	Signed string
 }
 

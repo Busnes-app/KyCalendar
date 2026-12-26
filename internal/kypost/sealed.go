@@ -105,8 +105,8 @@ type SealedInbound struct {
 	InboxKeyVersion uint64 `json:"inbox_key_version"`
 	InboxKeyHash    string `json:"inbox_key_hash"`
 	Sealed          []byte `json:"sealed"`
-	// Signed is nil for a part KyPost didn't sign. The server checks its form and hands it on: only the
-	// account's client can judge it, against the keys its own build pins (contentkey.VerifyArrival).
+	// Signed is nil for a part KyPost didn't sign. The server checks its form and hands on what the
+	// account's client needs: only that can judge it, by the keys its build pins (contentkey.VerifyArrival).
 	Signed *SignedArrival `json:"signed,omitempty"`
 }
 

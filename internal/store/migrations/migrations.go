@@ -719,7 +719,7 @@ ALTER TABLE scheduling_outbox ADD COLUMN event_uid TEXT NOT NULL DEFAULT '';
 ALTER TABLE scheduling_inbox ADD COLUMN inbox_key_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE scheduling_inbox ADD COLUMN proof TEXT NOT NULL DEFAULT '';`
 
-// signed is KyPost's signature over a mailed message and its arrival, as it came (kypost.SignedArrival), ”
+// signed is KyPost's signature over a mailed message and its arrival, as JSON (key_version, arrived_at, signature), empty
 // for one without. The server stores it and never judges it.
 const signedArrivals = `ALTER TABLE scheduling_inbox ADD COLUMN signed TEXT NOT NULL DEFAULT '';`
 

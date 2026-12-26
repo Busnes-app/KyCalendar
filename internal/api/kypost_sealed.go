@@ -96,6 +96,14 @@ func (s *Server) handleKyPostInboxKey(w http.ResponseWriter, r *http.Request) {
 		InboxKeyVersion: v, InboxKey: key, InboxKeyHash: contentkey.KyPostKeyHash(key)})
 }
 
+// filedSignature is what an account's inbox keeps of kypost.SignedArrival: what the browser needs to check
+// it. The browser takes the mailbox from its own account.
+type filedSignature struct {
+	KeyVersion uint64 `json:"key_version"`
+	ArrivedAt  uint64 `json:"arrived_at"`
+	Signature  []byte `json:"signature"`
+}
+
 // handleSealedInbound files a calendar message that arrived by mail and that KyPost sealed at its edge
 // (4b) in the account's scheduling inbox: the readable skeleton KyPost cut, and the whole object sealed
 // to the account's inbox key, which only the account's clients open. It is unsigned mail to every client
@@ -145,8 +153,8 @@ func (s *Server) handleSealedInbound(w http.ResponseWriter, r *http.Request) {
 	item := &store.SchedulingInboxItem{ID: "inb_" + uuid.NewString(), UserID: u.ID, Method: in.Method, UID: o.UID,
 		RecurrenceID: skeletonRID(cal), MessageID: syncauth.FromRequest(r).EventID, Skeleton: sk, Sealed: in.Sealed, Provenance: "mail",
 		MailFrom: in.From, InboxKeyVersion: v, InboxKeyHash: in.InboxKeyHash, Proof: in.Proof}
-	if in.Signed != nil {
-		signed, err := json.Marshal(in.Signed)
+	if a := in.Signed; a != nil {
+		signed, err := json.Marshal(filedSignature{a.KeyVersion, a.ArrivedAt, a.Signature})
 		if err != nil {
 			s.writeError(w, http.StatusInternalServerError, "Internal error")
 			return

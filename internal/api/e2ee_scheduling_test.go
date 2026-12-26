@@ -671,8 +671,9 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 		}
 		return signedPost(t, w.srv, "/api/itip/inbound", kypost.EventInbound, eventID, body), f, ct
 	}
-	// A signature that says nothing in particular: the server hands it on as it came, and judges only its form.
-	signed = map[string]any{"key_version": 7, "mailbox": "bob@example.com", "arrived_at": 1798280105, "signature": []byte("short")}
+	// A signature that says nothing in particular: the server judges only its form. The
+	// mailbox is an address nothing else in the message has.
+	signed = map[string]any{"key_version": 7, "mailbox": "bobs-mailbox@example.com", "arrived_at": 1798280105, "signature": []byte("short")}
 	if r, _, _ := inbound("kypost-inbound-form", w.bob.dev.InboxVer); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "bad_body") {
 		t.Fatalf("half a signature: %d %s", r.Code, r.Body.String())
 	}
@@ -692,12 +693,15 @@ func TestE2EEKyPostInboxKeyAndSealedInbound(t *testing.T) {
 		t.Fatalf("bob's inbox: %+v", items)
 	}
 	noMarkerIn(t, "the filed mail", items[0].Skeleton)
-	var arrival kypost.SignedArrival
-	if err := json.Unmarshal([]byte(items[0].Signed), &arrival); err != nil || arrival.KeyVersion != 7 || arrival.Mailbox != "bob@example.com" ||
-		arrival.ArrivedAt != 1798280105 || !bytes.Equal(arrival.Signature, signature) {
-		t.Fatalf("the signature: %s, %v", items[0].Signed, err)
+	// Of the signature, only what bob's browser needs is kept and handed on: the mailbox is in neither.
+	if want := `{"key_version":7,"arrived_at":1798280105,"signature":"` + base64.StdEncoding.EncodeToString(signature) + `"}`; items[0].Signed != want {
+		t.Fatalf("the signature: %s", items[0].Signed)
 	}
-	if r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox", nil, nil); !strings.Contains(r.Body.String(), `"signed":`+items[0].Signed) {
+	if row := fmt.Sprintf("%+v", items[0]); strings.Contains(row, "bobs-mailbox") {
+		t.Fatalf("the row names the mailbox: %s", row)
+	}
+	if r := e2eeReq(t, w.srv, w.bob.sess, "GET", "/api/e2ee/v1/accounts/me/inbox", nil, nil); !strings.Contains(r.Body.String(), `"signed":`+items[0].Signed) ||
+		strings.Contains(r.Body.String(), "bobs-mailbox") {
 		t.Fatalf("the inbox bob's browser reads: %s", r.Body.String())
 	}
 	// What the server filed is all bob's client needs to open it, and only bob's key opens it.
