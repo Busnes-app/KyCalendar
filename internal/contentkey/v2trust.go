@@ -193,10 +193,11 @@ type KyPostKey struct {
 }
 
 // kypostPin is one cell's release-pinned KyPost material: its offline release-signing keys
-// (by release key ID) and its signed kypost-key records.
+// (by release key ID) and its signed kypost-key and kypost-arrival-key records.
 type kypostPin struct {
-	release map[string][]byte
-	keys    [][]byte
+	release  map[string][]byte
+	keys     [][]byte
+	arrivals [][]byte
 }
 
 // kypostPins is the build's pin file (kypost-pins.json), embedded at build time (EE10, Launch
@@ -229,18 +230,27 @@ func verifyKyPostKeys(cell string, release map[string][]byte, recs [][]byte, now
 	return out
 }
 
-func verifyKyPostKey(cell string, release map[string][]byte, b []byte, now time.Time) (KyPostKey, error) {
-	// DecodeRecord gives a kypost-key exactly one signature, by a kypost-release signer.
+// releasedRecord decodes a record of typ for cell that one of the cell's release keys signed.
+func releasedRecord(typ, cell string, release map[string][]byte, b []byte) (Record, error) {
+	// DecodeRecord gives both KyPost key types exactly one signature, by a kypost-release signer.
 	r, err := DecodeRecord(b)
-	if err != nil || r.Type != TypeKyPostKey || r.Scope != cell {
-		return KyPostKey{}, ErrTrust
+	if err != nil || r.Type != typ || r.Scope != cell {
+		return Record{}, ErrTrust
 	}
 	pub, ok := release[r.Sigs[0].Signer.ID]
 	if !ok {
-		return KyPostKey{}, ErrTrust
+		return Record{}, ErrTrust
 	}
 	if err := r.Verify(func(SignerRef) (*hybridsig.PublicKey, error) { return hybridsig.ParsePublicKey(pub) }); err != nil {
-		return KyPostKey{}, ErrTrust
+		return Record{}, ErrTrust
+	}
+	return r, nil
+}
+
+func verifyKyPostKey(cell string, release map[string][]byte, b []byte, now time.Time) (KyPostKey, error) {
+	r, err := releasedRecord(TypeKyPostKey, cell, release, b)
+	if err != nil {
+		return KyPostKey{}, err
 	}
 	t := uint64(now.Unix())
 	if now.Unix() < 0 || t < r.FieldInt("not-before") || t >= r.FieldInt("not-after") {

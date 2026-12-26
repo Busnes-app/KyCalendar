@@ -34,10 +34,12 @@ type KyPostPinFile struct {
 }
 
 // KyPostPinCell is a cell's offline release-signing public keys (hybridsig encoding, by release
-// key ID) and the encoded kypost-key records they signed.
+// key ID) and the encoded kypost-key and kypost-arrival-key records they signed. A cell without
+// arrival keys proves no arriving mail.
 type KyPostPinCell struct {
 	ReleaseKeys map[string][]byte `json:"release_keys"`
 	SendingKeys [][]byte          `json:"sending_keys"`
+	ArrivalKeys [][]byte          `json:"arrival_keys,omitempty"`
 }
 
 // KyPostPins is a release's pinned KyPost material, one entry per cell.
@@ -65,7 +67,7 @@ func ParseKyPostPins(file []byte) (*KyPostPins, error) {
 				return nil, ErrKyPostPins
 			}
 		}
-		p.cells[cell] = kypostPin{release: c.ReleaseKeys, keys: c.SendingKeys}
+		p.cells[cell] = kypostPin{release: c.ReleaseKeys, keys: c.SendingKeys, arrivals: c.ArrivalKeys}
 	}
 	return p, nil
 }

@@ -33,6 +33,8 @@ const (
 	TypeReply       = "reply"
 	TypePins        = "pins"
 	TypeKyPostKey   = "kypost-key"
+	// TypeKyPostArrivalKey is a type of its own so that neither KyPost key can stand in for the other.
+	TypeKyPostArrivalKey = "kypost-arrival-key"
 )
 
 // Signer kinds (EE20).
@@ -231,6 +233,10 @@ var recordRules = map[string]typeRule{
 		fields:  []field{f("key version", kInt), f("public key", kKEMKey), f("not-before", kInt), f("not-after", kInt)},
 		signers: names(SignerKyPostRelease), maxSigs: 1,
 	},
+	TypeKyPostArrivalKey: {
+		fields:  []field{f("key version", kInt), f("public key", kSignKey), f("not-before", kInt), f("not-after", kInt)},
+		signers: names(SignerKyPostRelease), maxSigs: 1,
+	},
 }
 
 // sequenceField names each chain record type's sequence (Chain core item 2).
@@ -291,7 +297,7 @@ type Signature struct {
 // record is a different record (EE20).
 type Record struct {
 	Type   string
-	Scope  string   // org_id, or the cell for kypost-key
+	Scope  string   // org_id, or the cell for kypost-key and kypost-arrival-key
 	Fields [][]byte // in the type's order, after Scope
 	Sigs   []Signature
 }
@@ -659,7 +665,7 @@ func (r Record) checkTypeRules() error {
 		if sealed != (len(r.Field("recipient inbox key version")) != 0) || sealed != (len(r.Field("recipient inbox key fingerprint")) != 0) {
 			return bad("an envelope's inbox key and ciphertext go together")
 		}
-	case TypeKyPostKey:
+	case TypeKyPostKey, TypeKyPostArrivalKey:
 		if r.FieldInt("not-before") >= r.FieldInt("not-after") {
 			return bad("a KyPost key's validity is empty")
 		}
