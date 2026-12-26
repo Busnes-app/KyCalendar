@@ -108,7 +108,7 @@ func (e *Env) PlanGuests(ed GuestEdit) (*GuestPlan, error) {
 	if !itip.Shared(next) && (old == nil || !itip.Shared(old)) {
 		return nil, ErrNoGuests
 	}
-	version := itip.Sequence(next)
+	version := max(1, itip.Sequence(next)) // 0 is for not known (skeleton.GuestState.Invited)
 	if old != nil {
 		version = max(version, itip.Sequence(old)+1)
 	}
@@ -192,6 +192,13 @@ func askAgain(st *skeleton.State, old, next *ical.Calendar, seq uint64, self iti
 		itip.AskAgain(next, rid, self)
 	}
 	if itip.SeriesMoved(old, next) {
+		since := max(1, st.Instance("").Moved)
+		for _, rid := range itip.Dates(next) {
+			// Not moved with the series: until now it went without saying since when that date is what it is.
+			if in := st.Instance(rid); in.Moved == 0 {
+				in.Moved = since
+			}
+		}
 		st.Instance("").Moved = seq
 		itip.AskAgain(next, "", self)
 	}

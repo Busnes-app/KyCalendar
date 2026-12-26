@@ -322,4 +322,40 @@ func TestAnswersToSingleDates(t *testing.T) {
 	if s.AnsweredOn(d, ben, yes(1)) {
 		t.Fatal("an answer to an invitation that is over")
 	}
+
+	// Date d was changed on its own at 2, then the series at 3: d is what it was, so an answer to 2 counts for it, also
+	// when 3 arrived already. Any other date went with the series.
+	for _, arrived := range []bool{false, true} {
+		s = state(1, 2)
+		s.DateMoved(d, 2)
+		s.Instance("").Guest(ben).Sent(GuestVersion{Sequence: 3, Since: 3, MessageID: "m3"})
+		s.Instance("").Moved = 3
+		if arrived && !s.Instance("").Guest(ben).Answered(yes(3)) {
+			t.Fatal("the answer to the series doesn't count")
+		}
+		if s.AnsweredOn(d, ben, no(1)) || !s.AnsweredOn(d, ben, no(2)) || s.AnsweredOn(other, ben, no(2)) || !s.AnsweredOn(other, ben, no(3)) {
+			t.Fatalf("what each date is now, 3 arrived %v: %+v", arrived, *s)
+		}
+		check(s, d, "DECLINED", "DECLINED", true)
+	}
+
+	// Removed and invited again at 3: nothing from before counts, though d is what it was at 2.
+	s = state(1, 2)
+	s.DateMoved(d, 2)
+	*s.Instance("").Guest(ben) = GuestState{Address: ben, Told: ToldInside}
+	s.Instance("").Guest(ben).Sent(GuestVersion{Sequence: 3, Since: 3, MessageID: "m3"})
+	if s.AnsweredOn(d, ben, yes(2)) || s.AnsweredOn(other, ben, yes(2)) || !s.AnsweredOn(d, ben, yes(3)) || !s.AnsweredOn(other, ben, yes(3)) {
+		t.Fatalf("a guest invited again: %+v", *s)
+	}
+
+	// A state that doesn't say which version invited them: what came before the last change of the series doesn't
+	// count for any date.
+	s = state(1, 2)
+	s.DateMoved(d, 2)
+	s.Instance("").Guest(ben).Invited = 0
+	s.Instance("").Guest(ben).Sent(GuestVersion{Sequence: 3, Since: 3, MessageID: "m3"})
+	if s.AnsweredOn(d, ben, yes(2)) || !s.AnsweredOn(d, ben, yes(3)) {
+		t.Fatalf("an invitation that isn't known: %+v", *s)
+	}
+	check(s, d, "ACCEPTED", "ACCEPTED", true)
 }
