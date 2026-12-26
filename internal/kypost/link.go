@@ -84,7 +84,11 @@ func (l *Link) do(send func(*Client) error) error {
 		if l.Rotated != nil {
 			l.Rotated()
 		}
-		return fmt.Errorf("%w: %v", ErrRetry, err)
+		var later Later
+		if errors.As(err, &later) {
+			return err // a retry already, with its reason
+		}
+		return fmt.Errorf("%w: %v", ErrRetry, err) // %v: whoever finds the Refused would end the message
 	}
 	return err
 }

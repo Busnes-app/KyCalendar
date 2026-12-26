@@ -79,7 +79,7 @@ func (s *Server) kypostPeerRequest(w http.ResponseWriter, r *http.Request, event
 	}
 	u, err := s.kypostUser(r, who())
 	if errors.Is(err, errNotServed) {
-		if event == kypost.EventInbound && s.hosted() {
+		if (event == kypost.EventInbound || event == kypost.EventInboxKey) && s.hosted() {
 			s.retryKyPost(r)
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "The organization isn't active", "code": "org_not_active"})
 			return nil, false

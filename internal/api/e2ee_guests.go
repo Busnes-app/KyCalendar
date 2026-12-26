@@ -240,6 +240,11 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 		return err
 	}
 	var gone, inside, outside []itip.Address // gone: guests of before whose address no account here has any more
+	mailAnybody := s.config.Tenancy.Invitations == config.InvitationsOutside
+	var before []itip.Address
+	if write.Prev != nil {
+		before, _ = itip.Guests(write.Prev)
+	}
 	for i := range req.Messages {
 		if rows[i].Kind == store.OutboxKyPost {
 			to := write.Messages[i].To
@@ -249,12 +254,11 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 			} else if err != nil {
 				return err
 			}
-			if rows[i].Method == itip.MethodRequest {
-				if s.config.Tenancy.Invitations != config.InvitationsOutside {
-					outside = append(outside, to)
-				}
-				rows[i].NewInvitee = slices.Contains(added, to)
+			// Unless anybody may get mail, only a guest of before does, and only to be called off.
+			if !mailAnybody && (rows[i].Method != itip.MethodCancel || !slices.Contains(before, to)) {
+				outside = append(outside, to)
 			}
+			rows[i].NewInvitee = rows[i].Method == itip.MethodRequest && slices.Contains(added, to)
 			continue
 		}
 		if err := s.envelopeMessage(ctx, org, user, &req.Messages[i], rows[i]); err != nil {

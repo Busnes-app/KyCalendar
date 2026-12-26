@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/emersion/go-ical"
 	"github.com/google/uuid"
@@ -865,6 +866,9 @@ func (s *Server) handleE2EEDeleteInbox(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// maxEventUID bounds the UID (with the date) a mailed answer names; RFC 7986 asks for less than 256.
+const maxEventUID = 1024
+
 type e2eeOutboxRequest struct {
 	Recipient      string `json:"recipient"`
 	Method         string `json:"method"`
@@ -1067,12 +1071,20 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.KyPost != nil {
 		to, err := mailMessage(&req, msg, now)
+		if event := req.UID + req.RecurrenceID; err == nil && (strings.TrimSpace(req.UID) == "" || len(event) > maxEventUID || strings.ContainsFunc(event, unicode.IsControl)) {
+			err = outboxRefused("bad_kypost", "The UID of the event is required")
+		}
 		if err == nil {
 			err = s.outsideOrg(r.Context(), org, to)
 		}
 		if err != nil {
 			s.writeOutboxError(w, err)
 			return
+		}
+		// A newer answer replaces one that still waits; an answer for one date is about that date alone.
+		msg.EventUID = req.UID
+		if req.RecurrenceID != "" {
+			msg.EventUID += "\n" + req.RecurrenceID
 		}
 	} else {
 		if err := s.envelopeMessage(r.Context(), org, user, &req, msg); err != nil {

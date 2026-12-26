@@ -511,6 +511,11 @@ func (s *Server) handleE2EEIdentityReset(w http.ResponseWriter, r *http.Request)
 		s.writeE2EEStoreError(w, err)
 		return
 	}
+	if caller.Role == "user" {
+		// A new inbox key, as after a new bundle record.
+		h := sha256.Sum256(body.BundleRecord)
+		s.notifyEnrolled(caller, h[:])
+	}
 	s.writeJSON(w, http.StatusCreated, map[string]any{"status": "reset_committed"})
 }
 
