@@ -2,10 +2,14 @@ package contentkey
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
+	"os"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/Busnes-app/ky-primitives/hybridsig"
 )
 
 func arrivalRecord(t testing.TB, cell string, version, notBefore, notAfter uint64, signer string, k byte) []byte {
@@ -114,5 +118,135 @@ func TestV2KyPostArrival(t *testing.T) {
 	mixed := arrivalPins(t, nil, [][]byte{arrivalRecord(t, tCell, 1, begin, end, "release-1", 30)})
 	if len(mixed.SendingKeys(tCell, at(begin))) != 0 || mixed.VerifyArrival(good, sealed, sig, at(begin+60_000)) {
 		t.Error("an arrival key among the sending keys")
+	}
+}
+
+// The rows shared with KyPost: what it signs, with which key, and which arrivals count in a browser.
+func TestV2KyPostArrivalSharedExamples(t *testing.T) {
+	raw, err := os.ReadFile("../clientitip/testdata/calendar-sealed-send-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A part's fields as the hand-over names them; a row's "set" changes them after the signature.
+	type part struct {
+		Cell      string `json:"cell"`
+		Account   string `json:"account"`
+		EventID   string `json:"event_id"`
+		Org       string `json:"org_id"`
+		From      string `json:"from"`
+		Method    string `json:"method"`
+		Proof     string `json:"proof"`
+		Version   uint64 `json:"inbox_key_version"`
+		Hash      string `json:"inbox_key_hash"`
+		Sealed    []byte `json:"sealed"`
+		SealedBit bool   `json:"sealed_last_bit"`
+
+		KeyVersion uint64 `json:"key_version"`
+		Mailbox    string `json:"mailbox"`
+		ArrivedAt  uint64 `json:"arrived_at"`
+		Signature  []byte `json:"signature"`
+		SigBit     bool   `json:"signature_last_bit"`
+	}
+	var file struct {
+		Inbound struct {
+			InboxKey json.RawMessage `json:"inbox_key"`
+			EventID  string          `json:"event_id"`
+			Body     json.RawMessage
+		}
+		Arrivals struct {
+			Label  string
+			Pins   json.RawMessage
+			Secret struct {
+				Cells map[string][]struct {
+					Version   uint64
+					MLDSA     []byte `json:"mldsa_seed"`
+					Ed25519   []byte `json:"ed25519_seed"`
+					NotBefore uint64 `json:"not_before"`
+					NotAfter  uint64 `json:"not_after"`
+				}
+			} `json:"secret_file"`
+			SignsWith []struct{ At, Version uint64 } `json:"signs_with"`
+			Signed    map[string]struct {
+				Proof, Message string
+				Signed         json.RawMessage
+			}
+			Cases []struct {
+				Name, Of string
+				Set      json.RawMessage
+				Now      int64
+				Counts   bool
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	ar := file.Arrivals
+	pins, err := ParseKyPostPins(ar.Pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ar.Label != labelKyPostArrival || len(ar.Cases) < 20 || len(ar.SignsWith) == 0 {
+		t.Fatal("the examples are incomplete")
+	}
+	into := func(p *part, b json.RawMessage) {
+		t.Helper()
+		if len(b) == 0 {
+			return
+		}
+		if err := json.Unmarshal(b, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	arrival := func(p part) KyPostArrival {
+		return KyPostArrival{KyPostInbound: KyPostInbound{Cell: p.Cell, Org: p.Org, Account: p.Account, From: p.From, Method: p.Method, EventID: p.EventID,
+			InboxKeyVersion: p.Version, InboxKeyHash: p.Hash, Proof: p.Proof}, KeyVersion: p.KeyVersion, Mailbox: p.Mailbox, ArrivedAt: p.ArrivedAt}
+	}
+	for _, c := range ar.Cases {
+		of, ok := ar.Signed[c.Of]
+		if !ok {
+			t.Fatalf("%s: no %q", c.Name, c.Of)
+		}
+		var p part
+		into(&p, file.Inbound.InboxKey)
+		into(&p, file.Inbound.Body)
+		into(&p, of.Signed)
+		p.EventID, p.Proof = file.Inbound.EventID, of.Proof
+		if hex.EncodeToString(arrival(p).Message(p.Sealed)) != of.Message {
+			t.Errorf("%s: another message", c.Of)
+		}
+		into(&p, c.Set)
+		var set map[string]json.RawMessage
+		if err := json.Unmarshal(c.Set, &set); err != nil {
+			t.Fatal(err)
+		}
+		if _, none := set["signed"]; none {
+			p.KeyVersion, p.Mailbox, p.ArrivedAt, p.Signature = 0, "", 0, nil
+		}
+		if p.SealedBit {
+			p.Sealed[len(p.Sealed)-1] ^= 1
+		}
+		if p.SigBit {
+			p.Signature[len(p.Signature)-1] ^= 1
+		}
+		if got := pins.VerifyArrival(arrival(p), p.Sealed, p.Signature, time.Unix(c.Now, 0)); got != c.Counts {
+			t.Errorf("%s: %v", c.Name, got)
+		}
+	}
+	keys := pins.ArrivalKeys("us-east-2")
+	for i, sec := range ar.Secret.Cells["us-east-2"] {
+		priv, err := hybridsig.FromSeeds(sec.MLDSA, sec.Ed25519)
+		if err != nil || keys[i].Version != sec.Version || keys[i].NotBefore != sec.NotBefore || keys[i].NotAfter != sec.NotAfter || !keys[i].Matches(priv) {
+			t.Errorf("the secret of key %d is not its record's", sec.Version)
+		}
+	}
+	for _, s := range ar.SignsWith {
+		var v uint64
+		if i := slices.IndexFunc(keys, func(k KyPostArrivalKey) bool { return k.NotBefore <= s.At && s.At < k.NotAfter }); i >= 0 {
+			v = keys[i].Version
+		}
+		if v != s.Version {
+			t.Errorf("at %d version %d signs, not %d", s.At, v, s.Version)
+		}
 	}
 }
