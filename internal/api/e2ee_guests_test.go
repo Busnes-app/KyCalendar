@@ -764,6 +764,49 @@ func TestGuestsWaitWhenTheAddressChanged(t *testing.T) {
 		w.message(w.alice, "bob@example.com", w.bob, "REQUEST", ev, 1), w.message(w.alice, "dave@example.com", w.dave, "REQUEST", ev, 1)})))
 }
 
+// A member's next key bundle names the address they have now, on both routes that take one. One that still names
+// the former address is refused and changes nothing: neither the chain, nor whom KyPost seals to.
+func TestNewKeysNameTheAddressOfNow(t *testing.T) {
+	for path, field := range map[string]string{"/api/e2ee/v1/accounts/me/chains/bundle": "record", "/api/e2ee/v1/accounts/me/reset": "bundle_record"} {
+		w := newP5World(t, inviting)
+		erin := makeE2EESession(t, w.st, w.env.cfg, p5User(t, w.st, "erin"))
+		device := seedProofDevice(t, w.st, erin, "phone", "bridge")
+		if err := w.st.E2EE().CreateAccountKeySlot(w.ctx, p5Org, store.E2EEKeySlot{UserID: erin.user.ID, SlotID: "keyring", Kind: "keyring", Wrapped: []byte("sealed")}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.env.db().ExecContext(w.ctx, "UPDATE users SET email = 'erina@example.com' WHERE id = '"+erin.user.ID+"'"); err != nil {
+			t.Fatal(err)
+		}
+		_, head, err := w.st.E2EE().ChainHead(w.ctx, p5Org, "bundle", erin.user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := e2eeHybridKey(t)
+		send := func(email string) *httptest.ResponseRecorder {
+			_, rec := e2eeSignRec(t, contentkey.TypeBundle, string(p5Org), contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: erin.user.ID, Version: "2"}, key,
+				[]byte(erin.user.ID), []byte(email), []byte("2"), e2eeBindList(head), []byte("2"), key.Public().Bytes(),
+				[]byte("2"), e2eeKemPub(t, 43), []byte("2"), e2eeKemPub(t, 44), nil, nil, e2eeEmptyList(t))
+			return e2eeReq(t, w.srv, erin, "POST", path, map[string]any{field: rec},
+				map[string]string{api.HeaderDeviceProof: makeDeviceProofHeader(t, erin, "phone", device, "POST", path)})
+		}
+		bundles := func(want int) {
+			t.Helper()
+			recs, err := w.st.E2EE().ListChainRecords(w.ctx, p5Org, "bundle", erin.user.ID, 0, 10)
+			if err != nil || len(recs) != want {
+				t.Errorf("%s: %d bundles (%v), want %d", path, len(recs), err, want)
+			}
+		}
+		if r := send("erin@example.com"); r.Code != http.StatusForbidden || !strings.Contains(r.Body.String(), `"address_changed"`) {
+			t.Errorf("%s, the former address: %d %s", path, r.Code, r.Body.String())
+		}
+		bundles(1)
+		if r := send("erina@example.com"); r.Code != http.StatusCreated {
+			t.Errorf("%s, the address of now: %d %s", path, r.Code, r.Body.String())
+		}
+		bundles(2)
+	}
+}
+
 // The same holds for answers, for what still waits to be delivered, and for the answers this server writes itself.
 func TestNothingGoesOutUnderAnAddressThatChanged(t *testing.T) {
 	w := newGuestWorld(t)

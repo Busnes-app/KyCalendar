@@ -15,6 +15,9 @@ var ErrEnrollmentProof = errors.New("store: Calendar enrollment proof required")
 // ErrNoAddress: keys are signed for an address once, so none are made for an account that has none yet.
 var ErrNoAddress = errors.New("store: account has no calendar address")
 
+// ErrAddressChanged: a key bundle names another address than its account has (multi-tenant mode).
+var ErrAddressChanged = errors.New("store: the key bundle names another address than the account has")
+
 // EnrollWebAccount consumes the setup allowance and installs all signed artifacts
 // in one transaction. Owner, role and session are read again under the write lock.
 func (e *e2eeStore) EnrollWebAccount(ctx context.Context, org OrgID, userID, sessionID, serverSecret string, batch *contentkey.WebEnrollment, commitment contentkey.EnrollmentCommitment, maxCalendars int) error {
