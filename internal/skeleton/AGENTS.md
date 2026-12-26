@@ -28,9 +28,11 @@ and pass tests as WebAssembly (`GOOS=js GOARCH=wasm`, EE5).
 - A merge never takes an address, a parameter or an alarm from where EE4(6) and EE3 say it
   doesn't come from. It flags rather than merges silently.
 - `Guests` is the base header's fourth field, there only when an event has guests: every other base keeps
-  its bytes. An older client refuses such a base (`TestGuestsInABase`). Only a guest who isn't a colleague has
-  two more fields, how they are told (`Told…`) and the version that invited them (`Unmoved`): events with
-  colleagues alone keep their bytes too. An instance named by a RECURRENCE-ID holds when that date moved and
+  its bytes. An older client refuses such a base (`TestGuestsInABase`). A guest who isn't a colleague has
+  two more fields, how they are told (`Told…`) and the version that invited them (`Unmoved`); a colleague has
+  them only when `Invited` isn't 0, and 0 means "not known" there. An answer's or a message's `Key` and a message's
+  `Marked` are written only where they say something, so every other state keeps its bytes (`TestGuestsEncoding`,
+  `TestV2MarkedEncoding`). An older client refuses a state with them. An instance named by a RECURRENCE-ID holds when that date moved and
   who answered it, never a version sent: those are the series' (`AnsweredOn`, `DateMoved`, `DateGone`).
 - Trust entries move only by copying them from the part an item came from, or through a holder's
   edit or `Accept`.

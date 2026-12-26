@@ -73,7 +73,7 @@ chain ID is `bind(kind, scope ID)`. A cutoff is `bind(chain ID, head hash, curre
 refuse any other encoding, trailing bytes, and a record over 1 MiB before verifying anything.
 
 **Records.** A record is `bind(type, body, signature list)`: `body` is `bind(org_id, fields…)`
-(`bind(cell, …)` for `kypost-key`) with the type's fields in the spec's order, and the signature
+(`bind(cell, …)` for `kypost-key` and `kypost-arrival-key`) with the type's fields in the spec's order, and the signature
 list is `bind(count, bind(signer reference, signature)…)` in signing order. A signer reference
 is `bind(kind, ID, version)`: (`identity`, account ID, identity key version), (`device`, account
 ID, device ID) or (`kypost-release`, release key ID, empty). Each signature is a
@@ -90,8 +90,8 @@ account grant none; a chain record names only its own scope's authority head and
 holder has an empty head hash; a skeleton-only envelope has neither inbox key nor ciphertext
 hash. Signer kinds and counts are per type, and the signer's account must be the record's own
 for account records, the sender for an envelope and the attendee for a reply. Only
-`account-wrap`, `envelope` and `reply` may have an empty signature list. A `kypost-key`'s
-`not-before` and `not-after` are Unix seconds. A `previous-key` record names the older key's public key, and
+`account-wrap`, `envelope` and `reply` may have an empty signature list. The
+`not-before` and `not-after` of a `kypost-key` and a `kypost-arrival-key` are Unix seconds. A `previous-key` record names the older key's public key, and
 `CheckPreviousKey` refuses an opened key that differs from it or from the bundle chain's key
 for that version.
 
@@ -216,15 +216,21 @@ base is capped only by the object's size limit: a fold or edit over it is refuse
   encode, and the iCalendar writer refuses such a parameter whatever path it came by. Only a `VEVENT`'s or `VTODO`'s addresses have sidecars; any other component (an
   `EMAIL` alarm, a `VJOURNAL`) is content whole and keeps its addresses' parameters in the base.
 - The **scheduling state** is EE8's sorted list of `bind(RECURRENCE-ID, signed, unsigned, sent,
-  replies, awaiting)`, with `DTSTAMP` in UTC basic form (`20261201T090000Z`).
+  replies, awaiting)`, with `DTSTAMP` in UTC basic form (`20261201T090000Z`). A message in `signed` or
+  `unsigned` has two more fields, `key` and `marked`, only where one of them says something: the version of the
+  arrival key on whose word an unsigned message was filed (`0` for none), and the list
+  `bind(bind(RECURRENCE-ID, STATUS before, added)…)` of what an unsigned CANCEL marked as cancelled, each
+  RECURRENCE-ID once, `added` `1` where the series had no entry for the date before. An empty list with a key: nothing is
+  marked, or it was taken back.
 - The **guests** are a fourth header field that only the organizer's copy of a hosted event with guests
   has: `bind(trust map, sidecars, scheduling state, guests)`, the sorted list of `bind(RECURRENCE-ID,
   moved, guests)`. `moved` is the SEQUENCE since which time and place are what they are; a guest is
   `bind(address, removed, versions, answer, earlier)`, a version `bind(sequence, since, message ID,
-  arrived, times only, cancel)`, at most 8 per guest, and an answer `bind(PARTSTAT, sequence, named, by)`
-  or zero bytes. A guest who isn't a colleague has two more fields: how they were told last, `outside` (ordinary
+  arrived, times only, cancel)`, at most 8 per guest, and an answer `bind(PARTSTAT, sequence, by)`
+  or zero bytes, the sequence empty when the answer named none. An answer `by` `mail` has the version of the arrival
+  key as a fourth field if it was filed on that key's word. A guest who isn't a colleague has two more fields: how they were told last, `outside` (ordinary
   mail) or `krotri` (reserved: in the calendar of somebody in another organization), and the sequence of the version
-  that invited them; a colleague never has them. An answer's `by` is empty for a signed one, else `unconfirmed`,
+  that invited them; a colleague has them, with the value for a colleague, only when that sequence isn't 0. An answer's `by` is empty for a signed one, else `unconfirmed`,
   `mail` or `organizer`. A base without guests keeps the three-field header, byte for byte. A reader that knows
   only three fields refuses a base with four, so it can't drop what it doesn't know. The field follows the
   scheduling state's rules in a merge and a fold.
@@ -421,11 +427,13 @@ RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphe
   a device ID, a key or a nonce are refused.
 - A client takes **KyPost sending keys** only from its build (`KyPostSendingKeys`): a `kypost-key`
   record for the cell, signed by one of the build's pinned release-signing keys, with
-  `not-before ≤ now < not-after`. Two records for one key version are both dropped.
+  `not-before ≤ now < not-after`. Two records for one key version are both dropped. **KyPost arrival keys**
+  (`ArrivalKeys`) are `kypost-arrival-key` records under the same rules, except for their times: a signature
+  counts if the arrival lies in `not-before ≤ arrived at < not-after` and `now < not-after + 120 days`.
 - **The KyPost pin file** (P5, `internal/contentkey/kypost-pins.json`, embedded at build time) is
   JSON `{"format": "kycalendar-kypost-pins/1", "cells": {cell: {"release_keys": {release key ID:
-  base64 hybridsig public key}, "sending_keys": [base64 kypost-key record…]}}}`
-  (`ParseKyPostPins`); unknown fields, another format, an empty cell or a release key that doesn't
+  base64 hybridsig public key}, "sending_keys": [base64 kypost-key record…], "arrival_keys": [base64
+  kypost-arrival-key record…]}}}` (`ParseKyPostPins`), where `arrival_keys` may be missing; unknown fields, another format, an empty cell or a release key that doesn't
   parse refuse the whole file, and a malformed embedded file pins nothing. The repository's file
   pins no cell; a release replaces it. Until Krotri Verify ships, the web bundle that carries it
   is only as trustworthy as the server that serves the bundle.
@@ -439,7 +447,12 @@ RECURRENCE-ID, SEQUENCE, DTSTAMP)`; the reply record's comment hash is its ciphe
   edge to the recipient's inbox key with info `kycalendar/e2ee/v3/kypost-inbound` and AAD
   `bind("2", cell, org_id, account, from, method, event ID, inbox key version, inbox key hash, proof)`,
   the hash being SHA-256 of the public key in small hex letters and `proof` how far KyPost checked the
-  sender (`sender`, `sender_partly`, `provider`). The contract for both is
+  sender (`sender`, `sender_partly`, `provider`).
+- **An arrival's signature** (`VerifyArrival`) is a hybridsig signature by an arrival key with label
+  `kycalendar/e2ee/v3/kypost-arrival` over `bind("1", arrival key version, cell, org_id, account, mailbox, from,
+  method, event ID, proof, arrived at, inbox key version, inbox key hash, sealed hash)`: `mailbox` the main
+  address of the mailbox in small letters, `arrived at` Unix seconds, and the sealed hash SHA-256 of the sealed bytes
+  in small hex letters. `proof` counts only with it. The contract for all three is
   KyPost's `docs/calendar-sealed-send-v2.md`; KyCalendar's side is `docs/KYPOST-SEALED-SCHEDULING.md`.
 
 **The pin store** (E2EE P2, `v2pins.go`, spec "Launch trust", Signed records "Sealed state",

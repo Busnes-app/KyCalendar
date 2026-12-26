@@ -75,14 +75,16 @@ Also:
   provider can read the invitation. Calendar shows you the whole mail before it goes. It names no other guest.
   *Handed to their mail provider* means just that: it doesn't say that they read it. Customers of Krotri in another
   organization can't be invited yet.
-- **Answers by mail.** When somebody outside presses Yes, Maybe or No in their mail program, the answer waits
+- **Answers by mail.** When somebody outside presses Yes, Maybe or No in their mail program, the event shows
+  it as *answered by mail* if Krotri Mail could prove the sender's address. Otherwise the answer waits
   under *Invitations*, with the sender's address, until you accept it. Calendar says if it may be about an earlier
   time or place. An answer that a colleague signed is never replaced by a mail. If somebody outside writes back in
   words or phone you, open the event and use *Set answer*. The mail itself is in your mailbox too.
 - **Invitations from outside** wait under *Invitations* and are always *Not confirmed*. Nothing is in your
   calendar before you decide. Your answer goes back by ordinary mail. If nobody has proven who sent the
-  invitation, answer in the mail itself; you can still add the event. A later change or cancellation from the
-  same address waits there too, until you accept it. An event that a colleague signed is
+  invitation, answer in the mail itself; you can still add the event. A later change from the same address
+  waits there too, until you accept it. A cancellation crosses the event or the date out if Krotri Mail could
+  prove the sender's address, and *Undo* in the event takes that back; otherwise it waits as well. An event that a colleague signed is
   never changed by ordinary mail.
 - **Somebody who has left** can't be told. Leave them out when you save, or send again to the others one by
   one. An event whose organizer has left can be removed without telling them.
