@@ -233,14 +233,18 @@ serves. A customer org's row changes in exactly two ways:
 - **`ResetAfterRestore`** sets every non-tombstone customer org to `stale` (Lifecycle,
   Restore). This is the only source of `stale`.
 
-A failed poll changes nothing: every row keeps its last answer. **That answer serves for at most
+A listing is written in portions of about 200 orgs (`orgPortion`), each in one transaction with the
+cursor behind it, and never split inside a revision. A poll that fails or is cut off keeps the
+portions it wrote, every other row keeps its last answer, and the next poll goes on from the
+cursor. **That answer serves for at most
 24 hours** (`store.OrgFresh`, one limit for every suite app; owner decision 2026-12-22, it was 15
 minutes; the pool allowance is spent as long, counted from its own last answered report, D14):
 an org serves only while its `seen_at`, stamped and read by the database's clock, is that recent and
 at most 5 minutes ahead (`orgMaxAhead`, for a clock that stepped back). Only a poll
 that reaches the end of the listing (an empty answer, or a cursor at its last revision) stamps
-every org's `seen_at`, so an incremental poll with nothing new keeps every org fresh. A
-listing cut short at suitedir's page bound stamps only what it listed, and the poll keeps
+every org's `seen_at`, with its last portion, so an incremental poll with nothing new keeps every
+org fresh. Before that no org counts as confirmed, not even one already listed: it keeps the age it
+had, and a new one is unknown. After a listing cut short at suitedir's page bound the poll keeps
 listing until it reaches the end. The default and staff orgs come from configuration and never
 age. A KyIdentity outage shorter than the bound leaves serving orgs serving; past it, every
 customer org stops serving, as for a restore, until the next complete poll. Sessions are not
@@ -760,12 +764,12 @@ acceptance; this implementation does not waive that gate.
 **Restore:** a capsule is the whole install (`internal/backup/payload.go:45-143`), so a restore
 can bring back an org deleted or suspended since the capsule was made. In multi-tenant mode
 `ResetAfterRestore` (`internal/store/sqlstore.go:81-131`) also sets every customer org's mirror row
-to `stale`, apart from tombstones, and its revision to 0, in the same transaction as the rest of
+to `stale`, apart from tombstones, and its revision and `seen_at` to 0, in the same transaction as the rest of
 the reset. A restored row therefore never serves on its capsule-time `active`.
 
 Every access check (sessions, DAV, MCP, booking pages, KyPost inbound) refuses a `stale` org as it
 refuses a suspended one. Only the next successful poll writes KyIdentity's current status back, and
-that poll re-reads every org from revision 0. The purge then runs again for any org now `deleted`.
+that poll re-reads every org from revision 0; an org serves again once it reached the end. The purge then runs again for any org now `deleted`.
 
 A capsule can also hold a person who used Delete everything after it was made, in an org that is
 still active. So the reset also sets `tenancy_erased_pending`, and the next poll first reads
