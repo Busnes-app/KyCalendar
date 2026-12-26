@@ -115,6 +115,8 @@ it('shows a moved occurrence with the time it had and the one it has', () => {
   expect(floating[1]).toMatch(/21.*8:00.* to .*9:00/);
   expect(floating[2]).toMatch(/12:00.* to .*1:00/);
   expect(floating.join()).not.toContain('(');
+  const off = page([calendar({ items: [item({ ...weekly, overrides: { '20261221T080000Z': { ...own, cancelled: true } } })] })]).doc;
+  expect([...off.querySelectorAll('dt')].some((d) => d.textContent!.startsWith('Cancelled on'))).toBe(true);
   // A time that doesn't read is not passed off as the old one.
   expect(lines({ overrides: { '20261221T080000Z': own } })[2]).toBe('Now: Time not readable here; see the .ics file');
 });

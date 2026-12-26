@@ -55,7 +55,7 @@ export interface EventInfo {
   invite?: SealedInvite;
   // Whose a sealed event is when it isn't all from its calendar's people (hosted).
   origin?: Origin;
-  // cancelled: STATUS:CANCELLED, such as a meeting its organizer called off.
+  // cancelled: STATUS:CANCELLED, such as a meeting its organizer called off, or one date of it.
   cancelled?: boolean;
   // Video meetings: meeting_url is the KyMessages room (Join); meeting is the organizer's switch,
   // on with no meeting_url while the room is pending; meeting_error is KyMessages' refusal code.

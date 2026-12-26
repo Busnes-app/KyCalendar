@@ -339,7 +339,7 @@ export function EventDialog({ calendars, event, initial, initialPeople = [], onD
       <h2 id="kc-event-title">{event ? (readOnly ? form.title || '(no title)' : 'Edit event') : 'New event'}</h2>
       <ZoneNotice />
       {error && <p role="alert">{error}</p>}
-      {event?.cancelled && <p role="note"><strong>Cancelled.</strong> This event was called off.</p>}
+      {event?.cancelled && <p role="note"><strong>Cancelled.</strong> This {event.invite && !event.invite.ended ? 'date' : 'event'} was called off.</p>}
       {originNotes(event?.origin).map((note) => <p key={note} role="note">{note}</p>)}
       {sent && G ? <G.Sent note={sent} onDone={onDone} /> : readOnly ? (
         <div>

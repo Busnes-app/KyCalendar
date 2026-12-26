@@ -401,6 +401,34 @@ describe('people outside', () => {
     expect(request.mock.calls.filter((c) => c[0] === 'answerGuests').map((c) => c[3].Outside)).toEqual([[pat], undefined]);
   });
 
+  it('files signed mail that needs no decision, and tells nobody that a mark was taken back', async () => {
+    mailCell = 'eu';
+    items = [stored(invite({ mine: false, organizer: pat, by_mail: true, answerable: true, guests: [], undo_dates: ['20990101T100000Z'] }))];
+    const signed = { key_version: 1, arrived_at: 1766600000, signature: 'c2ln' };
+    inbox = [{ ...mail('gone', 'CANCEL', 'u1'), signed }];
+    const data = start();
+    await data.refresh();
+    expect(request.mock.calls[0]).toMatchObject(['fileInboxItem', {}, {}, { Inbox: { id: 'gone', signed }, Auto: true }]);
+    expect(puts()).toHaveLength(1);
+    request.mockClear();
+    await data.answer(event(items[0]), { undo: true, quiet: true, date: '20990101T100000Z' });
+    const asked = request.mock.calls.find((c) => c[0] === 'answerGuests')![3];
+    expect(asked).toMatchObject({ Undo: true, Quiet: true, Date: '20990101T100000Z' });
+    expect(asked.Outside).toBeUndefined();
+    expect(vi.mocked(guestContacts).mock.calls.every(([about]) => about.length === 0)).toBe(true);
+  });
+
+  it('asks for no answer to a cancelled date', async () => {
+    const date = '20990101T100000Z';
+    items = [stored(invite({ mine: false, organizer: pat, by_mail: true, answerable: true, answer: 'ACCEPTED', guests: [], dates: [{ date, answer: 'NEEDS-ACTION' }] }))];
+    request.mockResolvedValue({ people: [] });
+    for (const cancelled of [false, true]) {
+      const data = start((item) => ({ ...event(item as PersonalItem), cancelled }));
+      await data.refresh();
+      expect(data.waiting().map((w) => w.date)).toEqual(cancelled ? [] : [date]);
+    }
+  });
+
   it('lists a filed one until it is answered, unless it can\'t be answered from here', async () => {
     items = [stored(invite({ mine: false, organizer: pat, by_mail: true, answerable: true, guests: [] })), stored(invite({ mine: false, organizer: pat, by_mail: true, answerable: false, guests: [] }), 'u2')];
     request.mockResolvedValue({ people: [] });
