@@ -15,6 +15,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/syncauth"
 
 	"github.com/Busnes-app/kycalendar/internal/access"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -65,7 +66,7 @@ func directoryEventAt(ctx context.Context, t *testing.T, s *Server, at time.Time
 
 func scimBody(sub, org string, active bool, name string) map[string]any {
 	b := map[string]any{"id": sub, "active": active, "displayName": name, "roles": []any{},
-		"emails": []any{map[string]any{"value": name + "@example.com", "primary": true}}, "meta": map[string]any{"version": `W/"1"`}}
+		"emails": []any{map[string]any{"value": name + "@private.example", "type": "work", "primary": true}, map[string]any{"value": name + "@example.com", "type": "mailbox", "primary": false}}, "meta": map[string]any{"version": `W/"1"`}}
 	if org != "" {
 		b["org_id"] = org
 	}
@@ -263,6 +264,35 @@ func TestTenantDirectoryNeverGrants(t *testing.T) {
 	s.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("bad signature: %d", w.Code)
+	}
+}
+
+// A second factor reset ends what was signed in up to its time, or within a minute after it by this server's
+// clock: a late delivery leaves a newer sign-in alone. Without a proper time it ends everything.
+func TestTenantDirectoryResetSparesNewerSignIns(t *testing.T) {
+	s, alice, cookie := directoryWorld(t)
+	reset := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for i, c := range []struct {
+		at     any
+		signed time.Duration
+		stays  bool
+	}{
+		{reset.Unix(), 2 * time.Minute, true}, {reset.Unix(), 30 * time.Second, false}, {reset.Unix(), 0, false}, {reset.Unix(), -time.Hour, false},
+		{nil, 2 * time.Minute, false}, {fmt.Sprint(reset.Unix()), 2 * time.Minute, false}, {0, 2 * time.Minute, false}, {float64(reset.Unix()) + .5, 2 * time.Minute, false},
+	} {
+		if _, err := rawSQL(t, s).Exec(`DELETE FROM sessions`); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.Sessions().CreateSession(t.Context(), &store.Session{TokenHash: crypto.SHA256Hex([]byte(cookie.Value)), UserID: alice.ID, CreatedAt: reset.Add(c.signed).UTC(), ExpiresAt: time.Now().Add(time.Hour)}, store.Credentials{}); err != nil {
+			t.Fatal(err)
+		}
+		body := scimBody("alice", "org-a", true, "alice")
+		if c.at != nil {
+			body["ky_event_at"] = c.at
+		}
+		if code := directoryEvent(t, s, "user.mfa_reset", fmt.Sprint("r", i), body); code != http.StatusNoContent || signedIn(s, cookie) != c.stays {
+			t.Errorf("%v, signed in %s after: %d, stays %v", c.at, c.signed, code, signedIn(s, cookie))
+		}
 	}
 }
 

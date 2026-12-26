@@ -210,7 +210,7 @@ func TestInstallerOffboardingRevokesSessionsAndPreservesCalendars(t *testing.T) 
 		if err = st.Calendars().CreateCalendar(ctx, cal, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, sub, "user.deleted", "5", "delete", false, false, ""); err != nil {
+		if err = st.ApplyInstallerDirectory(ctx, b.SSO.IssuerURL, sub, "user.deleted", "5", "delete", false, false, "", time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := call(t, srv, "GET", "/api/calendars", "", cookie); got.Code != 401 {

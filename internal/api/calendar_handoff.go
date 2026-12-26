@@ -101,6 +101,10 @@ func (s *Server) handleEnrollWebAccount(w http.ResponseWriter, r *http.Request) 
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar setup authorization required", "code": "enrollment_proof_required"})
 		return
 	}
+	if errors.Is(err, store.ErrNoAddress) {
+		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Your mailbox address isn't set up yet", "code": "no_address"})
+		return
+	}
 	if err != nil {
 		s.writeE2EEStoreError(w, err)
 		return

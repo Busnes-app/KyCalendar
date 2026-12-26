@@ -267,6 +267,7 @@ func claimsFromIDToken(idToken *oidc.IDToken) (*IdentityClaims, error) {
 		SID               string        `json:"sid"`
 		Email             string        `json:"email"`
 		EmailVerified     any           `json:"email_verified"` // a boolean; some IdPs send "true"
+		MailboxAddress    string        `json:"mailbox_address"`
 		Name              string        `json:"name"`
 		PreferredUsername string        `json:"preferred_username"`
 		Roles             any           `json:"roles"`
@@ -289,5 +290,5 @@ func claimsFromIDToken(idToken *oidc.IDToken) (*IdentityClaims, error) {
 		username = raw.Sub
 	}
 	// The global `role` claim is deliberately not read: it is never a KyCalendar admin.
-	return &IdentityClaims{Issuer: idToken.Issuer, Subject: raw.Sub, Email: raw.Email, EmailVerified: raw.EmailVerified == true || raw.EmailVerified == "true", Name: raw.Name, PreferredUsername: username, Roles: access.RoleValues(raw.Roles), SessionID: raw.SID, IssuedAt: idToken.IssuedAt, AuthTime: authTime(raw.AuthTime), OrgID: raw.OrgID, ExportOnly: raw.ExportOnly, Handoff: raw.Handoff, ACR: raw.ACR, AMR: raw.AMR, SignOnMethod: raw.SignOnMethod}, nil
+	return &IdentityClaims{Issuer: idToken.Issuer, Subject: raw.Sub, Email: raw.Email, EmailVerified: raw.EmailVerified == true || raw.EmailVerified == "true", MailboxAddress: raw.MailboxAddress, Name: raw.Name, PreferredUsername: username, Roles: access.RoleValues(raw.Roles), SessionID: raw.SID, IssuedAt: idToken.IssuedAt, AuthTime: authTime(raw.AuthTime), OrgID: raw.OrgID, ExportOnly: raw.ExportOnly, Handoff: raw.Handoff, ACR: raw.ACR, AMR: raw.AMR, SignOnMethod: raw.SignOnMethod}, nil
 }

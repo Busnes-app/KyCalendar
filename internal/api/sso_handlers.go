@@ -169,7 +169,7 @@ func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityCl
 			SSOIssuer:   binding,
 		}
 		if ten.Multi {
-			user.OrgID = org
+			user.OrgID, user.Email = org, "" // never the sign-in address: setMailbox gives it one
 		}
 		create := s.store.Users().CreateUser
 		if s.shared != nil { // PostgreSQL: another server may have saved a new binding since the check
@@ -181,6 +181,9 @@ func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityCl
 			return nil, errAccountInactive
 		} else if err != nil {
 			return nil, err
+		}
+		if ten.Multi {
+			return user, s.signInMailbox(ctx, user, claims)
 		}
 		return user, nil
 	}
@@ -213,6 +216,11 @@ func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityCl
 		}
 		user.Email = claims.Email
 	}
+	if ten.Multi {
+		if err := s.signInMailbox(ctx, user, claims); err != nil {
+			return nil, err
+		}
+	}
 	if user.Role == role {
 		return user, nil
 	}
@@ -234,6 +242,44 @@ func (s *Server) findOrCreateSSOUser(ctx context.Context, claims *sso.IdentityCl
 	user.Role = role
 	_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: user.ID, Action: "sso.role_changed", Resource: user.ID, Details: "from=" + from + " to=" + role})
 	return user, nil
+}
+
+// setMailbox sets the calendar address of a multi-tenant account: the person's mailbox address, as KyIdentity's
+// token or directory names it, and their display name where one is given. It is what others find and invite them
+// by, what their keys are signed for and what their mail goes out from, so the address they sign in with never
+// stands in for it. Without one the account keeps what it has, a new one none, and its keys wait
+// (store.ErrNoAddress). One that another account has is refused and recorded (store.ErrAddressTaken); the name is
+// saved. tokenAt as in store.UpdateHostedProfile.
+func (s *Server) setMailbox(ctx context.Context, u *store.User, displayName, address string, tokenAt int64) error {
+	if validEmail(address) != nil {
+		address = ""
+	}
+	if address == "" && displayName == "" {
+		return nil
+	}
+	now, err := s.store.Users().UpdateHostedProfile(ctx, u.ID, displayName, strings.ToLower(address), tokenAt)
+	switch {
+	case errors.Is(err, store.ErrAddressTaken):
+		_ = s.store.Audit().LogAudit(ctx, &store.AuditRecord{UserID: u.ID, Action: "sso.address_refused", Resource: u.ID, Details: "reason=taken"})
+	case errors.Is(err, store.ErrNotFound): // not a KyIdentity row, or a deleted person's
+		return nil
+	case err == nil:
+		u.Email = now
+	}
+	return err
+}
+
+// signInMailbox is setMailbox for a sign-in, which an address somebody else has doesn't stop: the directory's update
+// brings it once that person has theirs. A token that finishes late takes back no address the directory changed since.
+func (s *Server) signInMailbox(ctx context.Context, u *store.User, claims *sso.IdentityClaims) error {
+	if strings.EqualFold(claims.MailboxAddress, u.Email) {
+		return nil
+	}
+	err := s.setMailbox(ctx, u, "", claims.MailboxAddress, max(claims.IssuedAt.Unix(), 1))
+	if errors.Is(err, store.ErrAddressTaken) {
+		return nil
+	}
+	return err
 }
 
 func (s *Server) handleKySignOnLogin(w http.ResponseWriter, r *http.Request) {

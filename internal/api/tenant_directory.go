@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,10 +32,11 @@ type directoryUser struct {
 	Active      *bool  `json:"active"`
 	OrgID       string `json:"org_id"`
 	Reason      string `json:"ky_reason"`
+	EventAt     any    `json:"ky_event_at"`
 	DisplayName string `json:"displayName"`
 	Emails      []struct {
-		Value   string `json:"value"`
-		Primary bool   `json:"primary"`
+		Value string `json:"value"`
+		Type  string `json:"type"`
 	} `json:"emails"`
 	Meta struct {
 		Version string `json:"version"`
@@ -56,7 +56,7 @@ type directoryUser struct {
 //
 // Every event it acts on or ignores answers 204, so KyIdentity stops retrying. An activation that is
 // after a pause or a removal by its number or by the second it was signed in, but not by both, answers
-// 503, as only a current one is sent again. A replay takes access away again (it is idempotent), so a
+// 503, as only a current one is sent again; so does an address another account still has. A replay takes access away again (it is idempotent), so a
 // retry racing a first delivery that then fails loses nothing; but no removal from before the activation
 // in force applies, a replay's profile write is skipped, and it pauses or lifts a pause only if nothing
 // newer did.
@@ -163,7 +163,7 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 	case event.Type == "user.erased" && own: // Delete everything
 		err = s.eraseAccount(ctx, u.ID)
 	case event.Type == "user.mfa_reset":
-		err = users.RevokeSSOUser(ctx, u.ID, false)
+		err = users.EndSSOSignIns(ctx, u.ID, eventTime(in.EventAt))
 	case event.Type == "user.erased": // another org's, or none: the data stays, but no activation gives it back
 		err = users.RevokeErasedSSOUser(ctx, u.ID)
 	case removal:
@@ -181,11 +181,16 @@ func (s *Server) handleTenantDirectory(w http.ResponseWriter, r *http.Request) {
 		// Neither a replay nor an update older than the last one rewrites the profile, and the store gives no
 		// deleted person's account its name back.
 		if err == nil && own && !replayed {
-			err = users.UpdateKySignOnProfile(ctx, u.ID, cmp.Or(in.DisplayName, u.DisplayName), cmp.Or(in.primaryEmail(), u.Email))
+			err = s.setMailbox(ctx, u, in.DisplayName, in.mailbox(), 0) // somebody else has the address: sent again, until their own update has come
 		}
 	}
 	if errors.Is(err, store.ErrOutOfOrder) {
 		outOfOrder()
+		return
+	}
+	if errors.Is(err, store.ErrAddressTaken) {
+		forget()
+		s.directoryUnavailable(w, "address in use")
 		return
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -218,9 +223,10 @@ func (in directoryUser) revision() int64 {
 	return n
 }
 
-func (in directoryUser) primaryEmail() string {
+// mailbox is the person's mailbox address. The primary entry is what they sign in with, and not read.
+func (in directoryUser) mailbox() string {
 	for _, e := range in.Emails {
-		if e.Primary {
+		if e.Type == "mailbox" {
 			return e.Value
 		}
 	}
