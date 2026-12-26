@@ -15,6 +15,7 @@ import { ApiError, browserZone, canAddEvents, defaultTarget, type CalendarInfo, 
 import { calendarColors, textOn } from '../calendarColors';
 import { CalendarSidebar } from '../components/CalendarSidebar';
 import { EventDialog } from '../components/EventDialog';
+import type { Invitations } from '../components/Guests';
 import { MiniMonth } from '../components/MiniMonth';
 import { useScrollCue } from '../components/AppHeader';
 import { ScopeDialog } from '../components/ScopeDialog';
@@ -145,7 +146,7 @@ export function zoneAbbr(date: Date): string {
 // meeting (KyMessages paired and in the user's suite apps). sidebarSlot is the
 // app sidebar's slot: the calendar list always renders there, never as a second column. invitations
 // says whether a source with guests of its own (data.guests) may invite new people.
-export function CalendarPage({ scheduling = false, meetings = false, chat = false, status = false, me = '', drive = '', sidebarSlot = null, invitations = false }: { invitations?: boolean; scheduling?: boolean; meetings?: boolean; chat?: boolean; status?: boolean; me?: string; drive?: string; sidebarSlot?: HTMLElement | null }) {
+export function CalendarPage({ scheduling = false, meetings = false, chat = false, status = false, me = '', drive = '', sidebarSlot = null, invitations = false }: { invitations?: Invitations; scheduling?: boolean; meetings?: boolean; chat?: boolean; status?: boolean; me?: string; drive?: string; sidebarSlot?: HTMLElement | null }) {
   const data = useCalendarData();
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]);
   const [hidden, setHidden] = useState<Set<string>>(loadHidden);

@@ -37,6 +37,9 @@ func (s *Scheduler) RespondSkeleton(ctx context.Context, u *store.User, uid, rec
 // (VEVENTs of recurrenceID, or all of them for ""), u as the only ATTENDEE with partstat, a fresh
 // DTSTAMP, METHOD:REPLY. It passes EE3's allowlist or is refused.
 func (s *Scheduler) skeletonReply(ctx context.Context, u *store.User, uid, recurrenceID, partstat string, invite *ical.Calendar) ([]byte, itip.Address, error) {
+	if err := s.addressHolds(ctx, u); err != nil {
+		return nil, "", err
+	}
 	self, ok, err := Address(ctx, s.Store, u)
 	if err != nil {
 		return nil, "", err

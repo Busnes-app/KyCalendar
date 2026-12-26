@@ -321,6 +321,8 @@ func (s *Server) handleITIPRespond(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		s.writeJSON(w, http.StatusOK, map[string]string{"outcome": "answered"})
+	case errors.Is(err, errAddressChanged):
+		s.writeGuestError(w, err)
 	case errors.Is(err, store.ErrNotFound):
 		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "No such invitation", "code": "no_event"})
 	case errors.Is(err, itip.ErrBadPartstat):

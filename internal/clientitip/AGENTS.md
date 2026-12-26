@@ -12,9 +12,10 @@ file, byte for byte KyPost's, read by the tests of `internal/calpart`, `contentk
 
 ## Ownership
 Owns `Env` (what the client verified), `Classify`/`DroppedDomains` (EE23, EE22), `PlanEdit`
-(EE8, EE10), `Complete`/`Resend` (EE8, EE23), `Receive`/`ReceiveReply`/`OpenMail`/`ReceiveMail` (EE8,
+(EE8, EE10), `Complete`/`Resend` (EE8, EE23), `Receive`/`ReceiveReply` (EE8,
 EE23) and `FoldTarget` (EE8), and hosted events with guests: `PlanGuests`, `Remind`, `Settle`, `Guests`
-(`guests.go`, the organizer) and `OpenInvitation`, `PlanAnswer`, `FileReply`, `Discard` (`invitation.go`).
+(`guests.go`, the organizer) and `OpenInvitation`, `PlanAnswer`, `FileReply`, `Discard` (`invitation.go`),
+and for what came by ordinary mail `OpenMailAnswer`, `OpenMailInvitation` and `SetAnswer` (`mailed.go`).
 Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering state are
 `internal/skeleton`'s; the pure iTIP rules are `internal/itip.Outgoing`'s. No I/O, no store, no HTTP.
 
@@ -33,8 +34,9 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
 - Message IDs (also the outbox dedupe keys) are 128 random bits, never derived from content.
   KyPost mail binds an `expires` at most 24 hours ahead.
 - Mail KyPost sealed at its edge opens only for this account's cell, org, account and inbox key
-  version; the client splits it itself (`ServerDiffers` when the stored skeleton isn't its split)
-  and it is always unsigned mail.
+  version. The client cuts the skeleton again with `calpart`; one that differs from the stored one was changed
+  on the way and is refused. It is never signed: at best `Proof` says that the sender's own domain signed the
+  mail (contract section 8; both tables `arrived_answers` and `cancellations` run through `mailed.go`).
 - Only the sending verified device completes a skeleton-only message, from its own `Pending`
   record, while the copy's merged object and pair are unchanged and the message is still the
   latest awaiting one. Everything else goes through `Resend`, which needs the user's `Approval`
@@ -74,6 +76,19 @@ Cryptography is `internal/contentkey`'s; the skeleton split, merge and ordering 
     not one and the same signer's means "mail" (`TestSignedChangeOverUnconfirmedText`). Of a `Foreign` copy (text
     of a visitor, the server or somebody whose access ended) no text goes on: the message's own is filed (`cmd/calendarwasm` `TestAnswerSealsNoForeignText`).
   - What was called off or removed doesn't come back by itself: `InvitationAgain` is the person's decision.
+  - People outside (`outside.go`) get ordinary mail through KyPost, sealed to a pinned sending key (`ErrNoMail`
+    without one). `Env.Outside` says who they are; whoever is remembered or served as a colleague never is. A plan
+    seals nothing, for anybody, before the organizer has seen each mail word for word (`GuestPlan.Mail`, then
+    `Env.Approved`, which also binds the attached event: `eventHash`, `TestApprovalCoversTheWholeMail`). `forOutside` names nobody but the guest, and `calpart.CheckOutgoing`, KyPost's own check,
+    runs on it before it is shown. An organizer outside is answered by mail only if the invitation came by mail
+    and in no other way (`byMail`); what was encrypted until now never goes out as mail by itself
+    (`outside_test.go`). KyPost refuses an answer to an invitation nobody proved, so none is planned
+    (`mailUnrecorded`, `ErrNoRecord`).
+  - What came by mail (`mailed.go`) changes nothing without the person's decision, whatever `Proof` says: nobody
+    signed it with a key this module can check. Offered are only an answer from a guest last told by mail
+    (`ToldOutside`) who gave no signed answer (`TestMailedAnswerForAColleague`), and a change or cancellation from
+    who invited by mail, addressed to this account and newer than what the copy holds. The rest is history. An
+    accepted answer is the organizer's word (`AnswerOrganizer`). An event from a signed invitation is never touched.
 - Every safety rule has a test that fails with the rule reverted (the PR records the run).
 
 ## Verification

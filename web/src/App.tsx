@@ -305,7 +305,7 @@ export const App: React.FC = () => {
       />
 
       <main className="ky-content">
-        {activeTab === 'calendar' && sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><HostedCalendarPage session={sealed} sidebarSlot={sidebarSlot} invitations={settings?.invitations === true} me={user.email ?? ''} /></Suspense>}
+        {activeTab === 'calendar' && sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><HostedCalendarPage session={sealed} sidebarSlot={sidebarSlot} invitations={settings?.invitations === true && (settings.invitations_outside !== true || 'outside')} me={user.email ?? ''} mailCell={typeof settings?.mail_cell === 'string' ? settings.mail_cell : undefined} /></Suspense>}
         {activeTab === 'calendar' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><CalendarPage scheduling={settings?.scheduling === true} meetings={settings?.meetings === true && apps.some((a) => a.id === 'kymessage')} chat={settings?.meetings === true && apps.some((a) => a.id === 'kymessage-chat')} status={settings?.meetings === true} me={user.email ?? ''} drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
         {activeTab === 'tasks' && sealed && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><HostedTasksPage session={sealed} sidebarSlot={sidebarSlot} /></Suspense>}
         {activeTab === 'tasks' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><TasksPage drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}

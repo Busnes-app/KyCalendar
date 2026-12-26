@@ -87,6 +87,9 @@ func (s *Server) newKyPost() {
 
 func (s *Server) startScheduling() {
 	s.sched = &scheduling.Scheduler{Store: s.store, Limits: s.objectLimits(), KyPost: s.kypost, GuestLink: s.guestLink, Hosted: s.hosted()}
+	if s.hosted() {
+		s.sched.AddressHolds = s.addressHolds
+	}
 	s.kypostReplay = &kypostReplay{seen: map[string]time.Time{}}
 	if s.shared != nil {
 		s.kypostReplay = sharedReplay{shared: s.shared}

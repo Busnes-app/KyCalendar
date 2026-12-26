@@ -99,7 +99,7 @@ const exportOnlyReads = /^\/api\/(settings|auth\/(me|session)|e2ee\/v1\/(calenda
 // `events` are sealed into the default calendar with the same Wasm, before the fixture wipes its keys.
 // `shared` ({ role, events }) adds a calendar another person, `ann`, shares with the member.
 // `town` (newTown) joins several accounts, each `as` somebody in a context of their own: they can look each
-// other up, and one's messages arrive in another's inbox.
+// other up, and one's messages arrive in another's inbox. With `town.outside` guests by mail are on.
 // `exportOnly` is the sign-in of an organisation not paid for, or with `leaving` due for deletion: only its reads are answered.
 export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, as: who = scope, town, exportOnly = false, leaving = false } = {}) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
@@ -144,7 +144,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
   Object.assign(session, { inbox, states });
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
-    ['/api/settings', { sso_required: true, keyring_issuer: issuer, ...(town?.invitations ? { invitations: true } : {}) }],
+    ['/api/settings', { sso_required: true, keyring_issuer: issuer, ...(town?.invitations ? { invitations: true, ...(town.outside ? { invitations_outside: true } : {}) } : {}) }],
     ['/api/auth/me', { authenticated: true, user: { id: who.Account, email: who.Email, role: 'user' }, ...(exportOnly ? { exportOnly, orgLeaving: leaving } : {}) }],
     ['/api/auth/session', { org_id: who.Org, account_id: who.Account, subject: who.Subject, proof_binding: 'a'.repeat(64) }],
     [account + '/chains/pins', { records: [{ seq: 1, record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }] }],
@@ -275,6 +275,10 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
       const i = inbox.findIndex(m => m.id === decodeURIComponent(path.slice(account.length + '/inbox/'.length)));
       if (i >= 0) inbox.splice(i, 1);
       return route.fulfill(i < 0 ? { status: 404, json: {} } : { status: 204, body: '' });
+    }
+    // What Krotri Mail says of an address nobody in this organisation has: `town.outside` maps it to a class.
+    if (town?.outside && path === '/api/e2ee/v1/mail/recipients') {
+      return route.fulfill({ json: { recipients: request.postDataJSON().recipients.map(address => ({ address, class: town.outside.get(address) ?? 'outside' })), left: 20 } });
     }
     if (path === '/api/e2ee/v1/outbox/states') {
       return route.fulfill({ json: { states: request.postDataJSON().message_ids.filter(id => states.has(id)).map(id => ({ message_id: id, ...states.get(id) })) } });

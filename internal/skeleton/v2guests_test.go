@@ -33,6 +33,19 @@ func TestGuestsEncoding(t *testing.T) {
 	if again, _ := EncodeGuests(s); !bytes.Equal(again, enc) {
 		t.Fatal("the guests don't round-trip byte for byte")
 	}
+	if told := s.Instance("").Guests[0].Told; told != ToldInside {
+		t.Fatalf("whoever was told and has five fields is a colleague, not %q", told)
+	}
+	mailed := guestState()
+	mailed[0].Guests[0].Told, mailed[0].Guests[0].Invited = ToldOutside, 2
+	longer, err := EncodeGuests(mailed)
+	if err != nil || len(longer) != len(enc)+4+len(ToldOutside)+4+1 {
+		t.Fatalf("a guest by mail: %d bytes after %d, %v", len(longer), len(enc), err)
+	}
+	s = nil
+	if err := DecodeGuests(longer, &s); err != nil || s.Instance("").Guests[0].Told != ToldOutside || s.Instance("").Guests[0].Invited != 2 {
+		t.Fatalf("a guest by mail doesn't come back: %v", err)
+	}
 	if none, err := EncodeGuests(State{{RecurrenceID: "x", Moved: 1}}); none != nil || err != nil {
 		t.Fatalf("no guests: %x, %v", none, err)
 	}
@@ -60,6 +73,10 @@ func TestGuestsEncoding(t *testing.T) {
 		"no message ID":              g(guest("a", bindB(v("1", "0", "")), nil)),
 		"a number with a zero":       g(guest("a", bindB(v("01", "0", "m")), nil)),
 		"an unknown answer":          g(guest("a", nil, bindB([]byte("MAYBE"), nil, nil))),
+		"told in an unknown way":     g(bindB([]byte("a"), nil, nil, nil, nil, []byte("fax"), []byte("1"))),
+		"a colleague written out":    g(bindB([]byte("a"), nil, nil, nil, nil, []byte(ToldInside), []byte("1"))),
+		"told without a version":     g(bindB([]byte("a"), nil, nil, nil, nil, []byte(ToldOutside))),
+		"a version without a number": g(bindB([]byte("a"), nil, nil, nil, nil, []byte(ToldOutside), nil)),
 		"an unknown source":          g(guest("a", nil, bindB([]byte("ACCEPTED"), nil, []byte("server")))),
 		"nine versions": g(guest("a", bindB(v("1", "0", "m"), v("2", "0", "m"), v("3", "0", "m"), v("4", "0", "m"), v("5", "0", "m"),
 			v("6", "0", "m"), v("7", "0", "m"), v("8", "0", "m"), v("9", "0", "m")), nil)),

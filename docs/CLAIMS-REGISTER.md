@@ -98,12 +98,19 @@ Each claim says what it covers, what it does not, and where it is tested.
 8. **Outside calendars are seen by the server.** It fetches subscription feeds, so it sees the link
    (including a private token) and the content, and seals it on arrival. A stolen database opens a
    stored link together with `KY_ENCRYPTION_KEY`.
-9. **External invitations are ordinary email** once they leave KyPost. Inside the org they are
+9. **External invitations are ordinary email** once they leave KyPost: every mail provider on the way can
+   read them, and the page says so above the whole text before anything is sent. The browser seals each mail
+   to a key of KyPost that the release pins, so KyCalendar's server doesn't read its title, place or notes.
+   What comes back by mail was readable to KyPost and every provider on the way; KyPost seals it to the member's
+   key when it arrives. Nobody signs ordinary mail with a key that the browser can check. So the page says that
+   nobody has proven who sent it, an invitation from outside is always "Not confirmed", and no answer, change or
+   cancellation that came by mail changes an event before the member accepts it.
+   Inside the org they are
    signed envelopes: in the hosted web app the organizer's browser seals the event's text for each
    guest and signs it. The server reads who is invited, the times and the answers. A guest who has no
    encryption keys gets the times only. An organizer shows as "Not confirmed yet" until their safety
    number is compared, and a message without a signature the browser can check as "Not confirmed".
-   *Tests:* `TestGuestsRoundTrip`, `TestGuestsUnconfirmed`, `TestGuestsWithAChangedKey`,
+   *Tests:* `TestGuestOutsideInTheModule`, `internal/clientitip/outside_test.go`, `internal/clientitip/mailed_test.go`, `cmd/calendarwasm/mailed_test.go`, `TestGuestsRoundTrip`, `TestGuestsUnconfirmed`, `TestGuestsWithAChangedKey`,
    `web/browser/keyring-integrity.spec.mjs` ("events with guests").
 10. **There is no escrow.** Lost secrets lose content. A recovery code is the user's own.
 
@@ -118,8 +125,9 @@ Findings in these classes are accepted, not fixed, unless the owner reopens them
 - **Scheduling replay (5 Dec 2026).** A malicious server can replay old signed invitations or
   replies, bring back a cancelled or deleted appointment, roll an event back to an older signed
   version, and withhold, delay or reorder scheduling messages. It cannot read content or keys,
-  make a message appear signed by someone who did not sign it, or move an invitation without the
-  organizer's signature. The hosted web app drops a message older than the event it holds, and asks
+  make a message appear signed by someone who did not sign it, or move a signed invitation without the
+  organizer's signature. An event that came by ordinary mail has no such signature: the hosted web app
+  changes it only when the member accepts the change (item 9). The hosted web app drops a message older than the event it holds, and asks
   before an event that ended comes back; a browser that no longer has the event can't tell.
 - **A malicious server can pause a group or calendar (3 Dec 2026)** by forking an authorization
   chain, until a person re-anchors it. This is availability, not confidentiality.

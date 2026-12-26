@@ -6,6 +6,9 @@ import brand from './ky-ui/brand.json';
 /** The build's profile: 'krotri' only when vite.config.ts selected it from KY_BRAND. */
 export const profile = __KY_BRAND__;
 
+/** What the whole family of apps is called, as in "uses Ky". */
+export const suite = brand.suite;
+
 const p = brand.products;
 export const names = {
   calendar: p.kycalendar.name,

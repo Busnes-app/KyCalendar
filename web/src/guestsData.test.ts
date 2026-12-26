@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { secureFetch } from './api';
 import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { browserZone, type EventBody, type EventInfo } from './calendarApi';
 import type { SealedInvite } from './calendarWasm';
-import { guestsData, GuestsRefused, type InboxItem } from './guestsData';
+import { guestsData, GuestsRefused, MailUnseen, type InboxItem } from './guestsData';
 import type { PersonalItem } from './personalItems';
 
 vi.mock('./api', () => ({ secureFetch: vi.fn() }));
@@ -29,9 +29,9 @@ let lifetime: AbortController, request: ReturnType<typeof vi.fn>;
 const puts = () => calls.filter((c) => c.method === 'PUT');
 const changed = vi.fn(), readAgain = vi.fn();
 
-let own: PersonalCalendar[] = [];
+let own: PersonalCalendar[] = [], mailCell: string | undefined;
 function start(view: (item: object) => EventInfo = (item) => event(item as PersonalItem)) {
-  const session = { lifetime, guard: vi.fn(async () => {}), writeProof: vi.fn(async (_m: string, path: string) => 'proof ' + path), guestRequest: request } as unknown as CalendarSession;
+  const session = { lifetime, mailCell, guard: vi.fn(async () => {}), writeProof: vi.fn(async (_m: string, path: string) => 'proof ' + path), guestRequest: request } as unknown as CalendarSession;
   return guestsData(session, {
     own: () => own, sync: async () => ({ token: '', items: new Map(items.map((i) => [i.name, i])) }),
     item: async (ev) => ({ c: mine, item: items.find((i) => i.wire.uid === ev.uid)! }),
@@ -40,7 +40,7 @@ function start(view: (item: object) => EventInfo = (item) => event(item as Perso
 }
 
 beforeEach(() => {
-  own = [mine]; calls = []; items = []; mailed = []; inbox = []; answers = [];
+  own = [mine]; mailCell = undefined; calls = []; items = []; mailed = []; inbox = []; answers = [];
   lifetime = new AbortController();
   request = vi.fn(async (): Promise<object> => ({ body: '{"the":"bytes"}', steps: [] }));
   vi.mocked(secureFetch).mockImplementation(async (path, init = {}) => {
@@ -102,6 +102,7 @@ it.each([
   [new Response(null, { status: 412 }), 'changed meanwhile'],
   [Response.json({ code: 'uid_conflict' }, { status: 409 }), 'changed meanwhile'],
   [Response.json({ code: 'invitations_unavailable', error: 'server words' }, { status: 403 }), "isn't available yet"],
+  [Response.json({ code: 'address_changed', error: 'server words' }, { status: 403 }), 'until support has helped you'],
   [Response.json({ code: 'guest_outside', guests: ['eve@other.test', 'max@other.test'] }, { status: 422 }), 'nobody was told. Not in it: eve@other.test, max@other.test.'],
   [Response.json({ code: 'rate_limited', error: 'Wait 5 minutes' }, { status: 429 }), 'Wait 5 minutes'],
   [new Response('<html>', { status: 507 }), 'could not confirm'],
@@ -192,6 +193,7 @@ it('files by itself what needs no decision and lists the rest', async () => {
   expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/e2ee/v1/accounts/me/inbox/old']);
   expect(data.waiting().map((w) => [w.key, w.kind, w.trust, w.from?.account])).toEqual([
     ['inbox/new', 'invitation', 'new', undefined], ['inbox/broken', 'closed', undefined, undefined],
+    ['inbox/mail', 'closed', undefined, undefined], // later, once the settings name the Krotri Mail cell
     // Whoever the directory names for an address counts as the sender only when they signed it.
     ['event/cal/1/u5.ics', 'invitation', 'verified', 'usr_anna'], ['event/cal/1/u6.ics', 'invitation', 'unconfirmed', undefined]]);
   expect(changed).toHaveBeenCalledOnce();
@@ -246,15 +248,15 @@ it('asks who has an address once a minute, and anew after a refusal or for someb
   });
   const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
   const data = start(), change = { body, guests: ['bob@x.test'], notTold: [] };
-  await data.known('bob@x.test');
+  await data.known('bob@x.test', false);
   await data.save(undefined, 'cal/1', change);
   expect(maps[1]).toBe(maps[0]);
   request.mockResolvedValueOnce({ refused: [{ email: 'bob@x.test' }] });
   await expect(data.save(undefined, 'cal/1', change)).rejects.toBeInstanceOf(GuestsRefused);
-  await data.known('bob@x.test');
+  await data.known('bob@x.test', false);
   expect(maps[3]).not.toBe(maps[0]);
   now.mockReturnValue(1_060_001);
-  await data.known('bob@x.test');
+  await data.known('bob@x.test', false);
   expect(maps[4]).not.toBe(maps[3]);
   // Somebody who left within the minute: what was kept leads nowhere, and is asked once more.
   vi.mocked(guestContacts).mockClear().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({ ids: new Map(), absent: ['bob@x.test'], contacts: {} });
@@ -264,8 +266,136 @@ it('asks who has an address once a minute, and anew after a refusal or for someb
   expect((left as GuestsRefused).people).toEqual([{ email: 'bob@x.test', gone: true }]);
   const ids = new Map([['nobody@x.test', Promise.resolve(null)]]);
   vi.mocked(guestContacts).mockImplementationOnce(async (_about, _signal, found) => { found!.ids = ids; return { ids: new Map(), absent: ['nobody@x.test'], contacts: {} }; });
-  expect(await data.known('nobody@x.test')).toBe(false);
+  expect(await data.known('nobody@x.test', false)).toBeUndefined();
   expect(ids.size).toBe(0);
+});
+
+describe('people outside', () => {
+  const classes = (map: Record<string, string>) => vi.mocked(secureFetch).mockImplementation(async (path, init = {}) => {
+    calls.push({ path: String(path), method: init.method ?? 'GET', body: init.body as string, headers: init.headers as Record<string, string> });
+    if (!String(path).endsWith('/mail/recipients')) return Response.json({ states: [], items: [] });
+    const { recipients } = JSON.parse(init.body as string) as { recipients: string[] };
+    return Object.keys(map).length === 0 ? Response.json({ error: 'Later.' }, { status: 503 }) : Response.json({ recipients: recipients.map((address) => ({ address, class: map[address] })) });
+  });
+  const lookups = () => calls.filter((c) => c.path.endsWith('/mail/recipients')).map((c) => JSON.parse(c.body!).recipients);
+  const absent = (...who: string[]) => vi.mocked(guestContacts).mockImplementation(async (about) => ({ ids: new Map(), absent: about.map((a) => a.toLowerCase()).filter((a) => who.includes(a)), contacts: {} }) as never);
+  const pat = 'pat@y.test', preview = { address: pat, subject: 'Invitation: Lunch', text: 'Come.', event: 'h1' };
+
+  it('says who can be invited, and asks about nobody while mail is off', async () => {
+    classes({ [pat]: 'outside', 'kim@y.test': 'krotri_no_key' });
+    absent(pat, 'kim@y.test');
+    const data = start();
+    expect(await data.known('Pat@Y.test', false)).toBeUndefined();
+    expect(lookups()).toEqual([]);
+    expect([await data.known('Pat@Y.test', true), await data.known('kim@y.test', true), await data.known('bob@x.test', true)]).toEqual(['outside', 'elsewhere', 'inside']);
+    expect([data.reach(pat), data.reach('kim@y.test'), data.reach('BOB@x.test'), data.reach('new@x.test')]).toEqual(['outside', 'elsewhere', 'inside', undefined]);
+  });
+
+  it('shows the mail first and sends nothing, then sends what was approved', async () => {
+    classes({ [pat]: 'outside' });
+    absent(pat);
+    const data = start(), change = { body, guests: ['bob@x.test', 'Pat@y.test'], notTold: [], mail: true };
+    request.mockResolvedValueOnce({ mail: [preview] });
+    const unseen = await data.save(undefined, 'cal/1', change).catch((e: unknown) => e);
+    expect(unseen).toBeInstanceOf(MailUnseen);
+    expect((unseen as MailUnseen).mails).toEqual([preview]);
+    expect(puts()).toEqual([]);
+    await data.save(undefined, 'cal/1', { ...change, approved: [preview] });
+    expect(request.mock.calls.map((c) => [c[3].Outside, c[3].Approved])).toEqual([[[pat], undefined], [[pat], [preview]]]);
+    expect(puts()).toHaveLength(1);
+    expect(lookups()).toEqual([[pat]]); // asked once
+  });
+
+  it('stops for somebody on Krotri, unless they are left out', async () => {
+    classes({ [pat]: 'krotri' });
+    absent(pat);
+    const data = start();
+    const refused = await data.save(undefined, 'cal/1', { body, guests: [pat], notTold: [], mail: true }).catch((e: unknown) => e);
+    expect((refused as GuestsRefused).people).toEqual([{ email: pat, elsewhere: true }]);
+    expect(request).not.toHaveBeenCalled();
+    await data.save(undefined, 'cal/1', { body, guests: [pat], notTold: [pat], mail: true });
+    expect(request.mock.calls[0][3].Outside).toBeUndefined();
+  });
+
+  it('goes on telling by mail whoever was told by mail while nobody can be asked, and nobody else', async () => {
+    classes({});
+    absent(pat, 'new@y.test');
+    items = [stored(invite({ guests: [{ address: pat, told: 'outside', message_id: 'm1', delivered: true }] }))];
+    const data = start();
+    await data.save(event(items[0]), 'cal/1', { cancel: true, guests: [], notTold: [], mail: true });
+    await data.remind(event(items[0]), [pat]); // mail is off for new guests: a cancellation still goes the way they know
+    expect(request.mock.calls.map((c) => c[3].Outside)).toEqual([[pat], [pat]]);
+    await expect(data.save(event(items[0]), 'cal/1', { body, guests: [pat, 'new@y.test'], notTold: [], mail: true })).rejects.toThrow('Later.');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  const mail = (id: string, method = 'REQUEST', uid = 'u9'): InboxItem => ({ ...message(id, method, uid), mail_from: pat, proof: 'sender', message_id: 'k-' + id });
+
+  it('opens what came by mail without asking the directory, and files nothing by itself', async () => {
+    mailCell = 'eu';
+    items = [stored(invite({ guests: [{ address: pat, told: 'outside', message_id: 'm1', delivered: true }] }))];
+    inbox = [mail('moved', 'REPLY', 'u1'), mail('offered', 'REPLY', 'u1'), mail('lost', 'REPLY'), mail('new')];
+    request.mockImplementation(async (op: string, _c: unknown, _i: unknown, { Inbox: m, Unconfirmed }: { Inbox: InboxItem; Unconfirmed?: true }) => {
+      expect(Unconfirmed).toBeUndefined();
+      if (op === 'fileInboxItem') return { ask: true };
+      const by = { trust: 'mail', mailFrom: pat };
+      return m.id === 'new' ? { ...by, kind: 'invitation', outcome: 'new', organizer: pat, answerable: true } : { ...by, kind: 'answer', outcome: m.id === 'lost' ? 'history' : 'offered', current: m.id === 'offered', guest: pat, answer: 'DECLINED' };
+    });
+    const data = start();
+    await data.refresh();
+    expect(puts()).toEqual([]);
+    expect(data.waiting()).toMatchObject([
+      { key: 'inbox/moved', kind: 'answer', outcome: 'offered', current: false },
+      { key: 'inbox/offered', kind: 'answer', trust: 'mail', outcome: 'offered', mailFrom: pat, current: true, answer: 'DECLINED', event: { title: 'Lunch' } },
+      { key: 'inbox/lost', outcome: 'history', missing: true }, { key: 'inbox/new', kind: 'invitation', answerable: true, missing: true }]);
+    expect(data.waiting()[0].missing).toBeUndefined();
+    expect(vi.mocked(guestContacts).mock.calls.every(([about]) => about.length === 0)).toBe(true);
+    expect(lookups()).toEqual([]);
+  });
+
+  it('answers an invitation by mail by mail, and looks nobody up when nobody is told', async () => {
+    classes({ [pat]: 'outside' });
+    absent(pat);
+    mailCell = 'eu';
+    const m = mail('i1'), w = { key: 'inbox/i1', kind: 'invitation' as const, message: m, trust: 'mail' as const };
+    const data = start();
+    await data.decide(w, { answer: 'ACCEPTED' });
+    expect(request.mock.calls[0]).toMatchObject(['fileInboxItem', {}, {}, { Answer: 'ACCEPTED', Unconfirmed: true, Outside: [pat] }]);
+    request.mockClear(); vi.mocked(guestContacts).mockClear();
+    await data.decide(w, { answer: 'DECLINED', quiet: true });
+    await data.decide(w, {});
+    expect(request.mock.calls.filter((c) => c[0] === 'fileInboxItem').map((c) => [c[3].Unconfirmed, c[3].Outside])).toEqual([[true, undefined], [true, undefined]]);
+    expect(vi.mocked(guestContacts).mock.calls.every(([about]) => about.length === 0)).toBe(true);
+  });
+
+  it('answers a filed one by mail too, but never somebody who was a colleague', async () => {
+    classes({ [pat]: 'outside', 'left@x.test': 'outside' });
+    absent(pat, 'left@x.test');
+    items = [stored(invite({ mine: false, organizer: pat, by_mail: true, answerable: true, guests: [] })), stored(invite({ mine: false, organizer: 'left@x.test', guests: [] }), 'u2')];
+    const data = start();
+    await data.answer(event(items[0]), { answer: 'TENTATIVE' });
+    await data.answer(event(items[1]), { answer: 'TENTATIVE' });
+    expect(request.mock.calls.filter((c) => c[0] === 'answerGuests').map((c) => c[3].Outside)).toEqual([[pat], undefined]);
+  });
+
+  it('lists a filed one until it is answered, unless it can\'t be answered from here', async () => {
+    items = [stored(invite({ mine: false, organizer: pat, by_mail: true, answerable: true, guests: [] })), stored(invite({ mine: false, organizer: pat, by_mail: true, answerable: false, guests: [] }), 'u2')];
+    request.mockResolvedValue({ people: [] });
+    const data = start();
+    await data.refresh();
+    expect(data.waiting().map((w) => [w.key, w.trust, w.answerable])).toEqual([['event/cal/1/u1.ics', 'mail', true]]);
+  });
+
+  it('sets an answer as the organizer heard it, and counts what mail couldn\'t hand over', async () => {
+    items = [stored(invite({ guests: [{ address: pat, told: 'outside', message_id: 'm1', delivered: true }] }))];
+    await start().setAnswer(event(items[0]), pat, 'ACCEPTED');
+    expect(request.mock.calls[0]).toMatchObject(['setGuestAnswer', {}, {}, { To: [pat], Answer: 'ACCEPTED' }]);
+    expect(puts()).toHaveLength(1);
+    expect(await start().missed()).toBe(0);
+    mailCell = 'eu';
+    answers = [Response.json({ missed: 2 }), new Response(null, { status: 429 })];
+    expect([await start().missed(), await start().missed()]).toEqual([2, 0]);
+  });
 });
 
 it('lists an invitation until its day is over here, a series until its last date is, and says when the organizer has left', async () => {

@@ -257,7 +257,7 @@ func (e *Env) PlanEdit(ed Edit) (*Plan, error) {
 			case m.Method == itip.MethodReply:
 				out, err = e.reply(r, m.Calendar, sk, uid, rid, pair, raw)
 			case r.Class == External:
-				out, err = e.external(r, m.Method, uid, rid, pair, raw)
+				out, err = e.external(r, m.Method, uid, rid, pair, raw, false)
 			default:
 				out, err = e.envelope(r, m.Method, uid, rid, pair, sk, content, "")
 			}
@@ -353,7 +353,7 @@ const dtstampLayout = "20060102T150405Z"
 
 // external seals plain iMIP to the cell's newest pinned KyPost sending key (EE10). With no
 // valid pinned key the recipient gets nothing (nil), never mail sealed to a server-served key.
-func (e *Env) external(r Recipient, method, uid, rid string, pair skeleton.Pair, imip []byte) (*Message, error) {
+func (e *Env) external(r Recipient, method, uid, rid string, pair skeleton.Pair, imip []byte, changed bool) (*Message, error) {
 	keys := e.kypost().SendingKeys(e.Cell, e.now())
 	if len(keys) == 0 {
 		return nil, nil
@@ -366,7 +366,7 @@ func (e *Env) external(r Recipient, method, uid, rid string, pair skeleton.Pair,
 	to, _ := itip.ParseAddress(r.Address)
 	mail, ct, err := contentkey.SealKyPostMail(contentkey.KyPostMail{Cell: e.Cell, Org: e.Org, SenderAccount: e.Account,
 		Sender: self.Email(), Recipient: to.Email(), Class: contentkey.ClassOutside, Method: method, MessageID: id,
-		Expires: uint64(e.now().Add(contentkey.KyPostMailTTL).Unix())}, keys[0], imip, false)
+		Expires: uint64(e.now().Add(contentkey.KyPostMailTTL).Unix())}, keys[0], imip, changed)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +379,7 @@ func (e *Env) external(r Recipient, method, uid, rid string, pair skeleton.Pair,
 // the organizer calendar's other holders. External organizers get iMIP through KyPost.
 func (e *Env) reply(r Recipient, msg *ical.Calendar, sk []byte, uid, rid string, pair skeleton.Pair, raw []byte) (*Message, error) {
 	if r.Class == External {
-		return e.external(r, itip.MethodReply, uid, rid, pair, raw)
+		return e.external(r, itip.MethodReply, uid, rid, pair, raw, false)
 	}
 	partstat, comment := "", ""
 	for _, ev := range events(msg) {

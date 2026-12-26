@@ -4,7 +4,7 @@ import { answerWords, deliveryWords, guestParts, repeatWords } from './Guests';
 import { EventDialog } from './EventDialog';
 import { CalendarDataContext, apiCalendarData } from '../calendarData';
 import { emptyForm, formFromEvent } from '../eventForm';
-import { GuestsRefused, type GuestData, type Waiting } from '../guestsData';
+import { GuestsRefused, MailUnseen, type GuestData, type Waiting } from '../guestsData';
 import { browserZone, type CalendarInfo, type EventInfo } from '../calendarApi';
 import type { GuestPerson, SealedInvite } from '../calendarWasm';
 
@@ -12,10 +12,12 @@ vi.mock('./ZoneNotice', () => ({ ZoneNotice: () => null })); // asks its own yes
 afterEach(cleanup);
 
 const bob: GuestPerson = { account: 'usr_bob', email: 'bob@x.test', safetyNumber: '11111 22222', head: 'h', trust: 'changed' };
+const reach = (a: string) => (a.startsWith('nobody') ? undefined : a.endsWith('@y.test') ? (a.startsWith('kim') ? 'elsewhere' as const : 'outside' as const) : 'inside' as const);
 function source(extra: Partial<GuestData> = {}): GuestData {
-  return { known: vi.fn(async (a: string) => !a.startsWith('nobody')), save: vi.fn(async () => []), remind: vi.fn(async () => []), discard: vi.fn(async () => {}),
+  return { known: vi.fn(async (a: string) => reach(a)), reach, save: vi.fn(async () => []), remind: vi.fn(async () => []), discard: vi.fn(async () => {}),
     answer: vi.fn(async () => {}), deliveries: vi.fn(async () => new Map()), people: vi.fn(async () => new Map()), compared: vi.fn(async () => {}),
-    waiting: () => none, watch: () => () => {}, refresh: vi.fn(async () => {}), decide: vi.fn(async () => {}), dismiss: vi.fn(async () => {}), ...extra };
+    waiting: () => none, watch: () => () => {}, refresh: vi.fn(async () => {}), decide: vi.fn(async () => {}), dismiss: vi.fn(async () => {}),
+    setAnswer: vi.fn(async () => {}), missed: vi.fn(async () => 0), ...extra };
 }
 const none: readonly Waiting[] = [];
 const zoneNote = browserZone() === 'UTC' ? '' : ' (time in UTC)';
@@ -63,7 +65,7 @@ describe('inviting', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'bob@x.test' }));
     click('Save and send');
     await waitFor(() => expect(onDone).toHaveBeenCalled());
-    expect(vi.mocked(data.save).mock.calls).toEqual([[undefined, 'cal', { body: expect.objectContaining({ title: 'Lunch' }), cancel: undefined, guests: ['bob@x.test', 'cleo@x.test'], notTold: ['bob@x.test'] }]]);
+    expect(vi.mocked(data.save).mock.calls).toEqual([[undefined, 'cal', { body: expect.objectContaining({ title: 'Lunch' }), cancel: undefined, guests: ['bob@x.test', 'cleo@x.test'], notTold: ['bob@x.test'], mail: false }]]);
     expect(createEvent).not.toHaveBeenCalled();
   });
 
@@ -79,6 +81,58 @@ describe('inviting', () => {
     click('Back');
     expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Lunch');
     expect(screen.getByText('bob@x.test')).toBeTruthy();
+  });
+
+  it('shows people outside the mail they get before anything is sent', async () => {
+    const mails = [{ address: 'pat@y.test', subject: 'Invitation: Lunch', text: 'What: Lunch\r\nWhen: today', event: 'h1', was_inside: true }];
+    const save = vi.fn<GuestData['save']>(async (_e, _c, change) => { if (!change.approved) throw new MailUnseen(mails); return []; });
+    const { onDone } = dialog(source({ save }), { invitations: 'outside' });
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Lunch' } });
+    await add('kim@y.test');
+    expect(screen.getByRole('alert').textContent).toContain('uses Ky in another organization');
+    await add('bob@x.test');
+    await add('pat@y.test');
+    expect(screen.getByText('Outside, ordinary mail. Invited when you save')).toBeTruthy();
+    click('Save…');
+    expect(screen.getByText('An invitation, by ordinary mail')).toBeTruthy();
+    click('Look at the mail');
+    const mail = await screen.findByRole('region', { name: 'Mail to pat@y.test' });
+    expect(mail.textContent).toContain('Invitation: Lunch');
+    expect(mail.querySelector('pre')!.textContent).toBe(mails[0].text);
+    expect(within(mail).getByRole('note').textContent).toContain('went to them encrypted');
+    expect(screen.getByText(/can read the whole invitation/)).toBeTruthy();
+    expect(onDone).not.toHaveBeenCalled();
+    click('Back'); // to the question who is told
+    click('Look at the mail');
+    click(await screen.findByRole('button', { name: 'Save and send' }).then(() => 'Save and send'));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(save.mock.calls.map(([, , change]) => [change.mail, change.approved])).toEqual([[true, undefined], [true, undefined], [true, mails]]);
+  });
+
+  it('sends a mail again only after it was seen, and tells nobody outside while that is off', async () => {
+    const mails = [{ address: 'pat@y.test', subject: 'Changed: Lunch', text: 'What: Lunch', event: 'h1' }];
+    const remind = vi.fn<GuestData['remind']>(async (_e, _to, mailing) => { if (!mailing?.approved) throw new MailUnseen(mails); return []; });
+    const guests = [{ address: 'pat@y.test', message_id: 'm1', told: 'outside' as const }];
+    const deliveries = vi.fn(async () => new Map([['m1', { state: 'failed' as const, reason: 'kypost_suppressed' }]]));
+    const { onDone } = dialog(source({ remind, deliveries }), { event: event(invite({ guests })), invitations: 'outside' });
+    expect(await screen.findByText("Not sent: mail to this address didn't arrive before")).toBeTruthy();
+    click('Send again to pat@y.test');
+    await screen.findByRole('region', { name: 'Mail to pat@y.test' });
+    click('Send');
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(remind.mock.calls.map(([, to, mailing]) => [to, mailing])).toEqual([[['pat@y.test'], { mail: true, approved: undefined }], [['pat@y.test'], { mail: true, approved: mails }]]);
+    cleanup();
+    dialog(source({ remind, deliveries }), { event: event(invite({ guests })) });
+    await screen.findByText(/^Not sent: /);
+    deliveries.mockResolvedValueOnce(new Map([['m1', { state: 'failed' as const, reason: 'address_changed' }]]));
+    cleanup();
+    dialog(source({ remind, deliveries }), { event: event(invite({ guests })) });
+    await screen.findByText('Not sent: your address changed after your calendar was set up');
+    expect(screen.queryByRole('button', { name: /^Send/ })).toBeNull();
+    deliveries.mockResolvedValueOnce(new Map([['m1', { state: 'pending' as never, reason: 'address_changed' }]]));
+    cleanup();
+    dialog(source({ remind, deliveries }), { event: event(invite({ guests })) });
+    await screen.findByText('Waiting: your address changed after your calendar was set up');
   });
 
   it('takes 25 guests and says so for the next one', async () => {
@@ -156,7 +210,7 @@ describe('inviting', () => {
     expect(screen.getByRole('heading', { name: 'Cancel this event and tell 1 person?' })).toBeTruthy();
     click('Cancel event');
     await waitFor(() => expect(onDone).toHaveBeenCalled());
-    expect(vi.mocked(data.save).mock.calls[0][2]).toEqual({ body: undefined, cancel: true, guests: ['bob@x.test'], notTold: [] });
+    expect(vi.mocked(data.save).mock.calls[0][2]).toEqual({ body: undefined, cancel: true, guests: ['bob@x.test'], notTold: [], mail: false });
     expect(deleteEvent).not.toHaveBeenCalled();
   });
 
@@ -402,6 +456,90 @@ describe('being invited', () => {
     expect(data.dismiss).toHaveBeenCalledWith(w);
   });
 
+  const pat = 'pat@y.test';
+  const mailed = (extra: Partial<Waiting>): Waiting => ({ key: 'inbox/i1', kind: 'invitation', outcome: 'new', message: { ...message, mail_from: pat }, trust: 'mail', mailFrom: pat, organizer: pat,
+    current: true, answerable: true, missing: true, event: event(undefined, { title: 'Demo' }), ...extra });
+
+  it('says of every mail from outside who sent it, and never that the organizer did', () => {
+    const says = (extra: Partial<Waiting>, name = 'Demo') => {
+      cleanup();
+      const li = list([mailed(extra)]).item(name);
+      return { text: li.getByRole('heading').closest('li')!.textContent!, buttons: li.getAllByRole('button', { hidden: true }).map((b) => b.textContent) };
+    };
+    const own = { kind: 'answer' as const, answer: 'ACCEPTED', guest: pat, missing: undefined };
+    const cases = [
+      [says({}), 'invites you, by mail', 'Not confirmed. Nobody has proven who sent this. Add it only', ['Yes', 'Maybe', 'No', 'Add without answering', 'Dismiss without answering']],
+      [says({ answerable: false }), 'because nobody has proven who sent it', 'Answer in the mail itself.', ['Add without answering', 'Dismiss without answering']],
+      [says({ outcome: 'update', missing: undefined }), 'sent a change of this event', 'Nobody has proven who wrote this. The mail names pat@y.test as its sender.', ['Yes', 'Maybe', 'No', 'Change it in my calendar', 'Dismiss without answering']],
+      [says({ outcome: 'cancel', missing: undefined }), 'cancelled this event', 'Nobody has proven who wrote this.', ['Cross it out', 'Dismiss']],
+      [says({ outcome: 'cancel', event: event(undefined, { title: '' }) }, 'Cancelled event'), 'cancelled this event', "It isn't in your calendar", ['Dismiss']],
+      [says({ outcome: 'beside', organizer: 'zoe@y.test' }), 'From pat@y.test, by mail', "Calendar can't add it", ['Dismiss without answering']],
+      [says({ outcome: 'beside', missing: undefined }), 'From pat@y.test, by mail', 'Your calendar keeps the event as it is.', ['Dismiss without answering']],
+      [says({ ...own, outcome: 'offered' }), 'pat@y.test answered Yes', 'Nobody has proven who sent this answer.', ['Accept as current answer', 'Dismiss']],
+      [says({ ...own, outcome: 'offered', current: false }), 'pat@y.test answered Yes', 'an earlier time or place', ['Accept as current answer', 'Dismiss']],
+      [says({ ...own, outcome: 'one_date' }), 'pat@y.test answered for one date. Open the mail.', '', ['Dismiss']],
+      [says({ ...own, outcome: 'history' }), 'pat@y.test answered Yes', "doesn't count for your invitation", ['Dismiss']],
+      [says({ ...own, outcome: 'history', event: undefined, missing: true }, 'An answer by mail'), "doesn't belong to an invitation of yours", '', ['Dismiss']],
+    ] as const;
+    for (const [{ text, buttons }, first, second, offered] of cases) {
+      expect(text).toContain(first);
+      expect(text).toContain(second);
+      expect(text).not.toContain('organizer confirmed');
+      expect(buttons).toEqual(offered);
+    }
+  });
+
+  it('accepts an answer nobody proved, and keeps an answer that can\'t go out by mail', async () => {
+    const w = mailed({ kind: 'answer', outcome: 'offered', answer: 'DECLINED', guest: pat, missing: undefined }), first = list([w]);
+    fireEvent.click(first.item('Demo').getByText('Accept as current answer'));
+    await waitFor(() => expect(first.data.decide).toHaveBeenCalledWith(w, {}));
+    cleanup();
+    const v = mailed({}), decide = vi.fn<GuestData['decide']>().mockRejectedValueOnce(new Error('Sending calendar mail is switched off.'));
+    const { item } = list([v], { decide });
+    fireEvent.click(item('Demo').getByText('Maybe'));
+    fireEvent.click(await item('Demo').findByText('Save “Maybe” without telling them'));
+    await waitFor(() => expect(decide).toHaveBeenLastCalledWith(v, { answer: 'TENTATIVE', quiet: true }));
+  });
+
+  it('sends to the mail when one from outside can\'t be opened', () => {
+    list([{ key: 'inbox/i1', kind: 'closed', message: { ...message, mail_from: pat } }]);
+    expect(screen.getByText(/^A calendar mail that names/).textContent).toBe("A calendar mail that names pat@y.test as its sender can't be shown here. Open the mail. Nothing in your calendar was changed.");
+  });
+
+  it('says how many calendar mails came by mail only', async () => {
+    const data = source({ missed: vi.fn(async () => 2) }), { Invitations } = guestParts(data);
+    render(<Invitations ready onOpen={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Invitations' }));
+    expect(screen.getByText(/^2 invitations or answers of the last 30 days couldn't be added here/)).toBeTruthy();
+  });
+
+  it('answers a filed invitation by mail, or says where to answer', async () => {
+    const by = (answerable: boolean) => event(invite({ mine: false, organizer: pat, by_mail: true, answerable, guests: [] }), { editable: false });
+    const one = source();
+    dialog(one, { event: by(true) });
+    expect(screen.getByRole('note').textContent).toContain('Your answer goes to them by ordinary mail');
+    expect(screen.queryByText('Safety numbers')).toBeNull();
+    click('Yes');
+    await waitFor(() => expect(one.answer).toHaveBeenCalledWith(by(true), { answer: 'ACCEPTED', quiet: undefined }));
+    cleanup();
+    const other = source();
+    dialog(other, { event: by(false) });
+    expect(screen.getByRole('note').textContent).toContain('Answer in the mail itself. What you choose here is only for you.');
+    click('No');
+    await waitFor(() => expect(other.answer).toHaveBeenCalledWith(by(false), { answer: 'DECLINED', quiet: true }));
+  });
+
+  it('lets the organizer set the answer of a guest outside only', async () => {
+    const data = source(), ev = event(invite({ guests: [{ address: 'bob@x.test', told: 'inside', delivered: true }, { address: pat, told: 'outside', delivered: true, answer: 'DECLINED', answer_by: 'mail' }] }));
+    const { onDone } = dialog(data, { event: ev });
+    expect(screen.getAllByText('Set answer')).toHaveLength(1);
+    expect(screen.getByText('No, answered by mail')).toBeTruthy();
+    fireEvent.click(screen.getByText('Set answer'));
+    click('Yes');
+    await waitFor(() => expect(data.setAnswer).toHaveBeenCalledWith(ev, pat, 'ACCEPTED'));
+    expect(onDone).toHaveBeenCalled();
+  });
+
   it('says that the organizer has left, or that somebody no longer invited answered', () => {
     const { item } = list([{ key: 'event/cal/a', kind: 'invitation', trust: 'left', organizer: 'bob@x.test', event: event(undefined, { title: 'Alone' }) },
       { key: 'inbox/i1', kind: 'closed', uninvited: true, message, event: event(undefined, { title: 'Late' }) }]);
@@ -441,4 +579,7 @@ it('says what a guest answered and whether they know', () => {
   expect(deliveryWords({ address: 'a' }, { state: 'failed', reason: 'unknown_recipient' })).toContain('nobody has this address');
   expect(deliveryWords({ address: 'a', times_only: true, delivered: true })).toContain('Times only');
   expect(deliveryWords({ address: 'a' }, { state: 'pending', reason: '' })).toBe('Waiting');
+  expect(deliveryWords({ address: 'a', told: 'outside' }, { state: 'with_mail', reason: '' })).toBe('Waiting');
+  expect(deliveryWords({ address: 'a', told: 'outside' }, { state: 'delivered', reason: '' })).toBe('Handed to their mail provider');
+  expect(deliveryWords({ address: 'a', told: 'outside' }, { state: 'failed', reason: 'kypost_uncertain' })).toContain("couldn't be confirmed");
 });

@@ -54,8 +54,14 @@ Use the existing Go client operations for every encoding and cryptographic opera
   still count, the other's are `refused` (`TestGuestsTwoAccountsAtOneAddress`). `taken` on a person says another one is remembered under
   their address, which comparing a number can't settle. `Auto` files only what a remembered person signed;
   it never answers, removes, brings back an ended event (`ask`) or takes unsigned messages. A message about
-  another UID than the item's is refused, and so is mail from outside. An answer seals the event as the holder's own,
-  so one with an `origin` is `not_holders` and can only be removed (`TestAnswerSealsNoForeignText`). `moveMark` seals an ended event's mark
+  another UID than the item's is refused. An answer seals the event as the holder's own,
+  so one with an `origin` is `not_holders` and can only be removed (`TestAnswerSealsNoForeignText`). With `Outside` (addresses the page found
+  outside Krotri) a plan answers `mail`, what each of them would get, until `Approved` repeats exactly that
+  (`TestGuestOutsideInTheModule`); `not_mailable`, `mail_off` and
+  `no_record` are problems. Mail to and from outside needs `Cell`, the organization's Krotri Mail cell. An inbox
+  item with `mail_from` goes through `mailed.go`: `openInboxItem` answers trust `mail` with `mailFrom` and
+  `current` for an answer; `fileInboxItem` answers `ask` until the person decides (`Unconfirmed`). `setGuestAnswer`
+  sets one guest's answer on the account's own event (`mailed_test.go`). `moveMark` seals an ended event's mark
   for another calendar before its own is deleted. `confirmContact` with `Compared` marks the identity as
   compared, and may be a first contact. `internal/api/testdata/web-guests.json` holds these operations' own
   requests, which the server's tests replay; rewrite it with `TestGuestsFixture -update-fixture`.

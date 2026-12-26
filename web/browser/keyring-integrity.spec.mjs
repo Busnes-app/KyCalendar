@@ -1054,8 +1054,8 @@ test.describe('events with guests', () => {
   };
 
   /** Anna, Ben and Cleo, each in a browser of their own. */
-  async function three(browser, invitations = true) {
-    const town = Object.assign(newTown(), { invitations });
+  async function three(browser, more = {}) {
+    const town = Object.assign(newTown(), more);
     const open = async name => {
       const context = await browser.newContext(test.info().project.use);
       const page = await context.newPage();
@@ -1342,6 +1342,34 @@ test.describe('events with guests', () => {
     await anna.dialog.getByRole('button', { name: 'Send again to ben@example.test' }).click();
     await expect(anna.dialog).toHaveCount(0);
     expect(ben.store.inbox).toHaveLength(2);
+    for (const p of [anna, ben, cleo]) await p.close();
+  });
+
+  test('by mail are shown their mail first, and nothing goes without a key of Krotri Mail', async ({ browser }) => {
+    const { anna, ben, cleo } = await three(browser, { outside: new Map([['pat@other-plan.example', 'krotri']]) });
+    await anna.again();
+    await draft(anna, 'Private lunch', 'ben@example.test', 'dora@partner.example');
+    await expect(row(anna.page, 'dora@partner.example')).toContainText('Outside, ordinary mail');
+    await expect(row(anna.page, 'ben@example.test')).not.toContainText('Outside');
+    await anna.dialog.getByLabel(/^People/).fill('pat@other-plan.example');
+    await anna.dialog.getByRole('button', { name: 'Add' }).click();
+    await expect(anna.dialog.getByRole('alert')).toContainText('pat@other-plan.example');
+    await shot(anna.page, 'outside-people');
+    await anna.dialog.getByLabel(/^People/).fill('');
+    await anna.dialog.getByRole('button', { name: 'Save…' }).click();
+    await shot(anna.page, 'outside-tell');
+    await anna.dialog.getByRole('button', { name: 'Look at the mail' }).click();
+    const mail = anna.dialog.getByRole('region', { name: 'Mail to dora@partner.example' });
+    await expect(mail).toContainText('Private lunch');
+    await expect(mail).not.toContainText('ben@example.test'); // she isn't told who else comes
+    await expect(anna.dialog.getByRole('heading', { name: 'This mail will be sent' })).toBeFocused();
+    await shot(anna.page, 'outside-mail');
+    // This build holds no key of Krotri Mail: it says so, sends nothing to anybody, and keeps what was typed.
+    await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
+    await expect(anna.dialog.getByRole('alert')).toContainText('mail');
+    await shot(anna.page, 'outside-off');
+    expect(ben.store.inbox).toHaveLength(0);
+    expect(anna.store.writes.filter(w => w.path.endsWith('/guests'))).toHaveLength(0);
     for (const p of [anna, ben, cleo]) await p.close();
   });
 

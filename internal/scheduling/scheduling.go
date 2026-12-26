@@ -30,6 +30,9 @@ type Scheduler struct {
 	// Hosted is multi-tenant E2EE: the server writes skeleton-only objects and answers, never
 	// summaries or comments (EE8).
 	Hosted bool
+	// AddressHolds refuses with a *GuestRefusal when u's address isn't the one u's keys name any more: nothing goes
+	// out in u's name then, signed or not. nil: not asked.
+	AddressHolds func(ctx context.Context, u *store.User) error
 	// GuestLink is recipient email's own guest link for sender's meeting uid (suite contract
 	// L), "" when none; wait holds the invitation while KyMessages has not answered yet. nil:
 	// no guest links.
@@ -241,9 +244,12 @@ func (s *Scheduler) DeliverDue(ctx context.Context) (int, error) {
 func reason(err error) string {
 	var perm errPermanent
 	var later kypost.Later
+	var refused *GuestRefusal
 	switch {
 	case errors.As(err, &perm):
 		return perm.reason
+	case errors.As(err, &refused):
+		return refused.Code
 	case errors.As(err, &later):
 		return "kypost_" + later.Code
 	case errors.Is(err, errNoTransport):
@@ -281,6 +287,9 @@ func (s *Scheduler) deliver(ctx context.Context, m *store.OutboxMessage) error {
 	}
 	if err != nil {
 		return err
+	}
+	if err := s.addressHolds(ctx, sender); err != nil {
+		return err // one that changed while the message waited may change back until it expires
 	}
 	if m.Kind != "" {
 		return s.deliverSealed(ctx, m, sender)
@@ -332,6 +341,13 @@ func (s *Scheduler) deliver(ctx context.Context, m *store.OutboxMessage) error {
 	default: // REPLY
 		return s.deliverReply(ctx, recipient, to, uid, from, msg, m.ID)
 	}
+}
+
+func (s *Scheduler) addressHolds(ctx context.Context, u *store.User) error {
+	if s.AddressHolds == nil {
+		return nil
+	}
+	return s.AddressHolds(ctx, u)
 }
 
 // writable is every calendar of u that can hold events and that u may edit: personal calendars

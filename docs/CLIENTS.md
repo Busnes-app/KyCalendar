@@ -38,7 +38,7 @@ your Krotri Emergency Kit). In the web app you can:
   booking stays off until a release pins KyPost's sending key.
 
 Not yet in the browser: sharing a calendar of your own (it comes with a way to stop), group calendars,
-invitations to people outside your organization, and changing single dates of a repeating event that has
+and changing single dates of a repeating event that has
 guests. Also:
 
 - **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**
@@ -48,14 +48,14 @@ guests. Also:
   is built or released yet, and the iPhone app is not planned for launch (web on iPhone instead).
   The web app is the client that works today on a single-tenant install.
 
-### Inviting colleagues to a hosted event
+### Inviting people to a hosted event
 
 - **Invite.** Add addresses under *People* in the event window. Before anything is saved, Calendar asks who
   is told. Somebody you leave out stays marked as not told. Guests get the event in their Calendar, not by
   mail. The server reads who is invited, when the event is and what each person answers; title, place and
   notes are encrypted.
 - **Answer.** *Invitations* above the calendar counts what waits for you. Your calendar files later changes
-  and cancellations from people you know by itself, whenever it is open.
+  and cancellations that people you know have signed by itself, whenever it is open.
 - **Change or cancel.** Every change asks again who is told. An event with guests is moved in its window,
   not by dragging. A cancelled event stays crossed out until everybody was told; then you can remove it. It
   can't be switched on again: use *Copy as new event*.
@@ -67,6 +67,20 @@ guests. Also:
   delivered within 24 hours is given up; *Send again* sends the event as it is now. *Times only* means that
   the guest hadn't set up encryption: use *Send details* once they have. *Delivery couldn't be confirmed* means
   that the server no longer knows the message; you can send it again.
+- **People outside**, once the operator has switched it on: they get an ordinary mail from your address, with
+  the event attached for their calendar program. Ordinary mail isn't end-to-end encrypted, so their mail
+  provider can read the invitation. Calendar shows you the whole mail before it goes. It names no other guest.
+  *Handed to their mail provider* means just that: it doesn't say that they read it. Customers of Krotri in another
+  organization can't be invited yet.
+- **Answers by mail.** When somebody outside presses Yes, Maybe or No in their mail program, the answer waits
+  under *Invitations*, with the sender's address, until you accept it. Calendar says if it may be about an earlier
+  time or place. An answer that a colleague signed is never replaced by a mail. If somebody outside writes back in
+  words or phone you, open the event and use *Set answer*. The mail itself is in your mailbox too.
+- **Invitations from outside** wait under *Invitations* and are always *Not confirmed*. Nothing is in your
+  calendar before you decide. Your answer goes back by ordinary mail. If nobody has proven who sent the
+  invitation, answer in the mail itself; you can still add the event. A later change or cancellation from the
+  same address waits there too, until you accept it. An event that a colleague signed is
+  never changed by ordinary mail.
 - **Somebody who has left** can't be told. Leave them out when you save, or send again to the others one by
   one. An event whose organizer has left can be removed without telling them.
 - **"Not confirmed yet"** means that you haven't compared safety numbers with that person. **"Not

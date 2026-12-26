@@ -419,6 +419,28 @@ func TestRemindGuests(t *testing.T) {
 }
 
 // Who is told that it is off, and has keys only since the invitation, is remembered then.
+// Somebody outside gets nothing before the organizer has seen it, and nobody who is here is ever outside.
+func TestGuestOutsideInTheModule(t *testing.T) {
+	defer wipeAccount()
+	w := newTown(t, "alice", "bob")
+	alice := w.people["alice"]
+	r := guestRequest{Fields: lunchAt(9, "SECRET lunch"), Guests: append(at("bob"), "pat@partner.example"), Outside: append(at("bob"), "pat@partner.example")}
+	out := alice.try(saveGuests, r)
+	var seen struct{ Mail []clientitip.MailPreview }
+	if err := json.Unmarshal(mustJSON(t, out), &seen); err != nil || len(seen.Mail) != 1 || out["body"] != nil || out["steps"] != nil ||
+		seen.Mail[0].Address != "pat@partner.example" || !strings.Contains(seen.Mail[0].Text, "SECRET room") {
+		t.Fatalf("the mail to look at: %v", out)
+	}
+	if r.Approved = seen.Mail; alice.try(saveGuests, r)["problem"] != "mail_off" { // the committed release pins no key
+		t.Fatal("a build without KyPost's key sends")
+	}
+	got := string(mustJSON(t, onWire(clientitip.Message{To: clientitip.Recipient{Address: "mailto:pat@partner.example"}, Method: "REQUEST", UID: "u", MessageID: "m", Sealed: []byte("x"),
+		KyPost: &contentkey.KyPostMail{Cell: "c1", KeyVersion: 7, Class: "outside", Expires: 9, Recipient: "pat@partner.example"}})))
+	if want := `{"recipient":"mailto:pat@partner.example","method":"REQUEST","uid":"u","message_id":"m","sealed":"eA==","kypost":{"cell":"c1","key_version":7,"class":"outside","expires":9}}`; got != want {
+		t.Fatalf("on the wire: %s", got)
+	}
+}
+
 func TestCancelForANewKey(t *testing.T) {
 	defer wipeAccount()
 	w := newTown(t, "alice")
@@ -548,11 +570,11 @@ func TestGuestsUnconfirmed(t *testing.T) {
 	r.Unconfirmed = true
 	alice.do(fileInboxItem, r, 0)
 	is(t, "bob", alice.guestOf("bob"), map[string]any{"answer": "", "earlier": "ACCEPTED", "earlier_by": skeleton.AnswerUnconfirmed})
-	// Mail from outside isn't opened here.
+	// A colleague's message isn't opened as mail from outside.
 	r = bob.newest(guestRequest{})
 	r.Inbox.MailFrom = "pat@partner.example"
-	if out := bob.try(openInboxItem, r); out["error"] == nil {
-		t.Fatalf("opened mail as a colleague's message: %v", out)
+	if out := bob.try(openInboxItem, r); out["problem"] != "not_yours" || out["event"] != nil {
+		t.Fatalf("opened a colleague's message as mail: %v", out)
 	}
 }
 

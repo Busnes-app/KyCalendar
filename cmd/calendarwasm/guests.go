@@ -28,6 +28,8 @@ import (
 //	                         …/objects/<name>/guests. A retry sends the same body, byte for byte
 //	{refused}                nothing may go to these people, and nothing went to anybody: their security key
 //	                         changed, or it isn't clear whose address it is
+//	{mail}                   what people outside would get by ordinary mail (clientitip.MailPreview). Nothing went
+//	                         to anybody: the same request with it as Approved sends it
 //	{full}                   no room for another person in the pins
 //	{problem}                a code from guestProblem, or not_holders (answerGuests)
 //	{ask}                    the person decides first (fileInboxItem)
@@ -41,6 +43,12 @@ type guestRequest struct {
 	// ExpectPartsVersion is passed on; Delivered and Failed are the message IDs the server says that about.
 	ExpectPartsVersion *int64
 	Delivered, Failed  []string
+	// Outside are the addresses the servers call outside, Approved the mails the person has seen (clientitip.Env).
+	Outside  []string
+	Approved []clientitip.MailPreview
+	// Cell is the organization's Krotri Mail cell as the server names it. It chooses among the pinned keys, and is
+	// bound into every mail to and from KyPost.
+	Cell string
 
 	// saveGuests: Fields make a new event (calendar.EventFields), Edit changes the stored one
 	// (clientcore.EventEdit; none if only the guests change), Cancel calls it off.
@@ -49,7 +57,7 @@ type guestRequest struct {
 	Guests, NotTold []string
 	// remindGuests
 	To []string
-	// answerGuests and fileInboxItem (clientitip.AnswerEdit)
+	// answerGuests and fileInboxItem (clientitip.AnswerEdit), and setGuestAnswer
 	Answer        string
 	Remove, Quiet bool
 
@@ -65,7 +73,13 @@ type inboxItem struct {
 	Skeleton string `json:"skeleton"`
 	Record   []byte `json:"envelope_record"`
 	Sealed   []byte `json:"sealed"`
-	MailFrom string `json:"mail_from"`
+	// Of a mailed one (clientitip.MailIn).
+	MailFrom        string    `json:"mail_from"`
+	Proof           string    `json:"proof"`
+	MessageID       string    `json:"message_id"`
+	InboxKeyVersion uint64    `json:"inbox_key_version"`
+	InboxKeyHash    string    `json:"inbox_key_hash"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // guestWork is one operation's opened inputs.
@@ -139,7 +153,8 @@ func (w *guestWork) look() error {
 	if err != nil {
 		return err
 	}
-	env.Meet = w.meet
+	env.Meet, env.Outside, env.Approved = w.meet, w.req.Outside, w.req.Approved
+	env.Cell, env.KyPost = w.req.Cell, releasePins()
 	if w.env == nil {
 		w.env = env
 	} else {
@@ -294,7 +309,8 @@ func (w *guestWork) refused(addrs []string) (any, error) {
 func guestProblem(err error) (any, error) {
 	for code, is := range map[string]error{"too_many_guests": clientitip.ErrTooManyGuests, "text_too_long": clientitip.ErrTextTooLong,
 		"event_repeats": clientitip.ErrRepeats, "event_ended": clientitip.ErrEnded, "no_guests": clientitip.ErrNoGuests, "not_invited": clientitip.ErrNotInvited,
-		"not_yours": clientitip.ErrNotYours, "not_attendee": skeleton.ErrNotAttendee, "uid_taken": skeleton.ErrUIDTaken} {
+		"not_yours": clientitip.ErrNotYours, "not_attendee": skeleton.ErrNotAttendee, "uid_taken": skeleton.ErrUIDTaken,
+		"not_mailable": clientitip.ErrNotMailable, "mail_off": clientitip.ErrNoMail, "no_record": clientitip.ErrNoRecord} {
 		if errors.Is(err, is) {
 			return map[string]any{"problem": code}, nil
 		}
@@ -306,13 +322,22 @@ func guestProblem(err error) (any, error) {
 }
 
 type wireMessage struct {
-	Recipient      string `json:"recipient"`
-	Method         string `json:"method"`
-	UID            string `json:"uid"`
-	MessageID      string `json:"message_id"`
-	Skeleton       string `json:"skeleton"`
-	EnvelopeRecord []byte `json:"envelope_record"`
-	Sealed         []byte `json:"sealed,omitempty"`
+	Recipient      string    `json:"recipient"`
+	Method         string    `json:"method"`
+	UID            string    `json:"uid"`
+	MessageID      string    `json:"message_id"`
+	Skeleton       string    `json:"skeleton,omitempty"`
+	EnvelopeRecord []byte    `json:"envelope_record,omitempty"`
+	Sealed         []byte    `json:"sealed,omitempty"`
+	KyPost         *wireMail `json:"kypost,omitempty"`
+}
+
+// wireMail is what KyPost needs to open a message to somebody outside; it is bound into it.
+type wireMail struct {
+	Cell       string `json:"cell"`
+	KeyVersion uint64 `json:"key_version"`
+	Class      string `json:"class"`
+	Expires    uint64 `json:"expires"`
 }
 
 type wireUntold struct {
@@ -339,6 +364,13 @@ func (w *guestWork) finish(plan *clientitip.GuestPlan, src skeleton.Source, err 
 	if len(plan.Refused) > 0 {
 		return w.refused(plan.Refused)
 	}
+	if len(plan.Mail) > 0 {
+		mails := []any{}
+		for _, m := range plan.Mail {
+			mails = append(mails, map[string]any{"address": m.Address, "subject": m.Subject, "text": m.Text, "was_inside": m.WasInside, "event": m.Event})
+		}
+		return map[string]any{"mail": mails}, nil
+	}
 	defer clear(plan.Object)
 	body, err := sealGuests(w.col, w.item.UID, w.opened, plan, src)
 	if err != nil {
@@ -358,6 +390,15 @@ func (w *guestWork) finish(plan *clientitip.GuestPlan, src skeleton.Source, err 
 	}
 	w.keep() // last: it wipes the calendar's key
 	return map[string]any{"steps": w.steps, "body": string(raw), "notSetUp": notSetUp}, nil
+}
+
+func onWire(m clientitip.Message) wireMessage {
+	wire := wireMessage{Recipient: m.To.Address, Method: m.Method, UID: m.UID, MessageID: m.MessageID,
+		Skeleton: string(m.Skeleton), EnvelopeRecord: m.Record, Sealed: m.Sealed}
+	if k := m.KyPost; k != nil {
+		wire.KyPost = &wireMail{k.Cell, k.KeyVersion, k.Class, k.Expires}
+	}
+	return wire
 }
 
 func sealGuests(col *clientcore.Collection, uid string, opened *clientcore.OpenedItem, plan *clientitip.GuestPlan, src skeleton.Source) (*guestBody, error) {
@@ -381,8 +422,7 @@ func sealGuests(col *clientcore.Collection, uid string, opened *clientcore.Opene
 	}
 	body := &guestBody{Skeleton: string(sk), Sealed: sealed, GuestsUnchanged: plan.Unchanged}
 	for _, m := range plan.Messages {
-		body.Messages = append(body.Messages, wireMessage{Recipient: m.To.Address, Method: m.Method, UID: m.UID, MessageID: m.MessageID,
-			Skeleton: string(m.Skeleton), EnvelopeRecord: m.Record, Sealed: m.Sealed})
+		body.Messages = append(body.Messages, onWire(m))
 	}
 	for _, u := range plan.NotTold {
 		body.NotTold = append(body.NotTold, wireUntold{u.Address, u.MessageID})
@@ -527,7 +567,7 @@ func namedSigner(raw []byte) string {
 func (w *guestWork) message() (*inboxMessage, error) {
 	r := &w.req.Inbox
 	if r.ID == "" || r.MailFrom != "" {
-		return nil, errInput // mail from outside: work order 1b
+		return nil, errInput // openMailed and fileMailed
 	}
 	about, err := itip.Decode([]byte(r.Skeleton))
 	if err != nil || slices.ContainsFunc(about.Events(), func(ev ical.Event) bool { uid, _ := ev.Props.Text(ical.PropUID); return uid != w.item.UID }) {
@@ -601,6 +641,9 @@ func openInboxItem(in [][]byte) (any, error) {
 		return nil, err
 	}
 	defer w.close()
+	if w.req.Inbox.MailFrom != "" {
+		return w.openMailed()
+	}
 	m, err := w.message()
 	if err != nil {
 		return guestProblem(err)
@@ -636,6 +679,9 @@ func fileInboxItem(in [][]byte) (any, error) {
 	defer w.close()
 	if w.req.Auto && (w.req.Answer != "" || w.req.Remove || w.req.Unconfirmed) {
 		return nil, errInput // a person's decisions
+	}
+	if w.req.Inbox.MailFrom != "" {
+		return w.fileMailed()
 	}
 	m, err := w.message()
 	if err != nil {

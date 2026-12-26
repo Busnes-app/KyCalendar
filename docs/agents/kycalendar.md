@@ -374,7 +374,7 @@ Spec `docs/superpowers/specs/2026-11-15-tasks-design.md` (mapping table, routes,
 - [internal/api/AGENTS.md](../../internal/api/AGENTS.md): HTTP REST API endpoints, routing, and middleware.
 - [internal/calendar/AGENTS.md](../../internal/calendar/AGENTS.md): Pure iCalendar validation, indexing bounds and sync tokens.
 - [internal/scheduling/AGENTS.md](../../internal/scheduling/AGENTS.md): Server-side write orchestration, iTIP scheduling, free/busy, out-of-office and meeting presence (zero `go-webdav` imports).
-- `internal/calpart/` (package comment is its contract): the calendar objects KyPost and KyCalendar hand each other for guests outside: what may leave, the text of the mail, and the skeleton of what arrives. `skeleton.go`, `outgoing.go` and `mailtext.go` are KyPost's files byte for byte; a change goes to both repositories. WASM-clean.
+- `internal/calpart/` (package comment is its contract): the calendar objects KyPost and KyCalendar hand each other for guests outside: what may leave, the text of the mail, and the skeleton of what arrives. `skeleton.go`, `outgoing.go` and `mailtext.go` are KyPost's files byte for byte, except that KyPost's `outgoing.go` and its test may end with functions only its own limits use; any other change goes to both repositories. WASM-clean.
 - [internal/itip/AGENTS.md](../../internal/itip/AGENTS.md): Pure iTIP rules for server-side scheduling: messages, inbound checks, reply merging.
 - [internal/kypost/AGENTS.md](../../internal/kypost/AGENTS.md): The signed KyCalendar and KyPost invitation messages, and KyCalendar's client.
 - [internal/kymessages/AGENTS.md](../../internal/kymessages/AGENTS.md): The signed video meeting requests to KyMessages, and KyCalendar's client.

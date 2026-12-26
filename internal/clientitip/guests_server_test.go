@@ -33,6 +33,11 @@ func init() {
 			}
 		}
 		for _, m := range plan.Messages {
+			if m.Kind == KindKyPost { // sealed whole: the server reads only whom it is for
+				to, _ := itip.ParseAddress(m.To.Address)
+				w.Messages = append(w.Messages, scheduling.GuestMessage{To: to, Method: m.Method})
+				continue
+			}
 			cal, err := itip.Decode(m.Skeleton)
 			if err != nil {
 				t.Fatal(err)
