@@ -8,7 +8,8 @@ repository as a copy.
 
 ## Ownership
 - `apps.lock`: `<app> <https://github.com/Busnes-app/<repo>.git> <full SHA>` per line. Pin only a
-  commit whose `kye2e` gate has merged. Pinned: KyCalendar, KyIdentity, KyMessages, KyPost, KyNotes.
+  commit whose `kye2e` gate has merged. A KyCalendar with `setMailbox` needs a KyIdentity that sends `mailbox_address`
+  to it, or the scenarios have no addresses to invite. Pinned: KyCalendar, KyIdentity, KyMessages, KyPost, KyNotes.
 - `images/<app>.Dockerfile`: builds the pinned commit with `-tags kye2e` into the local image
   `kye2e/<app>:<sha>`. No app's own Dockerfile changes; the release image is the app's own
   Dockerfile at the same commit (`kye2e-release/<app>:<sha>`). Nothing is pushed. KyPost's

@@ -530,6 +530,9 @@ func (s *Server) hostName(u *store.User) string {
 	if u.DisplayName != "" {
 		return u.DisplayName
 	}
+	if s.hosted() {
+		return u.Email // a username there is the address somebody signs in with, and this goes to strangers
+	}
 	return u.Username
 }
 

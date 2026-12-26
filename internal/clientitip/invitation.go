@@ -44,9 +44,8 @@ type Invitation struct {
 	Object, Shown []byte
 	State         skeleton.State
 	Source        skeleton.Source
-	// Of one that came by mail (OpenMailInvitation): Proven says that its sender's own domain signed for all of
-	// it, Answerable that KyPost takes an answer to it.
-	Proven, Answerable bool
+	// Of one that came by mail (OpenMailInvitation): KyPost takes an answer to it.
+	Answerable bool
 }
 
 // OpenInvitation opens one envelope from the scheduling inbox against the account's copy of the event

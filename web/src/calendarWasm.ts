@@ -76,18 +76,18 @@ export interface GuestPerson { account: string; email: string; safetyNumber: str
   /** Set when somebody else is remembered under this address: comparing the number doesn't settle that. */
   taken?: true }
 /** The mail somebody outside would get, word for word. `was_inside`: until now it went to them encrypted. */
-export interface MailPreview { address: string; subject: string; text: string; was_inside?: boolean }
-/** What an answer by mail means (clientitip.Mail…). `offered`: only the organizer can say that it counts. */
-export type MailAnswerOutcome = 'counts' | 'offered' | 'history' | 'one_date';
+export interface MailPreview { address: string; subject: string; text: string; was_inside?: boolean; /** The hash of the attached event. */ event: string }
+/** What an answer by mail means (clientitip.Mail…). `offered`: the organizer says whether it counts. */
+export type MailAnswerOutcome = 'offered' | 'history' | 'one_date';
 export type GuestOperation = 'saveGuests' | 'remindGuests' | 'answerGuests' | 'discardGuests' | 'fileInboxItem' | 'openInboxItem' | 'guestPeople' | 'setGuestAnswer';
 /** What a guest operation answers (cmd/calendarwasm guests.go): `steps` go first, in order, then `body` byte for byte. */
 export type GuestResult = {
   steps?: ShareStep[]; body?: string; notSetUp?: string[];
   /** `gone`: the server knows nobody with this address any more. `krotri`: it is in another organization. */
-  refused?: (GuestPerson | { email: string; account?: undefined; gone?: true; krotri?: true })[]; mail?: MailPreview[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
+  refused?: (GuestPerson | { email: string; account?: undefined; gone?: true; elsewhere?: true })[]; mail?: MailPreview[]; full?: true; problem?: string; ask?: true; drop?: true; beside?: true;
   people?: GuestPerson[];
-  /** `mail`: it came by ordinary mail from `mailFrom`. `proven`: their own mail domain signed all of it. */
-  kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed' | 'mail'; from?: GuestPerson; mailFrom?: string; proven?: boolean; answerable?: boolean;
+  /** `mail`: it came by ordinary mail from `mailFrom`. `current`: the answer is about the event as it is. */
+  kind?: 'invitation' | 'answer'; trust?: GuestPerson['trust'] | 'unconfirmed' | 'mail'; from?: GuestPerson; mailFrom?: string; current?: boolean; answerable?: boolean;
   outcome?: 'new' | 'update' | 'again' | 'cancel' | 'old' | 'beside' | MailAnswerOutcome; organizer?: string; timesOnly?: boolean; event?: PersonalItemView;
   guest?: string; answer?: string; old?: boolean;
   /** The occurrence key of the only date an answer is for. */

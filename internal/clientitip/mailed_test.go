@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -150,11 +151,17 @@ func TestArrivedMailAsAgreed(t *testing.T) {
 			continue // KyPost doesn't take it, and calpart doesn't read it
 		}
 		got, err := me.env.OpenMailAnswer(me.mailed(answerMail("uid-1", a.Organizer, from, "ACCEPTED", "1", "20261208T080000Z"), "REPLY", from, a.Proof), me.copy, false)
-		if err != nil || got.Outcome != a.Result {
-			t.Errorf("%s: %+v, %v", a.Name, got, err)
+		if err != nil {
+			t.Errorf("%s: %v", a.Name, err)
+			continue
 		}
-		if filed := got != nil && got.Object != nil; filed != (a.Result == MailCounts) {
-			t.Errorf("%s: filed by itself: %v", a.Name, filed)
+		// What the agreement says counts is offered here as well: the organizer decides.
+		result := got.Outcome
+		if result == MailOffered && got.Current && a.Proof == contentkey.ProofSender {
+			result = "counts"
+		}
+		if result != a.Result || got.Object != nil || got.State != nil {
+			t.Errorf("%s: %+v", a.Name, got)
 		}
 	}
 	day := func(s string) time.Time {
@@ -191,7 +198,7 @@ func TestArrivedMailAsAgreed(t *testing.T) {
 			t.Errorf("%s: %v", c.Name, err)
 			continue
 		}
-		if marks := got.Outcome == InvitationCancel && got.Proven; marks != c.Marks {
+		if marks := got.Outcome == InvitationCancel && c.Proof == contentkey.ProofSender; marks != c.Marks {
 			t.Errorf("%s: marks %v: %+v", c.Name, marks, got)
 		}
 		if got.Object != nil && got.Outcome != InvitationCancel {
@@ -200,72 +207,69 @@ func TestArrivedMailAsAgreed(t *testing.T) {
 	}
 }
 
-// An answer by mail counts, a later one replaces it, and what the organizer set stays until the guest writes again.
+// Whatever is said about who sent it, an answer by mail changes nothing until the organizer accepts it. Then it is
+// theirs, a later one can replace it, and an older one can't.
 func TestAnswersByMail(t *testing.T) {
 	alice, _, _ := withPat(t)
 	alice.approved(lunch(), patAddr)
 	uid := uidOf(calOf(t, alice.copy.Base))
 	const me = "mailto:alice@acme.example"
-	send := func(partstat, seq, stamp, proof string) MailIn {
-		return alice.mailed(answerMail(uid, me, patAddr, partstat, seq, stamp), "REPLY", patAddr, proof)
+	hour := time.Duration(0)
+	send := func(partstat, seq, stamp string) MailIn {
+		in := alice.mailed(answerMail(uid, me, patAddr, partstat, seq, stamp), "REPLY", patAddr, "sender")
+		in.Arrived = tNow.Add(hour)
+		return in
 	}
-	seq := fmt.Sprint(itip.Sequence(calOf(t, alice.copy.Base)))
-	if a := alice.mailReply(send("ACCEPTED", seq, "20261209T083000Z", "sender"), false); a.Outcome != MailCounts {
-		t.Fatalf("the first answer: %+v", a)
-	}
-	if g := alice.outside(patAddr); g.Answer != "ACCEPTED" || g.AnswerBy != skeleton.AnswerMail || !g.Delivered {
-		t.Fatalf("the guest: %+v", g)
-	}
-	if a := alice.mailReply(send("ACCEPTED", seq, "20261209T083000Z", "sender"), false); a.Outcome != MailOld {
-		t.Fatalf("the same mail again: %+v", a)
-	}
-	// Nobody proved who sent it: only the organizer makes it count, and then it is theirs.
-	partly := send("DECLINED", seq, "20261209T084000Z", "sender_partly")
-	if a := alice.mailReply(partly, false); a.Outcome != MailOffered || a.Object != nil || alice.outside(patAddr).Answer != "ACCEPTED" {
-		t.Fatalf("an unproven answer: %+v", a)
-	}
-	alice.mailReply(partly, true)
-	if g := alice.outside(patAddr); g.Answer != "DECLINED" || g.AnswerBy != skeleton.AnswerOrganizer || g.Earlier != "ACCEPTED" {
-		t.Fatalf("accepted: %+v", g)
-	}
-	// Written before that: history, once.
-	before := send("TENTATIVE", seq, "20261209T085000Z", "sender")
-	if a := alice.mailReply(before, false); a.Outcome != MailHistory || a.Object == nil {
-		t.Fatalf("an older mail: %+v", a)
-	}
-	if g := alice.outside(patAddr); g.Answer != "DECLINED" || g.Earlier != "TENTATIVE" {
-		t.Fatalf("after an older mail: %+v", g)
-	}
-	if a := alice.mailReply(before, false); a.Outcome != MailOld {
-		t.Fatalf("the older mail again: %+v", a)
-	}
-	// A clock far ahead counts as the arrival, so the next answer still replaces it.
-	ahead := send("ACCEPTED", seq, "20301209T085000Z", "sender")
-	ahead.Arrived = tNow.Add(time.Hour)
-	if a := alice.mailReply(ahead, false); a.Outcome != MailCounts || alice.outside(patAddr).Earlier != "DECLINED" {
-		t.Fatalf("a newer mail: %+v %+v", a, alice.outside(patAddr))
-	}
-	next := send("DECLINED", "", "20261209T110000Z", "sender") // and names no version: nothing moved since the invitation
-	next.Arrived = tNow.Add(2 * time.Hour)
-	if a := alice.mailReply(next, false); a.Outcome != MailCounts || alice.outside(patAddr).Answer != "DECLINED" {
-		t.Fatalf("an answer without a version: %+v", a)
-	}
-
-	// Another time: an answer to the old one, or to no version at all, is only offered.
-	alice.approved(edited(alice.copy.Base, later), patAddr)
-	for _, s := range []string{seq, "", "0"} {
-		in := send("ACCEPTED", s, "20261209T130000Z", "sender")
-		in.Arrived = tNow.Add(4 * time.Hour)
-		if a := alice.mailReply(in, false); a.Outcome != MailOffered {
-			t.Errorf("an answer to version %q after a move: %+v", s, a)
+	offered := func(what string, in MailIn, current bool) {
+		t.Helper()
+		before := alice.outside(patAddr)
+		if a := alice.mailReply(in, false); a.Outcome != MailOffered || a.Current != current || a.Object != nil || a.State != nil || !reflect.DeepEqual(alice.outside(patAddr), before) {
+			t.Fatalf("%s: %+v", what, a)
 		}
 	}
-	now := fmt.Sprint(itip.Sequence(calOf(t, alice.copy.Base)))
-	in := send("ACCEPTED", now, "20261209T130000Z", "sender")
-	in.Arrived = tNow.Add(4 * time.Hour)
-	if a := alice.mailReply(in, false); a.Outcome != MailCounts {
-		t.Fatalf("an answer to the new time: %+v", a)
+	version := func() string { return fmt.Sprint(itip.Sequence(calOf(t, alice.copy.Base))) }
+	seq := version()
+	first, second := send("ACCEPTED", seq, "20261209T083000Z"), send("DECLINED", seq, "20261209T084000Z")
+	offered("the first answer", first, true)
+	alice.mailReply(first, true)
+	if g := alice.outside(patAddr); g.Answer != "ACCEPTED" || g.AnswerBy != skeleton.AnswerOrganizer || g.Earlier != "" {
+		t.Fatalf("accepted: %+v", g)
 	}
+	if a := alice.mailReply(first, true); a.Outcome != MailOld || a.Object != nil {
+		t.Fatalf("the same mail again: %+v", a)
+	}
+	offered("one that waited beside it", second, true)
+	alice.mailReply(second, true)
+	if g := alice.outside(patAddr); g.Answer != "DECLINED" || g.AnswerBy != skeleton.AnswerOrganizer || g.Earlier != "ACCEPTED" {
+		t.Fatalf("the later one accepted: %+v", g)
+	}
+	// Written before that: history, and only when it says something new.
+	for partstat, want := range map[string]string{"TENTATIVE": MailHistory, "ACCEPTED": MailOld, "DECLINED": MailOld} {
+		if a := alice.mailReply(send(partstat, seq, "20261209T083500Z"), true); a.Outcome != want || a.Object != nil {
+			t.Fatalf("an older mail with %s: %+v", partstat, a)
+		}
+	}
+	// A clock far ahead counts as the arrival, and a version nobody sent as the newest: the next one still counts.
+	hour = time.Hour
+	ahead := send("ACCEPTED", "999", "20301209T085000Z")
+	offered("a version nobody sent", ahead, false)
+	alice.mailReply(ahead, true)
+	hour = 2 * time.Hour
+	next := send("DECLINED", "", "20261209T110000Z") // names no version: nothing moved since the invitation
+	offered("an answer without a version", next, true)
+	alice.mailReply(next, true)
+	if g := alice.outside(patAddr); g.Answer != "DECLINED" {
+		t.Fatalf("after it: %+v", g)
+	}
+
+	// Another time: an answer to the old one, or to no version at all, is said to be that.
+	alice.approved(edited(alice.copy.Base, later), patAddr)
+	hour = 4 * time.Hour
+	for _, s := range []string{seq, "", "0"} {
+		offered("an answer to version "+s+" after a move", send("ACCEPTED", s, "20261209T130000Z"), false)
+	}
+	now := version()
+	offered("an answer to the new time", send("ACCEPTED", now, "20261209T130000Z"), true)
 
 	// Set by hand, on the word of the guest on the phone.
 	plan, err := alice.env.SetAnswer(alice.copy.Base, alice.copy.State, patAddr, "DECLINED")
@@ -281,6 +285,29 @@ func TestAnswersByMail(t *testing.T) {
 	if a := alice.mailReply(one, true); a.Outcome != MailOneDate || a.Object != nil {
 		t.Fatalf("one date: %+v", a)
 	}
+}
+
+// Only somebody told by mail answers by mail, and nothing by mail replaces what a guest signed.
+func TestMailedAnswerForAColleague(t *testing.T) {
+	alice, bob, _ := withPat(t)
+	const me, bobs = "mailto:alice@acme.example", "bob@acme.example"
+	invited := msgTo(t, alice.save(lunch(), nil, "bob"), "bob")
+	uid, seq := uidOf(calOf(t, alice.copy.Base)), fmt.Sprint(itip.Sequence(calOf(t, alice.copy.Base)))
+	history := func(what, answer string) {
+		t.Helper()
+		in := alice.mailed(answerMail(uid, me, bobs, "DECLINED", seq, "20261209T120000Z"), "REPLY", bobs, "sender")
+		in.Arrived = tNow.Add(6 * time.Hour)
+		for _, accept := range []bool{false, true} {
+			if a := alice.mailReply(in, accept); a.Outcome != MailHistory || a.Object != nil || alice.outside(bobs).Answer != answer {
+				t.Errorf("%s, accept %v: %+v %+v", what, accept, a, alice.outside(bobs))
+			}
+		}
+	}
+	history("a colleague who hasn't answered", alice.outside(bobs).Answer)
+	alice.reply(bob.answer(bob.open(invited), "ACCEPTED"), "bob")
+	history("a colleague who has", "ACCEPTED")
+	alice.copy.State.Instance("").Guest("mailto:" + bobs).Told = skeleton.ToldOutside // they left, and hear by mail now
+	history("somebody who signed their answer before", "ACCEPTED")
 }
 
 // Nothing the server changes on the way counts, and nobody else's mail opens.
@@ -309,8 +336,7 @@ func TestMailedMessageHoldsTogether(t *testing.T) {
 	}
 }
 
-// Somebody outside invites bob: he decides, and their own change and cancellation follow by themselves only
-// when their domain signed for all of the mail.
+// Somebody outside invites bob, changes it and calls it off: each is only shown until bob takes it.
 func TestInvitationByMail(t *testing.T) {
 	_, bob, read := withPat(t)
 	mail := func(method string, seq int, stamp, proof, extra string) MailIn {
@@ -347,11 +373,11 @@ func TestInvitationByMail(t *testing.T) {
 		t.Fatalf("the same again: %+v", inv)
 	}
 	const moved = "DTSTART:20261210T091500Z"
-	if inv := open(mail("REQUEST", 2, "20261203T080000Z", "sender_partly", moved)); inv.Outcome != InvitationUpdate || inv.Proven || inv.Object == nil {
+	if inv := open(mail("REQUEST", 2, "20261203T080000Z", "sender_partly", moved)); inv.Outcome != InvitationUpdate || inv.Object == nil {
 		t.Fatalf("a change nobody proved: %+v", inv)
 	}
 	change := open(mail("REQUEST", 2, "20261203T080000Z", "sender", moved))
-	if change.Outcome != InvitationUpdate || !change.Proven {
+	if change.Outcome != InvitationUpdate || !strings.Contains(string(bob.copy.Base), "20261210T090000Z") {
 		t.Fatalf("a change: %+v", change)
 	}
 	bob.take(change)

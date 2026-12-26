@@ -271,7 +271,7 @@ export const App: React.FC = () => {
 
   if (keyringUser && keyring.state !== 'open') {
     return shown(<CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout}
-      checking={keyring.state === 'checking'} exporting={keyringUser.exportOnly === true} ended={keyring.state === 'ended'} />);
+      checking={keyring.state === 'checking'} exporting={keyringUser.exportOnly === true} ended={keyring.state === 'ended'} unaddressed={keyring.state === 'unaddressed'} />);
   }
 
   // An unlocked hosted member gets the same calendar over sealed collections; Tasks, booking

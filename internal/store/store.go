@@ -12,6 +12,7 @@ var (
 	ErrNotFound       = errors.New("record not found")
 	ErrOutOfOrder     = errors.New("directory update out of order")
 	ErrAlreadyExists  = errors.New("record already exists")
+	ErrAddressTaken   = errors.New("address belongs to another account")
 	ErrSessionExpired = errors.New("session expired")
 	ErrPairingExpired = errors.New("pairing session expired")
 	// ErrSSOSessionEnded: the identity provider already ended the login being signed in.
@@ -108,7 +109,7 @@ type Store interface {
 	ApplyInstaller(context.Context, applysetup.Common, bool) (applysetup.Report, error)
 	InstallerIdentity(context.Context, string, string) (bool, bool, error)
 	InstallerUserAllowed(context.Context, *User) (bool, error)
-	ApplyInstallerDirectory(context.Context, string, string, string, string, string, bool, bool, string) error
+	ApplyInstallerDirectory(context.Context, string, string, string, string, string, bool, bool, string, time.Time) error
 
 	Users() UserStore
 	Sessions() SessionStore
@@ -292,6 +293,9 @@ type UserStore interface {
 	// first). It never sets an account active, nor does ResumeSSOUser one that it set inactive. Local
 	// or missing: ErrNotFound.
 	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
+	// EndSSOSignIns is RevokeSSOUser without deactivate for what was made up to until, when KyIdentity
+	// reset the person's second factor: a late delivery leaves a newer sign-in alone. Zero: everything.
+	EndSSOSignIns(ctx context.Context, userID string, until time.Time) error
 	// RevokeErasedSSOUser is RevokeSSOUser with deactivate for an erased person: it also sets the username
 	// to "removed:" and the account's ID, so that the name is free for the next account, and removes the
 	// display name, the address, the outgoing messages from and to them and their inbox.
@@ -322,6 +326,15 @@ type UserStore interface {
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
 	// Any other provider or missing, or a deleted person's (its username is "removed:" and the ID): ErrNotFound.
 	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error
+	// UpdateHostedProfile sets a multi-tenant kysignon account's username, display name and calendar address, each
+	// kept where it is "". What another account has is never taken over, and the rest is set. An address then stays,
+	// and the answer is ErrAddressTaken. A username (or a reserved one) doesn't, as people would go on seeing it: it
+	// becomes "member-" and the ID, and the answer is ErrAlreadyExists. Both can be true of one answer. tokenAt: when
+	// the ID token that names them was issued, in Unix seconds, 0 for the directory; a token no newer than the
+	// directory's last event only fills an empty address. revision: the directory event's number, 0 without one;
+	// one below the recorded number changes nothing. It returns the address the account has afterwards.
+	// ErrNotFound as UpdateKySignOnProfile, and for such an older event.
+	UpdateHostedProfile(ctx context.Context, userID, username, displayName, address string, tokenAt, revision int64) (string, error)
 	// BindSignIn is one transaction under the local-admins lock: ErrActorRevoked unless actor is
 	// System or still an active administrator with a live session; then every active account
 	// whose sso_provider is in b.Disable becomes inactive (local accounts never, whatever the list)

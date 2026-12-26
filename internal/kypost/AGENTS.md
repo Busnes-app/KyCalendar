@@ -41,9 +41,10 @@ kypost-server's `docs/` once written.
 - **`Verify`** reads at most 2 MiB, checks the event type, then the signature and replay window.
 - **`Link`** (`link.go`) is the live connection: a `Peer` (URL, secret, source `environment` or
   `kyidentity`) swapped atomically, nil while unlinked. `Send` with no peer is `ErrNotConnected`
-  (the scheduler's `no_transport`). On a `kyidentity` peer a `bad_signature`/`status_401`
-  refusal calls `Rotated` (a lookup soon) and is `ErrRetry`; on an environment peer it stays
-  `Refused`.
+  (the scheduler's `no_transport`; for sealed mail a retry, `kypost_not_connected`, until the
+  payload expires). On a `kyidentity` peer a `bad_signature`/`status_401` refusal calls `Rotated`
+  (a lookup soon) and is `ErrRetry`, a `Later` keeping its reason and never a `Refused`, which
+  would end the message; on an environment peer it stays `Refused`.
 - **What KyPost must enforce** (its half of the contract):
   - **Sender:** mail only for a user who turned calendar sending on, only from their own address
     or a verified send-as alias.

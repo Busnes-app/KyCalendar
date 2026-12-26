@@ -12,7 +12,7 @@ vi.mock('./ZoneNotice', () => ({ ZoneNotice: () => null })); // asks its own yes
 afterEach(cleanup);
 
 const bob: GuestPerson = { account: 'usr_bob', email: 'bob@x.test', safetyNumber: '11111 22222', head: 'h', trust: 'changed' };
-const reach = (a: string) => (a.startsWith('nobody') ? undefined : a.endsWith('@y.test') ? (a.startsWith('kim') ? 'krotri' as const : 'outside' as const) : 'inside' as const);
+const reach = (a: string) => (a.startsWith('nobody') ? undefined : a.endsWith('@y.test') ? (a.startsWith('kim') ? 'elsewhere' as const : 'outside' as const) : 'inside' as const);
 function source(extra: Partial<GuestData> = {}): GuestData {
   return { known: vi.fn(async (a: string) => reach(a)), reach, save: vi.fn(async () => []), remind: vi.fn(async () => []), discard: vi.fn(async () => {}),
     answer: vi.fn(async () => {}), deliveries: vi.fn(async () => new Map()), people: vi.fn(async () => new Map()), compared: vi.fn(async () => {}),
@@ -84,12 +84,12 @@ describe('inviting', () => {
   });
 
   it('shows people outside the mail they get before anything is sent', async () => {
-    const mails = [{ address: 'pat@y.test', subject: 'Invitation: Lunch', text: 'What: Lunch\r\nWhen: today', was_inside: true }];
+    const mails = [{ address: 'pat@y.test', subject: 'Invitation: Lunch', text: 'What: Lunch\r\nWhen: today', event: 'h1', was_inside: true }];
     const save = vi.fn<GuestData['save']>(async (_e, _c, change) => { if (!change.approved) throw new MailUnseen(mails); return []; });
     const { onDone } = dialog(source({ save }), { invitations: 'outside' });
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Lunch' } });
     await add('kim@y.test');
-    expect(screen.getByRole('alert').textContent).toContain('uses Krotri in another organization');
+    expect(screen.getByRole('alert').textContent).toContain('uses Ky in another organization');
     await add('bob@x.test');
     await add('pat@y.test');
     expect(screen.getByText('Outside, ordinary mail. Invited when you save')).toBeTruthy();
@@ -110,7 +110,7 @@ describe('inviting', () => {
   });
 
   it('sends a mail again only after it was seen, and tells nobody outside while that is off', async () => {
-    const mails = [{ address: 'pat@y.test', subject: 'Changed: Lunch', text: 'What: Lunch' }];
+    const mails = [{ address: 'pat@y.test', subject: 'Changed: Lunch', text: 'What: Lunch', event: 'h1' }];
     const remind = vi.fn<GuestData['remind']>(async (_e, _to, mailing) => { if (!mailing?.approved) throw new MailUnseen(mails); return []; });
     const guests = [{ address: 'pat@y.test', message_id: 'm1', told: 'outside' as const }];
     const deliveries = vi.fn(async () => new Map([['m1', { state: 'failed' as const, reason: 'kypost_suppressed' }]]));
@@ -129,6 +129,10 @@ describe('inviting', () => {
     dialog(source({ remind, deliveries }), { event: event(invite({ guests })) });
     await screen.findByText('Not sent: your address changed after your calendar was set up');
     expect(screen.queryByRole('button', { name: /^Send/ })).toBeNull();
+    deliveries.mockResolvedValueOnce(new Map([['m1', { state: 'pending' as never, reason: 'address_changed' }]]));
+    cleanup();
+    dialog(source({ remind, deliveries }), { event: event(invite({ guests })) });
+    await screen.findByText('Waiting: your address changed after your calendar was set up');
   });
 
   it('takes 25 guests and says so for the next one', async () => {
@@ -496,7 +500,7 @@ describe('being invited', () => {
 
   const pat = 'pat@y.test';
   const mailed = (extra: Partial<Waiting>): Waiting => ({ key: 'inbox/i1', kind: 'invitation', outcome: 'new', message: { ...message, mail_from: pat }, trust: 'mail', mailFrom: pat, organizer: pat,
-    proven: true, answerable: true, missing: true, event: event(undefined, { title: 'Demo' }), ...extra });
+    current: true, answerable: true, missing: true, event: event(undefined, { title: 'Demo' }), ...extra });
 
   it('says of every mail from outside who sent it, and never that the organizer did', () => {
     const says = (extra: Partial<Waiting>, name = 'Demo') => {
@@ -506,17 +510,18 @@ describe('being invited', () => {
     };
     const own = { kind: 'answer' as const, answer: 'ACCEPTED', guest: pat, missing: undefined };
     const cases = [
-      [says({}), 'invites you, by mail', 'Not confirmed. Add it only', ['Yes', 'Maybe', 'No', 'Add without answering', 'Dismiss without answering']],
-      [says({ proven: false, answerable: false }), 'because nobody has proven who sent it', 'Answer in the mail itself.', ['Add without answering', 'Dismiss without answering']],
-      [says({ outcome: 'update', proven: false, missing: undefined }), 'sent a change of this event', 'Nobody has proven who wrote this. The mail names pat@y.test as its sender.', ['Yes', 'Maybe', 'No', 'Change it in my calendar', 'Dismiss without answering']],
-      [says({ outcome: 'cancel', proven: false, missing: undefined }), 'cancelled this event', 'Nobody has proven who wrote this.', ['Cross it out', 'Dismiss']],
+      [says({}), 'invites you, by mail', 'Not confirmed. Nobody has proven who sent this. Add it only', ['Yes', 'Maybe', 'No', 'Add without answering', 'Dismiss without answering']],
+      [says({ answerable: false }), 'because nobody has proven who sent it', 'Answer in the mail itself.', ['Add without answering', 'Dismiss without answering']],
+      [says({ outcome: 'update', missing: undefined }), 'sent a change of this event', 'Nobody has proven who wrote this. The mail names pat@y.test as its sender.', ['Yes', 'Maybe', 'No', 'Change it in my calendar', 'Dismiss without answering']],
+      [says({ outcome: 'cancel', missing: undefined }), 'cancelled this event', 'Nobody has proven who wrote this.', ['Cross it out', 'Dismiss']],
       [says({ outcome: 'cancel', event: event(undefined, { title: '' }) }, 'Cancelled event'), 'cancelled this event', "It isn't in your calendar", ['Dismiss']],
       [says({ outcome: 'beside', organizer: 'zoe@y.test' }), 'From pat@y.test, by mail', "Calendar can't add it", ['Dismiss without answering']],
       [says({ outcome: 'beside', missing: undefined }), 'From pat@y.test, by mail', 'Your calendar keeps the event as it is.', ['Dismiss without answering']],
-      [says({ ...own, outcome: 'offered', proven: false }), 'pat@y.test answered Yes', 'Nobody has proven who sent this answer.', ['Accept as current answer', 'Dismiss']],
-      [says({ ...own, outcome: 'offered' }), 'pat@y.test answered Yes', 'an earlier time or place', ['Accept as current answer', 'Dismiss']],
+      [says({ ...own, outcome: 'offered' }), 'pat@y.test answered Yes', 'Nobody has proven who sent this answer.', ['Accept as current answer', 'Dismiss']],
+      [says({ ...own, outcome: 'offered', current: false }), 'pat@y.test answered Yes', 'an earlier time or place', ['Accept as current answer', 'Dismiss']],
       [says({ ...own, outcome: 'one_date' }), 'pat@y.test answered for one date. Open the mail.', '', ['Dismiss']],
-      [says({ ...own, outcome: 'history', event: undefined }, 'An answer by mail'), "doesn't belong to an invitation of yours", '', ['Dismiss']],
+      [says({ ...own, outcome: 'history' }), 'pat@y.test answered Yes', "doesn't count for your invitation", ['Dismiss']],
+      [says({ ...own, outcome: 'history', event: undefined, missing: true }, 'An answer by mail'), "doesn't belong to an invitation of yours", '', ['Dismiss']],
     ] as const;
     for (const [{ text, buttons }, first, second, offered] of cases) {
       expect(text).toContain(first);
@@ -527,7 +532,7 @@ describe('being invited', () => {
   });
 
   it('accepts an answer nobody proved, and keeps an answer that can\'t go out by mail', async () => {
-    const w = mailed({ kind: 'answer', outcome: 'offered', proven: false, answer: 'DECLINED', guest: pat, missing: undefined }), first = list([w]);
+    const w = mailed({ kind: 'answer', outcome: 'offered', answer: 'DECLINED', guest: pat, missing: undefined }), first = list([w]);
     fireEvent.click(first.item('Demo').getByText('Accept as current answer'));
     await waitFor(() => expect(first.data.decide).toHaveBeenCalledWith(w, {}));
     cleanup();

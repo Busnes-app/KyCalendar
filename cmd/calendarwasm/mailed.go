@@ -31,19 +31,19 @@ func (w *guestWork) mailIn() (clientitip.MailIn, error) {
 }
 
 // openMailed is openInboxItem for one that came by mail: trust is "mail" and mailFrom its sender. An answer has
-// outcome (a clientitip.Mail…); an invitation has proven and answerable too.
+// outcome (a clientitip.Mail…) and current, an invitation answerable.
 func (w *guestWork) openMailed() (any, error) {
 	in, err := w.mailIn()
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"trust": "mail", "mailFrom": in.Fields.From, "proven": in.Fields.Proof == contentkey.ProofSender}
+	out := map[string]any{"trust": "mail", "mailFrom": in.Fields.From}
 	if in.Fields.Method == itip.MethodReply {
 		a, err := w.env.OpenMailAnswer(in, w.copy, false)
 		if err != nil {
 			return guestProblem(err)
 		}
-		out["kind"], out["guest"], out["answer"], out["outcome"] = "answer", a.Address, a.Answer, a.Outcome
+		out["kind"], out["guest"], out["answer"], out["outcome"], out["current"] = "answer", a.Address, a.Answer, a.Outcome, a.Current
 		if a.Date != "" {
 			out["date"] = a.Date
 		}
@@ -62,9 +62,8 @@ func (w *guestWork) openMailed() (any, error) {
 	return out, err
 }
 
-// fileMailed is fileInboxItem for one that came by mail. By itself it files only an answer that counts, and a
-// change or cancellation that its sender's own domain signed whole, from who invited by mail. Unconfirmed is the
-// person's decision about anything else that may be filed at all.
+// fileMailed is fileInboxItem for one that came by mail. It files nothing without the person's decision
+// (Unconfirmed), whatever is said about its sender: only drop, for one that is no news, needs none.
 func (w *guestWork) fileMailed() (any, error) {
 	in, err := w.mailIn()
 	if err != nil {
@@ -96,8 +95,7 @@ func (w *guestWork) fileMailed() (any, error) {
 	case inv.Object == nil:
 		return map[string]any{"beside": true}, nil
 	}
-	known := w.opened != nil && inv.Proven && (inv.Outcome == clientitip.InvitationUpdate || inv.Outcome == clientitip.InvitationCancel)
-	if !known && !w.req.Unconfirmed {
+	if !w.req.Unconfirmed {
 		return map[string]any{"ask": true}, nil
 	}
 	if err := w.env.FoldTarget(w.col.Chain.ID, w.col.Chain, inv.Organizer, w.item.UID); err != nil {

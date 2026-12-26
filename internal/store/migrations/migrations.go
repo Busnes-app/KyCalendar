@@ -687,7 +687,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 66, Name: "sso_ended_subjects", SQLite: endedSubjects, Postgres: endedSubjects},
 	{Version: 67, Name: "subscription_feed_mark", SQLite: subscriptionFeedMark, Postgres: subscriptionFeedMark},
 	{Version: 68, Name: "org_export_revision", SQLite: orgExportRevision, Postgres: orgExportRevision, PostgresLockTimeout: "5s"},
-	{Version: 69, Name: "guests_by_mail", SQLite: guestsByMail, Postgres: guestsByMail},
+	{Version: 69, Name: "guests_by_mail", SQLite: guestsByMail, Postgres: guestsByMail, PostgresLockTimeout: "5s"},
 }
 
 // The revision whose answer admits export-only sign-ins of an org KyIdentity suspended

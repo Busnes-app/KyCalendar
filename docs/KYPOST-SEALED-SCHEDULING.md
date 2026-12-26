@@ -38,11 +38,66 @@ EE10, EE15, EE23). Formats: `docs/CONTENT-ENCRYPTION-FORMAT.md`.
   twice. Unknown fields, another format, an empty cell or a release key that doesn't parse make
   the whole file pin nothing.
 - The repository's file pins nothing, and tests generate their own release and sending keys. The
-  real release-signing key is an owner ceremony before P8; a release replaces this file and
-  rebuilds, with no code change.
+  real keys are made as "Making the keys" below says; the hosted build puts them in place of this
+  file, with no code change. They are never committed here (`TestV2KyPostPinFile`).
 - **Until Krotri Verify ships**, the web client carries this file in its served bundle, so the
   web pin is only as trustworthy as the server that serves the bundle. Native builds pin it in
   the build. A Verify-pinned bundle later carries the same file unchanged.
+
+### Making the keys
+
+`cmd/kycalendar-kypost-keys` makes them. It opens no network connection, writes only into a new
+directory that its owner alone can read, prints no secret, and checks what it wrote. Build it with
+`go build ./cmd/kycalendar-kypost-keys`, then go offline.
+
+```
+kycalendar-kypost-keys new   -cell <cell> -out <new directory>
+kycalendar-kypost-keys check -pins <file> [-signing-key <file>] [-sending-keys <file>]
+kycalendar-kypost-keys next  -signing-key <file> -pins <file> -out <new directory>
+```
+
+| File | | Where it belongs |
+|---|---|---|
+| `signing-key.json` | secret, sealed with the passphrase (Argon2id, AES-256-GCM) | on two sticks in two places, never on a server |
+| `calendar-sending-keys.json` | secret, **not** sealed | KyPost's secret store (`KYPOST_CALENDAR_SENDING_KEYS_FILE`); delete every other copy |
+| `kypost-pins.json` | public | the hosted build, in place of `internal/contentkey/kypost-pins.json` |
+
+The page's `calendar.wasm` and the server both embed the pin file. The hosted build therefore replaces it
+**before** `npm run build` in `web/`, and only then runs `go build -tags kyhosted`. Use a run's files only
+when it ended with "OK".
+
+- `new` makes the signing key and two sending keys, for 12 and 24 months. Both are valid at once.
+  Browsers take the newest; the other is the reserve. The passphrase has at least six random words.
+- `check` says "OK" only when every key of every cell in the pin file can be used today. With
+  `-sending-keys` KyPost's file must also hold the secret of every one of them; older secrets beside
+  them are fine. A signing key is compared with its own cell only; the output names
+  the others. After the release, run it on the released file with each cell's signing key: this shows
+  that the build carries the owner's keys. The short number is 80 bits of the signing key's ID.
+- `next` keeps the newest key as the reserve and adds one for 24 months. Run it two months before the
+  first key ends (`check` names the day). Its `calendar-sending-keys.json` holds only the new key.
+  It refuses when no old key is valid any more (use `new`), and when an old key was made later than
+  this computer's clock says. It checks its own cell and says "OK for <cell> only" when the pin file has
+  others: run `check` on the whole file then.
+- **KyPost gets the new secrets before the release that pins their keys, beside the ones it has.** This
+  holds for `next`, and for `new` when it replaces a signing key or adds a cell: browsers with an older
+  build go on using the old keys. Never overwrite KyPost's file; add to it (`has.json` is KyPost's file,
+  `new.json` the new one), and give the result to `check` with the new pin file:
+
+  ```
+  (umask 077; set -C; jq -s --arg cell <cell> '.[1].cells[$cell] as $add |
+    if ($add|length)==0 then error("no keys for " + $cell)
+    else .[0].cells[$cell] += $add | .[0] end' has.json new.json > merged.json)
+  ```
+
+  All three files hold secrets. `merged.json` is made with mode 0600, and the command stops if there is one
+  already. KyPost's file keeps that mode, readable by KyPost's user alone. Delete the working copies afterwards.
+
+- `new` writes a pin file with its own cell alone. Join it with the pins of the other cells; for the same
+  cell the new entry takes the old one's place:
+  `jq -s '.[0].cells += .[1].cells | .[0]' has-pins.json new-pins.json > pins.json`.
+- **A signing key that may be in other hands** is replaced with `new`, never with `next`. A lost one
+  too, before the first sending key ends. For a stolen sending key take its record out of the pin
+  file and out of KyPost's file, and release.
 
 ## 2. Where KyCalendar implements the contract
 
@@ -50,8 +105,8 @@ EE10, EE15, EE23). Formats: `docs/CONTENT-ENCRYPTION-FORMAT.md`.
 |---|---|
 | 2 sealed payload | `contentkey.SealKyPostMail`, `KyPostMail.AAD`, `ValidKyPostMessageID`. The browser takes the cell's newest valid pinned key, sets `expires` 24 h ahead, and sends nothing when no key is valid |
 | 2a the object for one guest, 3d the text of the mail | `internal/calpart`, the same code as KyPost's: the server never sees either, the browser builds and shows them |
-| 3 `POST /api/calendar/itip/sealed` | `kypost{cell, key_version, class, expires}` on `POST /api/e2ee/v1/outbox` (answers) and on the guests route (`internal/api/AGENTS.md`) stores the sealed bytes only: `internal_recipient` or `guest_inside` for an address of the organization, `503 unavailable` when that lookup fails, so an error never lets a colleague's address out as mail. `scheduling.sendSealed` sends it. `sent` and every final refusal end it; `queued` and `duplicate` delete the content and leave the row `with_mail`; anything else retries until `expires`, when `outbox-expiry` wipes the payload, paused organization or not |
-| 4.5 4a `POST /api/kypost/inbox-key` | `handleKyPostInboxKey`, from the account's accepted bundle head; `404 no_user` for an unknown account |
+| 3 `POST /api/calendar/itip/sealed` | `kypost{cell, key_version, class, expires}` on `POST /api/e2ee/v1/outbox` (answers) and on the guests route (`internal/api/AGENTS.md`) stores the sealed bytes only: `internal_recipient` or `guest_inside` for an address of the organization, `503 unavailable` when that lookup fails, so an error never lets a colleague's address out as mail. `scheduling.sendSealed` sends it. `sent` and every final refusal end it; `queued` and `duplicate` delete the content and leave the row `with_mail`; anything else, and a KyPost that isn't linked, retries until `expires`, when `outbox-expiry` wipes the payload, paused organization or not |
+| 4.5 4a `POST /api/kypost/inbox-key` | `handleKyPostInboxKey`, from the account's accepted bundle head; `404 no_user` for an unknown account, `403 org_not_active` for one of a paused organization. A new bundle record and an identity reset both tell KyPost to ask again (`notifyEnrolled`) |
 | 4.5 4b `POST /api/itip/inbound` | `handleSealedInbound` files skeleton and sealed object in the account's scheduling inbox with `proof` and `inbox_key_hash`. `409 stale_key` for another key than the current one (the previous key's 7 days aren't built), `409 inbox_full`, `422 bad_itip` for a REQUEST or CANCEL whose one ORGANIZER isn't `from`, or a REPLY that doesn't answer the account's own meeting. A repeat is filed under the same ID again, so an answer that got lost never loses the mail |
 | 4.5 4d `POST /api/calendar/enrolled` | `notifyEnrolled`, retrying, at every accepted bundle |
 | 6 `POST /api/calendar/recipients` | `POST /api/e2ee/v1/mail/recipients` passes it on |

@@ -336,12 +336,16 @@ func TestSingleDatesByMail(t *testing.T) {
 		cal := calOf(t, alice.copy.Base)
 		in := alice.mailed(answerMail(uidOf(cal), "mailto:alice@acme.example", patAddr, partstat, "0", stamp, rid), "REPLY", patAddr, "sender")
 		in.Arrived = tNow.Add(12 * time.Hour)
-		return alice.mailReply(in, false)
+		before := alice.outside(patAddr)
+		if a := alice.mailReply(in, false); a.Object != nil || a.State != nil || !reflect.DeepEqual(alice.outside(patAddr), before) {
+			t.Fatalf("filed by itself: %+v", a)
+		}
+		return alice.mailReply(in, true)
 	}
-	if a := answer("ACCEPTED", "20261209T100000Z", "COMMENT:x"); a.Outcome != MailCounts || a.Date != "" {
+	if a := answer("ACCEPTED", "20261209T100000Z", "COMMENT:x"); a.Outcome != MailOffered || !a.Current || a.Date != "" {
 		t.Fatalf("the series: %+v", a)
 	}
-	if a := answer("DECLINED", "20261209T101000Z", "RECURRENCE-ID:"+day); a.Outcome != MailCounts || a.Date != day {
+	if a := answer("DECLINED", "20261209T101000Z", "RECURRENCE-ID:"+day); a.Outcome != MailOffered || !a.Current || a.Date != day {
 		t.Fatalf("one date, in UTC: %+v", a)
 	}
 	if a := answer("DECLINED", "20261209T101000Z", "RECURRENCE-ID:"+day); a.Outcome != MailOld {
@@ -350,18 +354,55 @@ func TestSingleDatesByMail(t *testing.T) {
 	if a := answer("DECLINED", "20261209T101000Z", "RECURRENCE-ID:20261211T100000Z"); a.Outcome != MailOneDate || a.Object != nil {
 		t.Fatalf("a date the series doesn't have: %+v", a)
 	}
-	want := []DateAnswer{{Date: day, Answer: "DECLINED", AnswerBy: skeleton.AnswerMail}}
+	for partstat, want := range map[string]string{"TENTATIVE": MailHistory, "DECLINED": MailOld} {
+		if a := answer(partstat, "20261209T100500Z", "RECURRENCE-ID:"+day); a.Outcome != want || a.Object != nil {
+			t.Fatalf("an older mail with %s: %+v", partstat, a)
+		}
+	}
+	want := []DateAnswer{{Date: day, Answer: "DECLINED", AnswerBy: skeleton.AnswerOrganizer}}
 	if g := alice.outside(patAddr); g.Answer != "ACCEPTED" || !reflect.DeepEqual(g.Dates, want) {
 		t.Fatalf("the guest: %+v", g)
 	}
 	// The date moves: what was said to it no longer counts, what was said to the series does. The mail says so.
+	// What was approved covers the changed date too, and holds while the time goes on.
+	other := alice.oneDate(day, 3)
+	alice.env.Approved = alice.plan(alice.oneDate(day, 2), patAddr).Mail
+	alice.env.Now = func() time.Time { return tNow.Add(time.Minute) }
+	if again := alice.plan(alice.oneDate(day, 2), patAddr); len(again.Messages) != 1 {
+		t.Fatalf("the mail that was shown: %+v", again)
+	}
+	if again := alice.plan(other, patAddr); len(again.Messages) != 0 || len(again.Mail) != 1 {
+		t.Fatalf("another time went out unseen: %+v", again)
+	}
 	if _, shown := alice.approved(alice.oneDate(day, 2), patAddr); !strings.Contains(shown.Text, "Different dates") {
 		t.Fatalf("the mail doesn't name the date:\n%s", shown.Text)
 	}
 	if g := alice.outside(patAddr); g.Answer != "ACCEPTED" || len(g.Dates) != 1 || g.Dates[0].Answer != "" {
 		t.Fatalf("after moving it: %+v", g)
 	}
-	if a := answer("ACCEPTED", "20261209T120000Z", "RECURRENCE-ID:"+day); a.Outcome != MailOffered || a.Date != day {
+	// An answer to the series as it was says nothing about the moved date, also once it is accepted.
+	if a := answer("TENTATIVE", "20261209T110000Z", "COMMENT:x"); a.Outcome != MailOffered || !a.Current {
+		t.Fatalf("the series again: %+v", a)
+	}
+	if g := alice.outside(patAddr); g.Answer != "TENTATIVE" || len(g.Dates) != 1 || g.Dates[0].Answer != "" {
+		t.Fatalf("after the series again: %+v", g)
+	}
+	if a := answer("ACCEPTED", "20261209T120000Z", "RECURRENCE-ID:"+day); a.Outcome != MailOffered || a.Current || a.Date != day {
 		t.Fatalf("an answer to the time before: %+v", a)
+	}
+	if g := alice.outside(patAddr); g.Answer != "TENTATIVE" || len(g.Dates) != 1 || g.Dates[0].Answer != "ACCEPTED" || g.Dates[0].AnswerIsOld {
+		t.Fatalf("which the organizer takes all the same: %+v", g)
+	}
+
+	// What they once signed for one date holds against mail, about any date.
+	rid, err := calendar.RecurrenceValue(calOf(t, alice.copy.Base), day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice.copy.State.Instance(rid).Guest("mailto:" + patAddr).Answer.By = ""
+	for _, about := range []string{"COMMENT:x", "RECURRENCE-ID:" + day, "RECURRENCE-ID:20261212T090000Z"} {
+		if a := answer("DECLINED", "20261209T123000Z", about); a.Outcome != MailHistory || a.Object != nil {
+			t.Fatalf("%s after a signed answer: %+v", about, a)
+		}
 	}
 }

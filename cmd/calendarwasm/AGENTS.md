@@ -62,7 +62,7 @@ Use the existing Go client operations for every encoding and cryptographic opera
   (`TestGuestOutsideInTheModule`); `not_mailable`, `mail_off` and
   `no_record` are problems. Mail to and from outside needs `Cell`, the organization's Krotri Mail cell. An inbox
   item with `mail_from` goes through `mailed.go`: `openInboxItem` answers trust `mail` with `mailFrom` and
-  `proven`; `Auto` files only what `clientitip` lets count by itself, and never a new invitation. `setGuestAnswer`
+  `current` for an answer; `fileInboxItem` answers `ask` until the person decides (`Unconfirmed`). `setGuestAnswer`
   sets one guest's answer on the account's own event (`mailed_test.go`). `moveMark` seals an ended event's mark
   for another calendar before its own is deleted. `confirmContact` with `Compared` marks the identity as
   compared, and may be a first contact. `internal/api/testdata/web-guests.json` holds these operations' own

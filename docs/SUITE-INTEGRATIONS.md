@@ -234,6 +234,16 @@ the `kymessage-chat` launch URL's origin.
   KyIdentity binding, or no `kymessage-chat` in the user's suite apps), 404 `no_target`/`no_user` (passed on from
   KyMessages), 502 `refused` (any other refusal or a bad link), 503 `unavailable` (the people
   lookup, the network, 429/5xx or `kycalendar_off` from KyMessages; never retried for the user).
+- **Addresses in multi-tenant mode** are mailbox addresses: KyIdentity's directory finds and names
+  people by them alone, and KyCalendar stores no other (`mailbox_address` at sign-in, the
+  `mailbox` entry of a directory event). Somebody without one is found by nobody. No two accounts have the
+  same: a directory event that brings an address another account still has answers 503, so KyIdentity sends it
+  again until that person's own update has come. Two people's addresses can't be swapped directly, as each update
+  waits for the other and KyIdentity shows both as failed: move one person to a third address and wait for its delivery first.
+  An ID token issued no later than the directory's last event about the person only fills an empty address.
+  **Usernames** follow KyIdentity as well (`preferred_username`, `userName`), also for a disabled person. A taken
+  one answers 503 too, unless the event ends access, but the account then goes by `member-` and its ID, so two
+  people can swap names directly.
 - **Who gets the action.** `GET /api/suite/people?email=…` (repeated, 1 to 100 addresses) answers
   which addresses are organisation people, with the search's rate limit, minute cache and
   empty-list-on-failure rules. The event view asks it once for the organizer and attendees but

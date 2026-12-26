@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -135,20 +136,24 @@ func TestAnswersByMailInTheModule(t *testing.T) {
 			"\r\nSEQUENCE:0\r\nORGANIZER:mailto:alice@example.test\r\nATTENDEE;PARTSTAT="+partstat+":mailto:"+pat+"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", "REPLY", pat, proof)
 	}
 	reply("ACCEPTED", contentkey.ProofSender)
-	is(t, "an answer that counts", alice.try(openInboxItem, alice.newest(guestRequest{Cell: testCell})),
-		map[string]any{"kind": "answer", "trust": "mail", "mailFrom": pat, "guest": pat, "answer": "ACCEPTED", "outcome": "counts", "proven": true})
-	body := alice.do(fileInboxItem, alice.newest(guestRequest{Auto: true, Cell: testCell}), 0)
+	is(t, "an answer", alice.try(openInboxItem, alice.newest(guestRequest{Cell: testCell})),
+		map[string]any{"kind": "answer", "trust": "mail", "mailFrom": pat, "guest": pat, "answer": "ACCEPTED", "outcome": "offered", "current": true})
+	invited := alice.guestAt(pat)
+	for _, r := range []guestRequest{{Auto: true}, {}} { // whatever is said about its sender
+		r.Cell = testCell
+		if out := alice.try(fileInboxItem, alice.newest(r)); out["ask"] != true || !reflect.DeepEqual(alice.guestAt(pat), invited) {
+			t.Fatalf("filed without a decision: %v %v", out, alice.guestAt(pat))
+		}
+	}
+	body := alice.do(fileInboxItem, alice.newest(guestRequest{Unconfirmed: true, Cell: testCell}), 0)
 	if !body.GuestsUnchanged || len(body.Messages) != 0 || len(alice.inbox) != 0 {
 		t.Fatalf("filed: %+v", body)
 	}
-	if g := alice.guestAt(pat); g["answer"] != "ACCEPTED" || g["answer_by"] != skeleton.AnswerMail || g["told"] != skeleton.ToldOutside {
+	if g := alice.guestAt(pat); g["answer"] != "ACCEPTED" || g["answer_by"] != skeleton.AnswerOrganizer || g["told"] != skeleton.ToldOutside {
 		t.Fatalf("the guest: %v", g)
 	}
 	time.Sleep(1100 * time.Millisecond) // DTSTAMP has whole seconds
 	reply("DECLINED", contentkey.ProofProvider)
-	if out := alice.try(fileInboxItem, alice.newest(guestRequest{Auto: true, Cell: testCell})); out["ask"] != true {
-		t.Fatalf("nobody proved who sent it: %v", out)
-	}
 	alice.do(fileInboxItem, alice.newest(guestRequest{Unconfirmed: true, Cell: testCell}), 0)
 	if g := alice.guestAt(pat); g["answer"] != "DECLINED" || g["answer_by"] != skeleton.AnswerOrganizer || g["earlier"] != "ACCEPTED" {
 		t.Fatalf("accepted by hand: %v", g)
@@ -198,19 +203,25 @@ func TestInvitationByMailInTheModule(t *testing.T) {
 		t.Fatalf("the answer:\n%s", ics)
 	}
 	is(t, "the filed event", alice.meeting(), map[string]any{"by_mail": true, "answerable": true, "mine": false})
-	mail("REQUEST", "20301210T100000Z", contentkey.ProofSenderPartly, 1)
-	if out := alice.try(fileInboxItem, in(guestRequest{Auto: true})); out["ask"] != true {
-		t.Fatalf("a change whose parts nobody signed, by itself: %v", out)
+	asks := func(what, outcome string) {
+		t.Helper()
+		is(t, what, alice.try(openInboxItem, in(guestRequest{})), map[string]any{"outcome": outcome})
+		before := string(mustJSON(t, alice.view()))
+		for _, r := range []guestRequest{{Auto: true}, {}} {
+			if out := alice.try(fileInboxItem, in(r)); out["ask"] != true || string(mustJSON(t, alice.view())) != before {
+				t.Fatalf("%s, filed without a decision: %v", what, out)
+			}
+		}
 	}
-	is(t, "that change", alice.try(openInboxItem, in(guestRequest{})), map[string]any{"outcome": "update", "proven": false})
-	alice.inbox = nil
 	mail("REQUEST", "20301210T100000Z", contentkey.ProofSender, 1)
-	alice.do(fileInboxItem, in(guestRequest{Auto: true}), 0)
+	asks("a change", "update")
+	alice.do(fileInboxItem, in(guestRequest{Unconfirmed: true}), 0)
 	if s := string(mustJSON(t, alice.view())); !strings.Contains(s, "T10:00") || strings.Contains(s, "T09:00") {
 		t.Fatalf("the change: %v", s)
 	}
 	mail("CANCEL", "20301210T100000Z", contentkey.ProofSender, 2)
-	alice.do(fileInboxItem, in(guestRequest{Auto: true}), 0)
+	asks("a cancellation", "cancel")
+	alice.do(fileInboxItem, in(guestRequest{Unconfirmed: true}), 0)
 	if alice.meeting()["ended"] != true {
 		t.Fatal("the cancellation left the event as it was")
 	}

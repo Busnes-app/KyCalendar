@@ -302,7 +302,7 @@ describe('people outside', () => {
   });
   const lookups = () => calls.filter((c) => c.path.endsWith('/mail/recipients')).map((c) => JSON.parse(c.body!).recipients);
   const absent = (...who: string[]) => vi.mocked(guestContacts).mockImplementation(async (about) => ({ ids: new Map(), absent: about.map((a) => a.toLowerCase()).filter((a) => who.includes(a)), contacts: {} }) as never);
-  const pat = 'pat@y.test', preview = { address: pat, subject: 'Invitation: Lunch', text: 'Come.' };
+  const pat = 'pat@y.test', preview = { address: pat, subject: 'Invitation: Lunch', text: 'Come.', event: 'h1' };
 
   it('says who can be invited, and asks about nobody while mail is off', async () => {
     classes({ [pat]: 'outside', 'kim@y.test': 'krotri_no_key' });
@@ -310,8 +310,8 @@ describe('people outside', () => {
     const data = start();
     expect(await data.known('Pat@Y.test', false)).toBeUndefined();
     expect(lookups()).toEqual([]);
-    expect([await data.known('Pat@Y.test', true), await data.known('kim@y.test', true), await data.known('bob@x.test', true)]).toEqual(['outside', 'krotri', 'inside']);
-    expect([data.reach(pat), data.reach('kim@y.test'), data.reach('BOB@x.test'), data.reach('new@x.test')]).toEqual(['outside', 'krotri', 'inside', undefined]);
+    expect([await data.known('Pat@Y.test', true), await data.known('kim@y.test', true), await data.known('bob@x.test', true)]).toEqual(['outside', 'elsewhere', 'inside']);
+    expect([data.reach(pat), data.reach('kim@y.test'), data.reach('BOB@x.test'), data.reach('new@x.test')]).toEqual(['outside', 'elsewhere', 'inside', undefined]);
   });
 
   it('shows the mail first and sends nothing, then sends what was approved', async () => {
@@ -334,7 +334,7 @@ describe('people outside', () => {
     absent(pat);
     const data = start();
     const refused = await data.save(undefined, 'cal/1', { body, guests: [pat], notTold: [], mail: true }).catch((e: unknown) => e);
-    expect((refused as GuestsRefused).people).toEqual([{ email: pat, krotri: true }]);
+    expect((refused as GuestsRefused).people).toEqual([{ email: pat, elsewhere: true }]);
     expect(request).not.toHaveBeenCalled();
     await data.save(undefined, 'cal/1', { body, guests: [pat], notTold: [pat], mail: true });
     expect(request.mock.calls[0][3].Outside).toBeUndefined();
@@ -354,21 +354,22 @@ describe('people outside', () => {
 
   const mail = (id: string, method = 'REQUEST', uid = 'u9'): InboxItem => ({ ...message(id, method, uid), mail_from: pat, proof: 'sender', message_id: 'k-' + id });
 
-  it('opens what came by mail without asking the directory, and files what needs nobody', async () => {
+  it('opens what came by mail without asking the directory, and files nothing by itself', async () => {
     mailCell = 'eu';
     items = [stored(invite({ guests: [{ address: pat, told: 'outside', message_id: 'm1', delivered: true }] }))];
-    inbox = [mail('counts', 'REPLY', 'u1'), mail('offered', 'REPLY', 'u1'), mail('lost', 'REPLY'), mail('new')];
+    inbox = [mail('moved', 'REPLY', 'u1'), mail('offered', 'REPLY', 'u1'), mail('lost', 'REPLY'), mail('new')];
     request.mockImplementation(async (op: string, _c: unknown, _i: unknown, { Inbox: m, Unconfirmed }: { Inbox: InboxItem; Unconfirmed?: true }) => {
       expect(Unconfirmed).toBeUndefined();
-      if (op === 'fileInboxItem') return m.id === 'counts' ? { body: 'COUNTS' } : { ask: true };
-      const by = { trust: 'mail', mailFrom: pat, proven: m.id === 'new' };
-      return m.id === 'new' ? { ...by, kind: 'invitation', outcome: 'new', organizer: pat, answerable: true } : { ...by, kind: 'answer', outcome: m.id === 'lost' ? 'history' : 'offered', guest: pat, answer: 'DECLINED' };
+      if (op === 'fileInboxItem') return { ask: true };
+      const by = { trust: 'mail', mailFrom: pat };
+      return m.id === 'new' ? { ...by, kind: 'invitation', outcome: 'new', organizer: pat, answerable: true } : { ...by, kind: 'answer', outcome: m.id === 'lost' ? 'history' : 'offered', current: m.id === 'offered', guest: pat, answer: 'DECLINED' };
     });
     const data = start();
     await data.refresh();
-    expect(puts().map((c) => c.body)).toEqual(['COUNTS']);
+    expect(puts()).toEqual([]);
     expect(data.waiting()).toMatchObject([
-      { key: 'inbox/offered', kind: 'answer', trust: 'mail', outcome: 'offered', mailFrom: pat, proven: false, answer: 'DECLINED', event: { title: 'Lunch' } },
+      { key: 'inbox/moved', kind: 'answer', outcome: 'offered', current: false },
+      { key: 'inbox/offered', kind: 'answer', trust: 'mail', outcome: 'offered', mailFrom: pat, current: true, answer: 'DECLINED', event: { title: 'Lunch' } },
       { key: 'inbox/lost', outcome: 'history', missing: true }, { key: 'inbox/new', kind: 'invitation', answerable: true, missing: true }]);
     expect(data.waiting()[0].missing).toBeUndefined();
     expect(vi.mocked(guestContacts).mock.calls.every(([about]) => about.length === 0)).toBe(true);

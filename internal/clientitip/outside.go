@@ -2,7 +2,10 @@ package clientitip
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -33,23 +36,44 @@ type MailPreview struct {
 	Text    string `json:"text"`
 	// WasInside: what they were sent about this event until now was encrypted.
 	WasInside bool `json:"was_inside,omitempty"`
+	// Event is the hash of the attached event (eventHash), which can say more than the text: the text names
+	// only some of many dates.
+	Event string `json:"event"`
 }
 
-// seen is what the organizer's approval stands for: exactly these words to this address.
-func (p MailPreview) seen(approved []MailPreview) bool {
-	return slices.ContainsFunc(approved, func(a MailPreview) bool {
-		return a.Address == p.Address && a.Subject == p.Subject && a.Text == p.Text
-	})
+// seen is what the organizer's approval stands for: exactly this mail to this address.
+func (p MailPreview) seen(approved []MailPreview) bool { return slices.Contains(approved, p) }
+
+// eventHash is what an event for somebody outside says, without what a second plan of the same change makes
+// anew: the time stamp and, for a new event, the UID. SEQUENCE only counts.
+func eventHash(out *ical.Calendar) (string, error) {
+	for _, ev := range events(out) {
+		for name, value := range map[string]string{ical.PropUID: "-", ical.PropDateTimeStamp: "19700101T000000Z", ical.PropSequence: "0"} {
+			p := ical.NewProp(name)
+			p.Value = value
+			ev.Props.Set(p)
+		}
+	}
+	raw, err := encodeCal(out)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), err
 }
 
 // outsideProps are what leaves of an event for one person (the contract's section 2a), by method.
 var outsideProps = map[string]map[string]bool{
-	itip.MethodRequest: guestProps,
+	itip.MethodRequest: requestProps(),
 	itip.MethodCancel: {ical.PropUID: true, ical.PropSequence: true, ical.PropDateTimeStart: true, ical.PropDateTimeEnd: true,
 		ical.PropDuration: true, ical.PropStatus: true, ical.PropSummary: true, ical.PropOrganizer: true,
 		ical.PropRecurrenceRule: true, ical.PropExceptionDates: true}, // the series alone: with it every date is off
 	itip.MethodReply: {ical.PropUID: true, ical.PropSequence: true, ical.PropDateTimeStart: true, ical.PropDateTimeEnd: true,
 		ical.PropDuration: true, ical.PropSummary: true, ical.PropOrganizer: true, ical.PropRecurrenceID: true},
+}
+
+// requestProps is guestProps without TRANSP: the mail's text doesn't show it, so the organizer couldn't approve it.
+func requestProps() map[string]bool {
+	out := maps.Clone(guestProps)
+	delete(out, ical.PropTransparency)
+	return out
 }
 
 // forOutside is cal's event for one person outside and nobody else's name: a REQUEST or CANCEL to guest, or
@@ -118,11 +142,16 @@ func (e *Env) mail(r Recipient, next *ical.Calendar, method string, m guestMessa
 	to, _ := itip.ParseAddress(r.Address)
 	n := m.guest.Newest()
 	changed := method == itip.MethodRequest && n != nil && !n.Cancel && m.guest.Told == skeleton.ToldOutside
-	raw, out, err := outgoing(forOutside(next, method, self, to, "NEEDS-ACTION", pair), method, self, to)
+	event := forOutside(next, method, self, to, "NEEDS-ACTION", pair)
+	raw, out, err := outgoing(event, method, self, to)
 	if err != nil {
 		return nil, nil, err
 	}
-	p := &MailPreview{Address: to.Email(), WasInside: m.guest.Told != "" && m.guest.Told != skeleton.ToldOutside}
+	hash, err := eventHash(event)
+	if err != nil {
+		return nil, nil, err
+	}
+	p := &MailPreview{Event: hash, Address: to.Email(), WasInside: m.guest.Told != "" && m.guest.Told != skeleton.ToldOutside}
 	p.Subject, p.Text = out.Text(changed)
 	if !p.seen(e.Approved) {
 		return nil, p, nil

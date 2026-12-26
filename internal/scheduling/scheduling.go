@@ -244,9 +244,12 @@ func (s *Scheduler) DeliverDue(ctx context.Context) (int, error) {
 func reason(err error) string {
 	var perm errPermanent
 	var later kypost.Later
+	var refused *GuestRefusal
 	switch {
 	case errors.As(err, &perm):
 		return perm.reason
+	case errors.As(err, &refused):
+		return refused.Code
 	case errors.As(err, &later):
 		return "kypost_" + later.Code
 	case errors.Is(err, errNoTransport):
@@ -286,11 +289,7 @@ func (s *Scheduler) deliver(ctx context.Context, m *store.OutboxMessage) error {
 		return err
 	}
 	if err := s.addressHolds(ctx, sender); err != nil {
-		var changed *GuestRefusal
-		if errors.As(err, &changed) {
-			return errPermanent{changed.Code} // it changed while the message waited
-		}
-		return err
+		return err // one that changed while the message waited may change back until it expires
 	}
 	if m.Kind != "" {
 		return s.deliverSealed(ctx, m, sender)

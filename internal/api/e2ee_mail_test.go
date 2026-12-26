@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
@@ -87,10 +89,103 @@ func TestGuestsOutsideByMail(t *testing.T) {
 	w.refused("a guest outside of before", w.alice.putGuests(w.path(), etag, w.save(ev, []map[string]any{change, w.mail(pat, "REQUEST")})), 422, "guest_outside", pat)
 	w.env.cfg.Tenancy.Invitations = config.InvitationsOff
 	ev = w.event(1, []string{"bob@example.com"})
-	w.ok(w.alice.putGuests(w.path(), etag, w.save(ev, []map[string]any{w.mail(pat, "CANCEL")}, w.notTold("bob@example.com"))))
+	calledOff := func(more ...map[string]any) *httptest.ResponseRecorder {
+		return w.alice.putGuests(w.path(), etag, w.save(ev, append(more, w.mail(pat, "CANCEL")), w.notTold("bob@example.com")))
+	}
+	for _, setting := range []string{config.InvitationsPlan, config.InvitationsOff} {
+		w.env.cfg.Tenancy.Invitations = setting
+		w.refused(setting+": a cancellation for a stranger", calledOff(w.mail("eve@else.example", "CANCEL")), 422, "guest_outside", "eve@else.example")
+	}
+	etag = w.ok(calledOff())
 	w.deliver()
 	if len(w.kp.sealed) != 2 || w.kp.sealed[1].Method != "CANCEL" {
 		t.Fatalf("KyPost got %+v", w.kp.sealed)
+	}
+
+	// Once removed, a guest gets the cancellation again only while anybody may get mail.
+	again := func() *httptest.ResponseRecorder {
+		return w.alice.putGuests(w.path(), etag, w.unchanged(ev, []map[string]any{w.mail(pat, "CANCEL")}))
+	}
+	w.refused("sent again with invitations off", again(), 422, "guest_outside", pat)
+	w.env.cfg.Tenancy.Invitations = config.InvitationsOutside
+	w.ok(again())
+	w.deliver()
+	if len(w.kp.sealed) != 3 {
+		t.Fatalf("KyPost got %+v", w.kp.sealed)
+	}
+}
+
+// A new event has nobody to call off, by mail or inside.
+func TestNewEventCancelsNobody(t *testing.T) {
+	for _, setting := range []string{config.InvitationsOutside, config.InvitationsPlan, config.InvitationsOff} {
+		w := newGuestWorld(t, func(c *config.Config) { c.Tenancy.Invitations = setting })
+		ev := w.event(0, []string{"bob@example.com"})
+		w.refused(setting+": by mail", w.alice.putGuests(w.path(), "", w.save(ev, []map[string]any{w.mail(pat, "CANCEL")}, w.notTold("bob@example.com"))), 422, "bad_message", pat)
+		w.refused(setting+": inside", w.alice.putGuests(w.path(), "", w.save(ev, []map[string]any{w.message(w.alice, "dave@example.com", w.dave, "CANCEL", ev, 0)}, w.notTold("bob@example.com"))), 422, "bad_message", "dave@example.com")
+		if w.stored() != nil || len(w.pending()) != 0 {
+			t.Fatal("a refused event left something behind")
+		}
+	}
+}
+
+// A mailed answer replaces the one about the same event, or the same date of it, that still waits.
+func TestNewerMailedAnswerReplacesAWaitingOne(t *testing.T) {
+	w := newP5World(t)
+	w.kp.answer(http.StatusServiceUnavailable, "unavailable")
+	send := func(rid string) string {
+		t.Helper()
+		b := kypostBody(pat, p5MessageID(t), time.Now().Add(23*time.Hour))
+		if rid != "" {
+			b["recurrence_id"] = rid
+		}
+		if r := w.submit(w.alice, b); r.Code != http.StatusAccepted {
+			t.Fatalf("submit: %d %s", r.Code, r.Body.String())
+		}
+		return b["message_id"].(string)
+	}
+	waiting := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, m := range w.pending() {
+			got = append(got, m.MessageID)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("waiting %v, want %v", got, want)
+		}
+	}
+	send("")
+	date := send("20261214T090000Z")
+	series := send("")
+	waiting(date, series)
+	waiting(series, send("20261214T090000Z"))
+	for name, uid := range map[string]string{"no UID": "", "a blank UID": " ", "a line in the UID": "uid\nx", "a UID too long": strings.Repeat("u", 1025)} {
+		b := kypostBody(pat, p5MessageID(t), time.Now().Add(time.Hour))
+		b["uid"] = uid
+		w.refused(name, w.submit(w.alice, b), 422, "bad_kypost", "")
+	}
+}
+
+// Mail outlives a KyPost link that is gone for a while.
+func TestMailWaitsForTheLink(t *testing.T) {
+	w := newP5World(t)
+	relink := api.UnlinkKyPostForTest(w.srv)
+	if r := w.submit(w.alice, kypostBody(pat, p5MessageID(t), time.Now().Add(23*time.Hour))); r.Code != http.StatusAccepted {
+		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
+	}
+	w.deliver()
+	rows := w.pending()
+	if len(rows) != 1 || string(rows[0].Sealed) != "sealed to KyPost" {
+		t.Fatalf("without a link: %+v", rows)
+	}
+	relink()
+	if err := w.st.Calendars().FinishOutbox(w.ctx, rows[0].ID, "pending", time.Now().Add(-time.Second), ""); err != nil {
+		t.Fatal(err)
+	}
+	w.deliver()
+	if len(w.pending()) != 0 || len(w.kp.sealed) != 1 {
+		t.Fatalf("linked again: KyPost got %d", len(w.kp.sealed))
 	}
 }
 
@@ -308,7 +403,14 @@ func TestMailInboundWaitsAndIsFiledOnce(t *testing.T) {
 	}
 	status("suspended", 2)
 	w.refused("a suspended organization", post(nil), 403, "org_not_active", "")
+	askKey := func() *httptest.ResponseRecorder {
+		return signedPost(t, w.srv, "/api/kypost/inbox-key", kypost.EventInboxKey, "kypost-inbox-key-1", map[string]any{"sub": "sub-alice", "issuer": "https://id.example", "org_id": "org-a"})
+	}
+	w.refused("a suspended organization's inbox key", askKey(), 403, "org_not_active", "")
 	status("active", 3)
+	if r := askKey(); r.Code != http.StatusOK {
+		t.Fatalf("the same question again: %d %s", r.Code, r.Body.String())
+	}
 	w.refused("another key", post(func(m map[string]any) { m["inbox_key_hash"] = strings.Repeat("0", 64) }), 409, "stale_key", "")
 	w.refused("a skeleton that says who answered", post(func(m map[string]any) {
 		m["skeleton"] = strings.Replace(m["skeleton"].(string), "BEGIN:VEVENT\r\n", "BEGIN:VEVENT\r\nATTENDEE:mailto:"+pat+"\r\n", 1)

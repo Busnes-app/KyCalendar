@@ -48,11 +48,11 @@ func (d *ssoDown) fails(step string) error {
 func (d *ssoDown) Users() store.UserStore        { return ssoDownUsers{d.Store.Users(), d} }
 func (d *ssoDown) Sessions() store.SessionStore  { return ssoDownSessions{d.Store.Sessions(), d} }
 func (d *ssoDown) Settings() store.SettingsStore { return ssoDownSettings{d.Store.Settings(), d} }
-func (d *ssoDown) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, admin bool, reason string) error {
+func (d *ssoDown) ApplyInstallerDirectory(ctx context.Context, issuer, subject, event, version, digest string, active, admin bool, reason string, at time.Time) error {
 	if err := d.fails("apply"); err != nil {
 		return err
 	}
-	return d.Store.ApplyInstallerDirectory(ctx, issuer, subject, event, version, digest, active, admin, reason)
+	return d.Store.ApplyInstallerDirectory(ctx, issuer, subject, event, version, digest, active, admin, reason, at)
 }
 
 type ssoDownUsers struct {
@@ -72,6 +72,13 @@ func (u ssoDownUsers) RevokeSSOUser(ctx context.Context, id string, deactivate b
 		return err
 	}
 	return u.UserStore.RevokeSSOUser(ctx, id, deactivate)
+}
+
+func (u ssoDownUsers) EndSSOSignIns(ctx context.Context, id string, until time.Time) error {
+	if err := u.d.fails("revoke"); err != nil {
+		return err
+	}
+	return u.UserStore.EndSSOSignIns(ctx, id, until)
 }
 
 type ssoDownSessions struct {

@@ -119,8 +119,8 @@ func (w GuestWrite) checkOrganizer(after []itip.Address, told map[itip.Address]b
 		if invited(m.To) {
 			want = itip.MethodRequest
 		}
-		// A cancellation to someone long removed is one sent again.
-		if m.Method != want || m.To == w.Self {
+		// A cancellation to someone long removed is one sent again; a new event has nobody to cancel.
+		if m.Method != want || m.To == w.Self || (want == itip.MethodCancel && w.Prev == nil) {
 			return nil, refuse("bad_message", "A message doesn't fit the guest list", m.To)
 		}
 		if want == itip.MethodRequest && m.Calendar != nil && (itip.Sequence(m.Calendar) != itip.Sequence(w.Next) || itip.Significant(w.Next, m.Calendar)) {

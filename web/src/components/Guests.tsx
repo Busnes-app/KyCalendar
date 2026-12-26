@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Mail } from 'lucide-react';
+import { suite } from '../brand';
 import { browserZone, shownText, type Answer, type EventBody, type EventInfo } from '../calendarApi';
 import type { GuestAnswer, GuestPerson, MailPreview, SealedGuest } from '../calendarWasm';
 import { GuestsRefused, MAX_GUESTS, MailUnseen, invited, type Delivery, type GuestData, type Mailing, type Waiting } from '../guestsData';
@@ -79,8 +80,8 @@ const NOT_SENT: Record<string, string> = {
   address_changed: 'your address changed after your calendar was set up',
   kypost_suppressed: "mail to this address didn't arrive before",
   kypost_refused_by_server: 'their mail server refused it',
-  kypost_encryption_required: "they use Krotri now, and people in another organization can't be invited yet",
-  kypost_krotri_no_key: "they use Krotri now, and people in another organization can't be invited yet",
+  kypost_encryption_required: `they use ${suite} now, and people in another organization can't be invited yet`,
+  kypost_krotri_no_key: `they use ${suite} now, and people in another organization can't be invited yet`,
   kypost_external_send_blocked: "your organization can't send mail to people outside yet",
   kypost_sending_off: 'calendar mail is switched off in your mail settings',
   kypost_too_many_open: 'you have too many open invitations to people outside',
@@ -104,6 +105,7 @@ export function deliveryWords(g: SealedGuest, d?: Delivery): string {
     case 'text': return 'Not told about the last change';
   }
   if (d?.state === 'pending' && d.reason === 'kypost_invite_limit') return "Waiting: today's limit for mail to people outside is reached";
+  if (d?.state === 'pending' && d.reason === 'address_changed') return 'Waiting: ' + NOT_SENT.address_changed;
   if (d?.state === 'pending' || d?.state === 'with_mail') return 'Waiting';
   if (g.times_only) return "Times only: they haven't set up encryption yet";
   return g.delivered || d?.state === 'delivered' ? (g.told === 'outside' ? 'Handed to their mail provider' : 'Delivered to Calendar') : '';
@@ -165,7 +167,7 @@ function Refused({ data, refused, onCompared }: { data: GuestData; refused: Gues
     <div role="alert" className="stack">
       <p>{refused.message}</p>
       {refused.people.map((p) => p.account === undefined
-        ? <p key={p.email}>{p.krotri ? <><bdi>{shownText(p.email)}</bdi> uses Krotri in another organization. They can't be invited yet.</> : p.gone ? <>Nobody in your organization uses <bdi>{shownText(p.email)}</bdi> any more.</>
+        ? <p key={p.email}>{p.elsewhere ? <><bdi>{shownText(p.email)}</bdi> uses {suite} in another organization. They can't be invited yet.</> : p.gone ? <>Nobody in your organization uses <bdi>{shownText(p.email)}</bdi> any more.</>
           : <>It isn't clear who uses <bdi>{shownText(p.email)}</bdi> now, so nothing goes to that address.</>}</p>
         : done.includes(p.account) ? <p key={p.account}>Confirmed: <bdi>{shownText(p.email)}</bdi></p>
           : <Compare key={p.account} data={data} person={p} onCompared={async () => { setDone((d) => [...d, p.account]); await onCompared(); }} />)}
@@ -281,7 +283,7 @@ const timesOnly = (addresses: string[]) =>
 function afterwards(data: GuestData, brief: string[], told: string[], guests: SealedGuest[] = []) {
   const joined = guests.filter((g) => g.told === 'outside' && told.some((a) => same(a, g.address)) && data.reach(g.address) === 'inside');
   return [...(brief.length > 0 ? [timesOnly(brief)] : []),
-    ...joined.map((g) => `${shownText(g.address)} uses Krotri now and got this in their Calendar. An older copy in another calendar won't change any more.`)].join(' ');
+    ...joined.map((g) => `${shownText(g.address)} uses ${suite} now and got this in their Calendar. An older copy in another calendar won't change any more.`)].join(' ');
 }
 
 /** Said in place of the event, which is saved in a newer version than the window shows. */
@@ -387,7 +389,7 @@ export function guestParts(data: GuestData) {
       setBusy(true);
       try {
         const reach = await data.known(email, invitations === 'outside');
-        if (reach === 'krotri') return setError(`${shownText(email)} uses Krotri in another organization. They can't be invited yet.`);
+        if (reach === 'elsewhere') return setError(`${shownText(email)} uses ${suite} in another organization. They can't be invited yet.`);
         if (!reach) return setError(`${shownText(email)} isn't available yet. For now you can invite people in your organization only.`);
         onChange([...guests, email]);
         setAddress('');
@@ -615,18 +617,18 @@ export function guestParts(data: GuestData) {
           {w.event?.location && w.kind === 'invitation' && <p>{shownText(w.event.location)}</p>}
           {w.kind === 'answer' ? (
             w.outcome === 'one_date' ? <p>{from} answered for one date. Open the mail.</p>
-              : w.outcome === 'history' ? <p>{answered}. It doesn't belong to an invitation of yours as it is now. Nothing in your calendar was changed.</p>
-                : <><p>{answered}</p>{!w.proven ? unproven('sent this answer') : w.outcome === 'offered' && <p className="kc-hint">It may be about an earlier time or place.</p>}</>
-          ) : cancelled ? <><p>{from} cancelled this event{w.missing && ". It isn't in your calendar."}</p>{!w.missing && !w.proven && unproven('wrote this')}</>
+              : w.outcome === 'history' ? <p>{answered}. {w.missing ? "It doesn't belong to an invitation of yours." : "It doesn't count for your invitation as it is now."} Nothing in your calendar was changed.</p>
+                : <><p>{answered}</p>{unproven('sent this answer')}{!w.current && <p className="kc-hint">It may be about an earlier time or place.</p>}</>
+          ) : cancelled ? <><p>{from} cancelled this event{w.missing && ". It isn't in your calendar."}</p>{!w.missing && unproven('wrote this')}</>
             : w.outcome === 'beside' ? <><p>From {from}, by mail</p><p className="kc-hint">{w.missing ? "Calendar can't add it: it isn't addressed to you, or it isn't from the event's organizer. Open the mail." : 'Your calendar keeps the event as it is.'}</p></>
-              : w.outcome === 'update' ? <><p>{from} sent a change of this event</p>{!w.proven && unproven('wrote this')}</>
-                : <><p>{from} invites you{w.outcome === 'again' && <strong> again</strong>}, by mail</p><p role="note"><strong>Not confirmed.</strong>{w.proven ? ' Add it only if you expected this.' : w.answerable && ' Nobody has proven who sent this.'}</p></>}
+              : w.outcome === 'update' ? <><p>{from} sent a change of this event</p>{unproven('wrote this')}</>
+                : <><p>{from} invites you{w.outcome === 'again' && <strong> again</strong>}, by mail</p><p role="note"><strong>Not confirmed.</strong>{w.answerable && ' Nobody has proven who sent this. Add it only if you expected it.'}</p></>}
           {asks && <details><summary>Answer</summary><p>{MAILED_ANSWER}</p>{buttons}</details>}
           {w.kind === 'invitation' && !cancelled && w.outcome !== 'beside' && !w.answerable && w.outcome !== 'update' && <p>{NO_ANSWER}</p>}
           <Trouble data={data} act={act} />
           {(act.error.refused || act.error.text) && last && <p><button type="button" className="btn-secondary btn-sm" onClick={() => void give(last, true)}>Save “{saying(last)}” without telling them</button></p>}
           <div className="kc-actions">
-            {w.kind === 'answer' && (w.outcome === 'offered' || w.outcome === 'counts') && file('Accept as current answer')}
+            {w.kind === 'answer' && w.outcome === 'offered' && file('Accept as current answer')}
             {w.kind === 'invitation' && (cancelled ? !w.missing && file('Cross it out') : w.outcome === 'update' ? file('Change it in my calendar') : w.outcome !== 'beside' && file('Add without answering'))}
             {dismiss}
           </div>
