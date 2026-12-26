@@ -34,6 +34,9 @@ type GuestAnswer struct {
 	Sequence uint64
 	Named    bool   // false: the answer named no version, and Sequence is 0
 	By       string // "" for the guest's own signed answer
+	// Key is the version of the key with which Krotri Mail signed the arrival of an AnswerMail that was filed on
+	// its word. 0: none.
+	Key uint64
 }
 
 // How a guest was told last. Whoever wasn't told by ordinary mail gets one only when the organizer says so.
@@ -51,8 +54,8 @@ type GuestState struct {
 	Answer   *GuestAnswer // what counts for the version the guest has
 	Earlier  *GuestAnswer // the last one that doesn't
 	Told     string       // ToldInside, ToldKrotri or ToldOutside; "" for never
-	// Invited is the version that invited them, kept only for who isn't a colleague: while the newest one's Since
-	// is the same, they were never told another time or place (Unmoved).
+	// Invited is the version that invited them: while the newest one's Since is the same, they were never told
+	// another time or place (Unmoved). For a colleague 0 also stands for not known: older clients didn't keep it.
 	Invited uint64
 }
 
@@ -287,18 +290,27 @@ func encAnswer(a *GuestAnswer) []byte {
 	if a.Named {
 		seq = encUint(a.Sequence)
 	}
-	return bindB([]byte(a.PartStat), seq, []byte(a.By))
+	f := [][]byte{[]byte(a.PartStat), seq, []byte(a.By)}
+	if a.Key != 0 {
+		f = append(f, encUint(a.Key))
+	}
+	return bindB(f...)
 }
 
 func decAnswer(b []byte) (*GuestAnswer, error) {
 	if len(b) == 0 {
 		return nil, nil
 	}
-	f, err := unbindN(b, 3)
-	if err != nil {
+	f, err := unbindN(b, -1)
+	if err != nil || len(f) != 3 && len(f) != 4 {
 		return nil, ErrState
 	}
 	a := &GuestAnswer{PartStat: string(f[0]), By: string(f[2])}
+	if len(f) == 4 {
+		if a.Key, err = decUint(f[3]); err != nil || a.Key == 0 || a.By != AnswerMail {
+			return nil, ErrState
+		}
+	}
 	switch a.PartStat {
 	case "ACCEPTED", "TENTATIVE", "DECLINED":
 	default:
@@ -320,8 +332,9 @@ func decAnswer(b []byte) (*GuestAnswer, error) {
 
 // EncodeGuests is s's guests: the sorted list of bind(RECURRENCE-ID, moved, guests) over the
 // instances that have any and the single dates that were moved, guests the sorted list of bind(address, removed, versions, answer,
-// earlier), with told and invited as two more only for who isn't a colleague, and versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in
-// order. It is nil when there are none.
+// earlier), with told and invited as two more for who isn't a colleague and for a colleague whose Invited isn't 0,
+// versions bind(bind(sequence, since, message ID, arrived, times only, cancel)…) in order, and an answer
+// bind(PARTSTAT, sequence, by), with the key as one more where there is one. It is nil when there are none.
 func EncodeGuests(s State) ([]byte, error) {
 	var el [][]byte
 	for _, in := range s {
@@ -335,7 +348,7 @@ func EncodeGuests(s State) ([]byte, error) {
 				vs = append(vs, bindB(encUint(v.Sequence), encUint(v.Since), []byte(v.MessageID), encFlag(v.Arrived), encFlag(v.TimesOnly), encFlag(v.Cancel)))
 			}
 			f := [][]byte{[]byte(g.Address), encFlag(g.Removed), bindB(vs...), encAnswer(g.Answer), encAnswer(g.Earlier)}
-			if g.Told != "" && g.Told != ToldInside {
+			if g.Told != "" && (g.Told != ToldInside || g.Invited != 0) {
 				f = append(f, []byte(g.Told), encUint(g.Invited))
 			}
 			gs = append(gs, bindB(f...))
@@ -400,11 +413,11 @@ func decGuest(b []byte) (GuestState, error) {
 	}
 	g := GuestState{Address: string(f[0])}
 	if len(f) == 7 {
-		if g.Told = string(f[5]); g.Told != ToldKrotri && g.Told != ToldOutside {
-			return GuestState{}, ErrState
-		}
 		if g.Invited, err = decUint(f[6]); err != nil {
 			return GuestState{}, err
+		}
+		if g.Told = string(f[5]); g.Told != ToldKrotri && g.Told != ToldOutside && (g.Told != ToldInside || g.Invited == 0) {
+			return GuestState{}, ErrState
 		}
 	}
 	if g.Removed, err = decFlag(f[1]); err != nil {

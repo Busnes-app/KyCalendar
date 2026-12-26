@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -460,7 +461,7 @@ func hash(s string) []byte { h := sha256.Sum256([]byte(s)); return h[:] }
 
 // EE8: the scheduling state's bind encoding, and that it survives a fold to a second device.
 func TestV2SchedulingStateEncoding(t *testing.T) {
-	s := State{{RecurrenceID: "", Signed: &Message{Pair{2, at("20261201T090000Z")}, "m-1", "REQUEST", hash("s")},
+	s := State{{RecurrenceID: "", Signed: &Message{Pair: Pair{2, at("20261201T090000Z")}, MessageID: "m-1", Method: "REQUEST", SkeletonHash: hash("s")},
 		Sent:     &Pair{2, at("20261201T090000Z")},
 		Replies:  []ReplyState{{Address: "mailto:bob@example.com", Signed: &Pair{2, at("20261202T090000Z")}}},
 		Awaiting: []Awaiting{{"bob", "m-1", hash("s")}}}}
@@ -519,6 +520,43 @@ func TestV2SchedulingStateEncoding(t *testing.T) {
 	}
 }
 
+// What a cancellation by mail leaves behind: the key that signed its arrival and what it crossed out.
+func TestV2MarkedEncoding(t *testing.T) {
+	m := Message{Pair: Pair{2, at("20261201T090000Z")}, MessageID: "m-1", Method: "CANCEL", SkeletonHash: hash("s")}
+	encode := func(m Message) []byte {
+		t.Helper()
+		b, err := EncodeState(State{{RecurrenceID: "", Unsigned: &m}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	plain := encode(m)
+	for _, more := range []Message{{Key: 3}, {Marked: []Mark{{Status: "CONFIRMED"}}},
+		{Key: 3, Marked: []Mark{{RecurrenceID: "", Status: ""}, {RecurrenceID: "20261208T090000Z", Added: true}}}} {
+		more.Pair, more.MessageID, more.Method, more.SkeletonHash = m.Pair, m.MessageID, m.Method, m.SkeletonHash
+		b := encode(more)
+		s, err := DecodeState(b)
+		if err != nil || !reflect.DeepEqual(*s[0].Unsigned, more) || bytes.Equal(b, plain) {
+			t.Fatalf("%+v came back as %+v, %v", more, s, err)
+		}
+	}
+	five := [][]byte{[]byte("2"), []byte("20261201T090000Z"), []byte("m-1"), []byte("CANCEL"), hash("s")}
+	mark := bindB(nil, nil, nil)
+	for name, more := range map[string][][]byte{
+		"neither":        {[]byte("0"), nil},
+		"only a key":     {[]byte("3")},
+		"three more":     {[]byte("3"), nil, nil},
+		"a zero before":  {[]byte("03"), nil},
+		"one date twice": {[]byte("3"), bindB(mark, mark)},
+		"a short mark":   {[]byte("3"), bindB(bindB(nil, nil))},
+	} {
+		if m, err := decMessage(bindB(append(slices.Clone(five), more...)...)); err == nil {
+			t.Errorf("%s: decoded as %+v", name, m)
+		}
+	}
+}
+
 // EE8: a weekly 30-person meeting with 20 overrides: its organizer's state fits its header.
 func TestV2SchedulingStateFits(t *testing.T) {
 	var s State
@@ -527,8 +565,8 @@ func TestV2SchedulingStateFits(t *testing.T) {
 		if i > 0 {
 			rid = fmt.Sprintf("2027%02d%02dT100000Z", 1+i/4, 1+7*(i%4))
 		}
-		in := InstanceState{RecurrenceID: rid, Signed: &Message{Pair{uint64(i + 3), at("20261201T090000Z")}, fmt.Sprintf("msg-%032d", i), "REQUEST", hash(rid)},
-			Unsigned: &Message{Pair{uint64(i + 4), at("20261201T090000Z")}, fmt.Sprintf("web-%032d", i), "REQUEST", hash("u" + rid)},
+		in := InstanceState{RecurrenceID: rid, Signed: &Message{Pair: Pair{uint64(i + 3), at("20261201T090000Z")}, MessageID: fmt.Sprintf("msg-%032d", i), Method: "REQUEST", SkeletonHash: hash(rid)},
+			Unsigned: &Message{Pair: Pair{uint64(i + 4), at("20261201T090000Z")}, MessageID: fmt.Sprintf("web-%032d", i), Method: "REQUEST", SkeletonHash: hash("u" + rid)},
 			Sent:     &Pair{uint64(i + 3), at("20261201T090000Z")}}
 		for a := 0; a < 30; a++ {
 			in.Replies = append(in.Replies, ReplyState{Address: fmt.Sprintf("mailto:attendee-%02d@a-long-company-domain.example.com", a),
@@ -552,7 +590,7 @@ func TestV2Ordering(t *testing.T) {
 	var s State
 	in := s.Instance("")
 	req := func(seq uint64, stamp, id string) Message {
-		return Message{Pair{seq, at(stamp)}, id, "REQUEST", hash(id)}
+		return Message{Pair: Pair{seq, at(stamp)}, MessageID: id, Method: "REQUEST", SkeletonHash: hash(id)}
 	}
 	if in.ApplyMessage(req(2, "20261201T090000Z", "a"), true) != Apply {
 		t.Fatal("the first signed message didn't apply")
@@ -575,7 +613,7 @@ func TestV2Ordering(t *testing.T) {
 	var ext State
 	e := ext.Instance("")
 	e.ApplyMessage(req(1, "20261201T090000Z", "r"), false)
-	if e.ApplyMessage(Message{Pair{2, at("20261201T090000Z")}, "c", "CANCEL", hash("c")}, false) != Apply {
+	if e.ApplyMessage(Message{Pair: Pair{2, at("20261201T090000Z")}, MessageID: "c", Method: "CANCEL", SkeletonHash: hash("c")}, false) != Apply {
 		t.Fatal("an external organizer's unsigned CANCEL didn't apply")
 	}
 	if e.ApplyMessage(req(1, "20261202T090000Z", "late"), false) != Ignore {
@@ -619,7 +657,7 @@ func TestV2Ordering(t *testing.T) {
 func TestV2Completion(t *testing.T) {
 	var s State
 	in := s.Instance("")
-	so := Message{Pair{2, at("20261201T090000Z")}, "so-1", "REQUEST", hash("skel")}
+	so := Message{Pair: Pair{2, at("20261201T090000Z")}, MessageID: "so-1", Method: "REQUEST", SkeletonHash: hash("skel")}
 	in.ApplyMessage(so, true)
 	if !in.Completes("so-1", so.Pair, "REQUEST", hash("skel")) {
 		t.Fatal("the matching completion was refused")
@@ -636,7 +674,7 @@ func TestV2Completion(t *testing.T) {
 	}
 	var w State
 	web := w.Instance("")
-	web.ApplyMessage(Message{Pair{2, at("20261201T090000Z")}, "web-1", "REQUEST", hash("skel")}, false)
+	web.ApplyMessage(Message{Pair: Pair{2, at("20261201T090000Z")}, MessageID: "web-1", Method: "REQUEST", SkeletonHash: hash("skel")}, false)
 	web.Awaiting = append(web.Awaiting, Awaiting{"bob", "web-1", hash("skel")})
 	if web.Completes("web-1", Pair{2, at("20261201T090000Z")}, "REQUEST", hash("skel")) {
 		t.Fatal("an unsigned skeleton-only message listed in awaiting was completed")
@@ -674,8 +712,8 @@ func TestV2SchedulingAuthorization(t *testing.T) {
 	}
 	var s State
 	in := s.Instance("")
-	in.ApplyMessage(Message{Pair{2, at("20261201T090000Z")}, "a", "REQUEST", hash("a")}, true)
-	if in.ApplyMessage(Message{Pair{9, at("20261201T090000Z")}, "c", "CANCEL", hash("c")}, false) == Apply {
+	in.ApplyMessage(Message{Pair: Pair{2, at("20261201T090000Z")}, MessageID: "a", Method: "REQUEST", SkeletonHash: hash("a")}, true)
+	if in.ApplyMessage(Message{Pair: Pair{9, at("20261201T090000Z")}, MessageID: "c", Method: "CANCEL", SkeletonHash: hash("c")}, false) == Apply {
 		t.Fatal("an unsigned CANCEL cancelled an event a signed message set")
 	}
 	// Mallory's signed REQUEST naming Mallory as ORGANIZER with Alice's UID: uid_taken.
@@ -813,9 +851,9 @@ func TestV2StateOnlyFromTrustedBase(t *testing.T) {
 		}
 		return out
 	}
-	trusted, _ := EncodeState(State{{Signed: &Message{Pair{2, at("20261201T090000Z")}, "m-1", "REQUEST", hash("s")}}})
-	a := withState(b, State{{Signed: &Message{Pair{2, at("20261201T090000Z")}, "m-1", "REQUEST", hash("s")}}})
-	high := withState(b, State{{Signed: &Message{Pair{99, at("20271201T090000Z")}, "m-x", "REQUEST", hash("x")}}})
+	trusted, _ := EncodeState(State{{Signed: &Message{Pair: Pair{2, at("20261201T090000Z")}, MessageID: "m-1", Method: "REQUEST", SkeletonHash: hash("s")}}})
+	a := withState(b, State{{Signed: &Message{Pair: Pair{2, at("20261201T090000Z")}, MessageID: "m-1", Method: "REQUEST", SkeletonHash: hash("s")}}})
+	high := withState(b, State{{Signed: &Message{Pair: Pair{99, at("20271201T090000Z")}, MessageID: "m-x", Method: "REQUEST", SkeletonHash: hash("x")}}})
 	worker := base(2, high)
 	worker.Source = "room"
 	m := merged(t, sk, nil, base(1, a), worker)
