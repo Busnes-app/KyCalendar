@@ -25,14 +25,17 @@ var kypostPinFile []byte
 // KyPostPinFormat names the pin file's format.
 const KyPostPinFormat = "kycalendar-kypost-pins/1"
 
-// kypostPinJSON is the pin file: per cell, the offline release-signing public keys (hybridsig
-// encoding, by release key ID) and the encoded kypost-key records they signed.
-type kypostPinJSON struct {
-	Format string `json:"format"`
-	Cells  map[string]struct {
-		ReleaseKeys map[string][]byte `json:"release_keys"`
-		SendingKeys [][]byte          `json:"sending_keys"`
-	} `json:"cells"`
+// KyPostPinFile is the pin file as written by kycalendar-kypost-keys, one entry per cell.
+type KyPostPinFile struct {
+	Format string                   `json:"format"`
+	Cells  map[string]KyPostPinCell `json:"cells"`
+}
+
+// KyPostPinCell is a cell's offline release-signing public keys (hybridsig encoding, by release
+// key ID) and the encoded kypost-key records they signed.
+type KyPostPinCell struct {
+	ReleaseKeys map[string][]byte `json:"release_keys"`
+	SendingKeys [][]byte          `json:"sending_keys"`
 }
 
 // KyPostPins is a release's pinned KyPost material, one entry per cell.
@@ -44,7 +47,7 @@ var ErrKyPostPins = errors.New("contentkey: malformed KyPost pin file")
 // ParseKyPostPins reads a release pin file. Only a release's own file is ever parsed: never
 // bytes a server returned. Each release key must parse; records are checked when used.
 func ParseKyPostPins(file []byte) (*KyPostPins, error) {
-	var f kypostPinJSON
+	var f KyPostPinFile
 	dec := json.NewDecoder(bytes.NewReader(file))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil || dec.More() || f.Format != KyPostPinFormat {

@@ -1,6 +1,6 @@
 //go:build linux || darwin || freebsd || openbsd || netbsd || dragonfly
 
-package main
+package readsecret
 
 import (
 	"fmt"
@@ -13,15 +13,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// readRecoveryCode reads one line from stdin. When stdin is a terminal it disables echo for the
-// read so the recovery code does not appear on screen or in terminal recordings, and restores the
+// Line reads one line from stdin, asking for what. When stdin is a terminal it disables echo for the
+// read so the secret does not appear on screen or in terminal recordings, and restores the
 // terminal state before returning or exiting on SIGINT/SIGTERM. Redirected input uses buffered
 // reading without prompting.
-func readRecoveryCode(stdin *os.File, stderr io.Writer) (string, error) {
+func Line(stdin *os.File, stderr io.Writer, what string) (string, error) {
 	fd := int(stdin.Fd())
 	orig, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
 	if err != nil {
-		return readLine(stdin)
+		return readLine(stdin, what)
 	}
 	noEcho := *orig
 	noEcho.Lflag &^= unix.ECHO
@@ -70,9 +70,9 @@ func readRecoveryCode(stdin *os.File, stderr io.Writer) (string, error) {
 	}()
 
 	if stderr != nil {
-		_, _ = io.WriteString(stderr, "Recovery code: ")
+		_, _ = io.WriteString(stderr, what+": ")
 	}
-	line, readErr := readLine(stdin)
+	line, readErr := readLine(stdin, what)
 	if stderr != nil {
 		_, _ = io.WriteString(stderr, "\n")
 	}
