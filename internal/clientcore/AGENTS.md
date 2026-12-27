@@ -79,8 +79,11 @@ the formats and their checks.
     older account records (`TestKeptFloorHoldsTheAccount`). A calendar that is shared or behind its head is left out by name with its
     `Refusal` and doesn't stop the others (`TestKeepLeavesOut`). The head of the account's own calendar moves whenever its records
     verify and contain the old head, kept or opened or not, so it can't come back as it was before it was shared
-    (`TestKeptCalendarsThatChanged`, `TestSharedCalendarCantComeBackAsItWas`). Records that don't verify, and a calendar that isn't
+    (`TestKeptCalendarsThatChanged`, `TestSharedCalendarCantComeBackAsItWas`). That includes one no wrap opens and, after a restart,
+    one without a kept key: the app must hand those in too (`TestClosedCalendarCantComeBackOlder`, `TestSeenHeadsOnlyMoveForward`). Records that don't verify, and a calendar that isn't
     served, move nothing (`TestLeftOutCalendarCantComeBackOlder`). The app stores `Floor` after a refusal too.
+  - Only a client that sets `ForKeeping` before it opens a calendar remembers heads, and `Keep` fails without it: the web sets nothing
+    (`TestKeepNeedsForKeeping`). Somebody else's calendar never enters the floor (`TestKeptAccountIgnoresOthersCalendars`).
   - `OpenCollection` needs the newest version's key and compares every kept key with the verified chain
     (`TestKeptKeysMustMatchTheChain`). A version with a kept key is doubted if it was at sign-in, if the
     chain says so, or if no wrap served for it now verifies as trusted. The first two stay, since the floor holds the chains' heads; the

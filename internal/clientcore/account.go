@@ -132,6 +132,12 @@ type UnlockedAccount struct {
 	// PendingPins are pin records this session signed for a share. Their trust holds at once; a
 	// history the server serves without them gets them folded back in, and a share re-sends them.
 	PendingPins map[[32]byte]PinSnapshot
+	// seen is the newest chain of each of the account's own calendars that verified here, its key
+	// opened or not. Keep moves the floor's heads to them. Only hashes, and only with ForKeeping.
+	seen map[string]chainHashes
+	// ForKeeping is for a client that calls Keep, which fails without it. It is set before the first
+	// calendar opens. The web never keeps keys, so it remembers nothing for them.
+	ForKeeping bool
 	// chains are the account's own chains as this unlock verified them; Keep records their heads.
 	chains *accountChains
 }

@@ -174,6 +174,7 @@ func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, e
 	if err != nil {
 		return nil, err
 	}
+	a.saw(chain)
 	keys, doubted, err := a.OpenCalendarKeys(row, dir, chain)
 	if err != nil {
 		return nil, err
@@ -181,6 +182,21 @@ func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, e
 	head := HeadVersion(chain)
 	return &Collection{Org: a.Org, Key: keys[head], keys: keys, doubted: doubted, Due: a.Due(chain, dir, a.Pins, grants),
 		Owner: owner, Role: role, Chain: chain, metadata: row.Metadata, granted: len(row.Grants) > 0, self: a.Address()}, nil
+}
+
+// saw remembers a verified chain of the account's own, unless it doesn't contain the one seen before.
+func (a *UnlockedAccount) saw(chain *contentkey.KeyChain) {
+	if !a.ForKeeping || chain.Owner != a.Account {
+		return
+	}
+	now := hashesOf(chain)
+	if before, ok := a.seen[chain.ID]; ok && !slices.Contains(now.records, before.head) {
+		return
+	}
+	if a.seen == nil {
+		a.seen = map[string]chainHashes{}
+	}
+	a.seen[chain.ID] = now
 }
 
 // Due reports whether chain's newest version must be replaced before a write (EE9(2)), as every

@@ -79,7 +79,9 @@ func enroll(t *testing.T, identity *hybridsig.PrivateKey, org, account string) *
 
 func (p *person) unlock() *UnlockedAccount {
 	p.t.Helper()
-	return must(Unlock(toJSON(p.t, p.account), p.payload))(p.t)
+	a := must(Unlock(toJSON(p.t, p.account), p.payload))(p.t)
+	a.ForKeeping = true
+	return a
 }
 
 func (p *person) byIdentity(r *contentkey.Record) {
@@ -435,7 +437,9 @@ func TestKeptCalendarsThatChanged(t *testing.T) {
 	k := p.keep(nil, p.calendar)
 	opened := p.restart(k)
 
-	p.refused(opened, p.tasks, RefusedNewKey)                                                               // Never kept.
+	if c, err := opened.OpenCollection(p.tasks); c != nil || err != RefusedNewKey {
+		t.Errorf("never kept: %v", err)
+	}
 	p.refused(p.restart(&Kept{Keys: k.Keys, Floor: p.keep(nil, p.tasks).Floor}), p.calendar, RefusedNewKey) // A key without a head.
 	p.refused(opened, before, RefusedOlder)
 	granted := p.calendar
@@ -544,6 +548,7 @@ func TestKeepLeavesOut(t *testing.T) {
 	// Shared and named in the floor or not, by the records alone.
 	f := loadFixture(t)
 	a = f.unlock(t)
+	a.ForKeeping = true
 	shared, own := must(a.OpenCollection(f.Calendar))(t), must(a.OpenCollection(f.Tasks))(t)
 	for _, granted := range []bool{true, false} {
 		shared.granted = granted
@@ -591,7 +596,7 @@ func TestSharedCalendarCantComeBackAsItWas(t *testing.T) {
 	// Somebody else's calendar has no place in the floor.
 	theirs := *own
 	theirs.Owner = "bob"
-	if k := must(a.Keep([]*Collection{&theirs, tasks}, nil))(t); len(must(decodeFloor(k.Floor))(t).calendars) != 1 || k.LeftOut["personal-alice"] != RefusedShared {
+	if k := must(p.unlock().Keep([]*Collection{&theirs, tasks}, nil))(t); len(must(decodeFloor(k.Floor))(t).calendars) != 1 || k.LeftOut["personal-alice"] != RefusedShared {
 		t.Errorf("somebody else's: left out %v", k.LeftOut)
 	}
 }
@@ -622,6 +627,139 @@ func TestLeftOutCalendarCantComeBackOlder(t *testing.T) {
 		p.opens(again, p.tasks)
 		if back := p.keep(next.Floor, p.calendar, p.tasks); len(back.LeftOut) != 0 {
 			t.Errorf("%s: the calendar as it was seen doesn't come back: %v", name, back.LeftOut)
+		}
+	}
+}
+
+// The head also moves with a chain whose key doesn't open, at sign-in and after a restart.
+func TestClosedCalendarCantComeBackOlder(t *testing.T) {
+	p := newPerson(t)
+	first := p.keep(nil, p.calendar, p.tasks)
+	noWrap := p.rotated(p.calendar, nil)
+	noWrap.WrapRecord, noWrap.WrappedSeed, noWrap.Older = nil, nil, nil
+	sharedNoWrap := p.shared(p.calendar)
+	sharedNoWrap.WrapRecord, sharedNoWrap.WrappedSeed, sharedNoWrap.Older = nil, nil, nil
+	for name, closed := range map[string]CollectionSnapshot{"new key": noWrap, "shared": sharedNoWrap} {
+		head := lastOf(t, closed.Chain).Hash()
+		for from, floor := range map[string][]byte{"known": first.Floor, "new": nil} {
+			a := p.unlock()
+			tasks := must(a.OpenCollection(p.tasks))(t)
+			if c, err := a.OpenCollection(closed); err == nil || c != nil {
+				t.Fatalf("%s: opened without a wrap", name)
+			}
+			// Seen again as it was, in the same sign-in: open, but not kept.
+			old := must(a.OpenCollection(p.calendar))(t)
+			for what, k := range map[string]*Kept{
+				"closed":         must(a.Keep([]*Collection{tasks}, floor))(t),
+				"then as it was": must(a.Keep([]*Collection{old, tasks}, floor))(t),
+			} {
+				if headOf(t, k.Floor, "personal-alice") != head {
+					t.Errorf("%s, %s, %s: the head didn't move", name, from, what)
+				}
+				if next := p.keep(k.Floor, p.calendar, p.tasks); !maps.Equal(next.LeftOut, map[string]Refusal{"personal-alice": RefusedOlder}) {
+					t.Errorf("%s, %s, %s: left out %v at the next sign-in", name, from, what, next.LeftOut)
+				}
+			}
+		}
+		// After a restart without a key for it, with a head in the floor or none.
+		only := p.keep(nil, p.tasks)
+		for from, floor := range map[string][]byte{"known": first.Floor, "new": only.Floor} {
+			opened := p.restart(&Kept{Keys: only.Keys, Floor: floor})
+			if c, err := opened.OpenCollection(closed); c != nil || err != RefusedNewKey {
+				t.Errorf("%s, %s, after a restart: %v", name, from, err)
+			}
+			p.refused(opened, p.calendar, RefusedNewKey)
+			if headOf(t, must(opened.Floor())(t), "personal-alice") != head {
+				t.Errorf("%s, %s, after a restart: the head didn't move", name, from)
+			}
+		}
+	}
+	// One that doesn't verify moves nothing.
+	broken := noWrap
+	broken.Chain = broken.Chain[1:]
+	a := p.unlock()
+	if _, err := a.OpenCollection(broken); err == nil {
+		t.Fatal("opened broken records")
+	}
+	if k := must(a.Keep(nil, first.Floor))(t); headOf(t, k.Floor, "personal-alice") != headOf(t, first.Floor, "personal-alice") {
+		t.Error("the head moved with broken records")
+	}
+	// Somebody else's calendar has no place in the floor.
+	theirs := *must(a.OpenCollection(p.tasks))(t).Chain
+	theirs.ID, theirs.Owner = "theirs", "bob"
+	a.saw(&theirs)
+	if calendars := must(decodeFloor(must(a.Keep(nil, nil))(t).Floor))(t).calendars; len(calendars) != 1 {
+		t.Errorf("%d heads", len(calendars))
+	}
+}
+
+// The order of openings in one sign-in doesn't matter, and of two branches the first one seen counts.
+func TestSeenHeadsOnlyMoveForward(t *testing.T) {
+	p := newPerson(t)
+	newer, other := p.rotated(p.calendar, nil), p.rotated(p.calendar, nil)
+	closed := newer
+	closed.WrapRecord, closed.WrappedSeed, closed.Older = nil, nil, nil
+	head := lastOf(t, newer.Chain).Hash()
+	if head == lastOf(t, other.Chain).Hash() {
+		t.Fatal("the branches are the same")
+	}
+	for name, then := range map[string]CollectionSnapshot{"older first": closed, "another branch": other} {
+		a := p.unlock()
+		first := p.calendar
+		if name == "another branch" {
+			first = newer
+		}
+		open := must(a.OpenCollection(first))(t)
+		if c, err := a.OpenCollection(then); (err == nil) != (name == "another branch") {
+			t.Fatalf("%s: %v", name, err)
+		} else if err == nil {
+			open = c
+		}
+		var floor []byte
+		for range 2 { // Keeping again changes nothing.
+			k := must(a.Keep([]*Collection{open}, floor))(t)
+			if !maps.Equal(k.LeftOut, map[string]Refusal{"personal-alice": RefusedOlder}) || headOf(t, k.Floor, "personal-alice") != head {
+				t.Errorf("%s: left out %v, or the wrong head", name, k.LeftOut)
+			}
+			if floor != nil && !bytes.Equal(floor, k.Floor) {
+				t.Errorf("%s: the floor changed", name)
+			}
+			floor = k.Floor
+		}
+	}
+}
+
+// A client that doesn't keep keys remembers no heads, so it can't make records that miss some.
+func TestKeepNeedsForKeeping(t *testing.T) {
+	p := newPerson(t)
+	a := p.unlock()
+	a.ForKeeping = false
+	c := must(a.OpenCollection(p.calendar))(t)
+	if len(a.seen) != 0 {
+		t.Error("remembered a head")
+	}
+	if k, err := a.Keep([]*Collection{c}, nil); err == nil || k != nil {
+		t.Error("kept keys")
+	}
+}
+
+// After a restart a calendar somebody else owns doesn't open and has no place in the floor either.
+func TestKeptAccountIgnoresOthersCalendars(t *testing.T) {
+	p := newPerson(t)
+	bob := enroll(t, must(hybridsig.Generate())(t), "org-a", "bob")
+	theirs := bob.calendar
+	theirs.Contacts = map[string]ContactChains{"bob": {bob.account.Bundles, bob.account.Devices}}
+	if must(bob.unlock().OpenCollection(bob.calendar))(t).Owner != "bob" {
+		t.Fatal("not bob's calendar")
+	}
+	k := p.keep(nil, p.tasks)
+	opened := p.restart(k)
+	for name, row := range map[string]CollectionSnapshot{"served alone": bob.calendar, "with their records": theirs} {
+		if c, err := opened.OpenCollection(row); c != nil || err != RefusedNewKey {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !bytes.Equal(must(opened.Floor())(t), k.Floor) {
+			t.Errorf("%s: the floor changed", name)
 		}
 	}
 }

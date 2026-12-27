@@ -229,9 +229,10 @@ type Kept struct {
 // Only a calendar that is this account's alone is kept. One that is shared, or whose records are
 // older than the floor, is left out by name; the others are kept. The new floor holds the head of
 // every calendar the old one did, and the newest one seen of each of the account's own, kept or
-// not: a calendar that comes back can't come back older, nor as it was before it was shared.
+// not, opened or not: a calendar that comes back can't come back older, nor as it was before it was
+// shared.
 func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, error) {
-	if a.chains == nil {
+	if a.chains == nil || !a.ForKeeping {
 		return nil, errInput
 	}
 	f := &keptFloor{org: a.Org, account: a.Account, identity: a.chains.identity(), calendars: map[string][32]byte{}}
@@ -242,6 +243,9 @@ func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, er
 		}
 	}
 	f = f.moved(a.chains)
+	for id, chain := range a.seen {
+		f.advance(id, chain)
+	}
 	keys, left := keptKeys{}, map[string]Refusal{}
 	defer keys.wipe()
 	seen := map[string]bool{}
@@ -252,7 +256,7 @@ func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, er
 		}
 		seen[id] = true
 		mine := c.Owner == a.Account
-		follows := mine && f.advance(c.Chain)
+		follows := mine && f.advance(id, hashesOf(c.Chain))
 		if !mine || c.granted || !c.Chain.OnlyEver(a.Account) {
 			left[id] = RefusedShared
 			continue
@@ -287,14 +291,22 @@ func (k keptKeys) wipe() {
 
 // advance moves a calendar's head to its verified chain's. It reports false, and moves nothing,
 // when the chain doesn't contain the head the floor has.
-func (f *keptFloor) advance(chain *contentkey.KeyChain) bool {
-	if head, ok := f.calendars[chain.ID]; ok {
-		if _, ok = chain.Accepted[head]; !ok {
-			return false
-		}
+func (f *keptFloor) advance(id string, chain chainHashes) bool {
+	if head, ok := f.calendars[id]; ok && !slices.Contains(chain.records, head) {
+		return false
 	}
-	f.calendars[chain.ID] = chain.Heads[0]
+	f.calendars[id] = chain.head
 	return true
+}
+
+// chainHashes is what the floor needs of a verified chain: its head and every record it contains.
+type chainHashes struct {
+	head    [32]byte
+	records [][32]byte
+}
+
+func hashesOf(chain *contentkey.KeyChain) chainHashes {
+	return chainHashes{chain.Heads[0], slices.Collect(maps.Keys(chain.Accepted))}
 }
 
 // KeptAccount opens calendars from kept keys. It holds no account key, so it opens no calendar,
@@ -354,7 +366,7 @@ func (k *KeptAccount) OpenCollection(row CollectionSnapshot) (*Collection, error
 		return nil, errInput
 	}
 	stored := k.keys[row.ID]
-	if _, ok := k.floor.calendars[row.ID]; stored == nil || !ok {
+	if _, ok := k.floor.calendars[row.ID]; stored != nil && !ok { // The records don't belong together.
 		return nil, RefusedNewKey
 	}
 	a := k.account
@@ -365,7 +377,10 @@ func (k *KeptAccount) OpenCollection(row CollectionSnapshot) (*Collection, error
 	if err == nil {
 		chain, err = a.VerifyCalendarChain(a.Account, row, a.Directory, grants)
 	}
-	follows := err == nil && k.floor.advance(chain)
+	follows := err == nil && k.floor.advance(row.ID, hashesOf(chain))
+	if stored == nil {
+		return nil, RefusedNewKey
+	}
 	if len(row.Grants) > 0 {
 		return nil, RefusedShared
 	}
