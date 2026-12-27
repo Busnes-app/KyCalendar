@@ -126,6 +126,9 @@ func (c *CalendarKey) Wipe() {
 // Version is which version of the calendar's key this is.
 func (c *CalendarKey) Version() uint32 { return c.version }
 
+// Seed returns a copy of the seed CalendarKeyFromSeed rebuilds this key from. The caller clears it.
+func (c *CalendarKey) Seed() []byte { return bytes.Clone(c.seed[:]) }
+
 // PublicKey is the calendar's X-Wing public key, as calendar_keys stores it.
 func (c *CalendarKey) PublicKey() []byte { return c.pair.PublicKey() }
 

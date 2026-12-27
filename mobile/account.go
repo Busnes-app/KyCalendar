@@ -13,11 +13,36 @@ import (
 // the key of every Calendar opened from it; every later call on either fails. Kotlin may call
 // an account and its calendars from several threads: one lock covers them all.
 type Account struct {
-	mu        sync.Mutex
-	core      *clientcore.UnlockedAccount // nil once closed
-	calendars map[*Calendar]struct{}
+	handles
+	core *clientcore.UnlockedAccount // nil once closed
 
 	safetyNumber, defaultCalendarID string
+}
+
+// handles are the calendars opened from one Account or KeptAccount, and the lock that covers it and
+// them. A Calendar points into its parent, which so stays reachable as long as the calendar does.
+type handles struct {
+	mu        sync.Mutex
+	calendars map[*Calendar]struct{}
+}
+
+// add makes the handle for a calendar just opened. It runs under the lock.
+func (h *handles) add(core *clientcore.Collection) *Calendar {
+	c := &Calendar{parent: h, core: core}
+	if h.calendars == nil {
+		h.calendars = map[*Calendar]struct{}{}
+	}
+	h.calendars[c] = struct{}{}
+	runtime.AddCleanup(c, func(k *clientcore.Collection) { k.Wipe() }, core)
+	return c
+}
+
+// closeAll closes every calendar. It runs under the lock.
+func (h *handles) closeAll() {
+	for c := range h.calendars {
+		c.wipe()
+	}
+	h.calendars = nil
 }
 
 // UnlockAccount verifies the served account records (JSON, clientcore.AccountSnapshot) against
@@ -34,7 +59,7 @@ func UnlockAccount(served, payload []byte) (*Account, error) {
 		if err != nil {
 			return nil, err
 		}
-		a := &Account{core: core, calendars: map[*Calendar]struct{}{}, safetyNumber: core.SafetyNumber, defaultCalendarID: core.DefaultCalendarID}
+		a := &Account{core: core, safetyNumber: core.SafetyNumber, defaultCalendarID: core.DefaultCalendarID}
 		// The backstop for an account Kotlin forgets to Close.
 		runtime.AddCleanup(a, func(c *clientcore.UnlockedAccount) { c.Wipe() }, core)
 		return a, nil
@@ -65,10 +90,7 @@ func (a *Account) OpenCalendar(served []byte) (*Calendar, error) {
 		if err != nil {
 			return nil, err
 		}
-		c := &Calendar{account: a, core: core}
-		a.calendars[c] = struct{}{}
-		runtime.AddCleanup(c, func(k *clientcore.Collection) { k.Wipe() }, core)
-		return c, nil
+		return a.add(core), nil
 	})
 }
 
@@ -76,28 +98,26 @@ func (a *Account) OpenCalendar(served []byte) (*Calendar, error) {
 func (a *Account) Close() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for c := range a.calendars {
-		c.wipe()
-	}
-	a.calendars = nil
+	a.closeAll()
 	if a.core != nil {
 		a.core.Wipe()
 		a.core = nil
 	}
 }
 
-// Calendar is one verified calendar's key. The key never leaves Go.
+// Calendar is one verified calendar's key. The handle never gives the key out: only Account.Keep
+// does, in the keys record the app seals and stores.
 type Calendar struct {
-	account *Account               // its lock guards core
-	core    *clientcore.Collection // nil once closed
+	parent *handles               // its lock guards core
+	core   *clientcore.Collection // nil once closed
 }
 
-// read runs op under the account's lock, and fails once the calendar or its account is closed.
+// read runs op under the parent's lock, and fails once the calendar or its parent is closed.
 func read[T any](c *Calendar, in [][]byte, op func(*clientcore.Collection) (T, error)) (T, error) {
 	defer runtime.KeepAlive(c) // The collector's backstop must not clear a key in use.
 	return runWithin(clientcore.MaxObjectInput, in, func() (T, error) {
-		c.account.mu.Lock()
-		defer c.account.mu.Unlock()
+		c.parent.mu.Lock()
+		defer c.parent.mu.Unlock()
 		if c.core == nil {
 			var zero T
 			return zero, errFailed
@@ -130,18 +150,18 @@ func (c *Calendar) OpenObject(served []byte) ([]byte, error) {
 	})
 }
 
-// Close clears the calendar's key. The account stays open.
+// Close clears the calendar's key. Its account stays open.
 func (c *Calendar) Close() {
-	if c.account == nil { // An empty handle from the generated Java constructor.
+	if c.parent == nil { // An empty handle from the generated Java constructor.
 		return
 	}
-	c.account.mu.Lock()
-	defer c.account.mu.Unlock()
-	delete(c.account.calendars, c)
+	c.parent.mu.Lock()
+	defer c.parent.mu.Unlock()
+	delete(c.parent.calendars, c)
 	c.wipe()
 }
 
-// wipe runs under the account's lock.
+// wipe runs under the parent's lock.
 func (c *Calendar) wipe() {
 	if c.core != nil {
 		c.core.Wipe()
