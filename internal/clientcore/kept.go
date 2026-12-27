@@ -232,7 +232,7 @@ type Kept struct {
 // not, opened or not: a calendar that comes back can't come back older, nor as it was before it was
 // shared.
 func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, error) {
-	if a.chains == nil {
+	if a.chains == nil || !a.ForKeeping {
 		return nil, errInput
 	}
 	f := &keptFloor{org: a.Org, account: a.Account, identity: a.chains.identity(), calendars: map[string][32]byte{}}

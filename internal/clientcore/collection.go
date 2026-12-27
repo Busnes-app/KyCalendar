@@ -186,7 +186,7 @@ func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, e
 
 // saw remembers a verified chain of the account's own, unless it doesn't contain the one seen before.
 func (a *UnlockedAccount) saw(chain *contentkey.KeyChain) {
-	if chain.Owner != a.Account {
+	if !a.ForKeeping || chain.Owner != a.Account {
 		return
 	}
 	now := hashesOf(chain)

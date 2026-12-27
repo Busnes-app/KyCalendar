@@ -79,7 +79,9 @@ func enroll(t *testing.T, identity *hybridsig.PrivateKey, org, account string) *
 
 func (p *person) unlock() *UnlockedAccount {
 	p.t.Helper()
-	return must(Unlock(toJSON(p.t, p.account), p.payload))(p.t)
+	a := must(Unlock(toJSON(p.t, p.account), p.payload))(p.t)
+	a.ForKeeping = true
+	return a
 }
 
 func (p *person) byIdentity(r *contentkey.Record) {
@@ -546,6 +548,7 @@ func TestKeepLeavesOut(t *testing.T) {
 	// Shared and named in the floor or not, by the records alone.
 	f := loadFixture(t)
 	a = f.unlock(t)
+	a.ForKeeping = true
 	shared, own := must(a.OpenCollection(f.Calendar))(t), must(a.OpenCollection(f.Tasks))(t)
 	for _, granted := range []bool{true, false} {
 		shared.granted = granted
@@ -722,6 +725,41 @@ func TestSeenHeadsOnlyMoveForward(t *testing.T) {
 				t.Errorf("%s: the floor changed", name)
 			}
 			floor = k.Floor
+		}
+	}
+}
+
+// A client that doesn't keep keys remembers no heads, so it can't make records that miss some.
+func TestKeepNeedsForKeeping(t *testing.T) {
+	p := newPerson(t)
+	a := p.unlock()
+	a.ForKeeping = false
+	c := must(a.OpenCollection(p.calendar))(t)
+	if len(a.seen) != 0 {
+		t.Error("remembered a head")
+	}
+	if k, err := a.Keep([]*Collection{c}, nil); err == nil || k != nil {
+		t.Error("kept keys")
+	}
+}
+
+// After a restart a calendar somebody else owns doesn't open and has no place in the floor either.
+func TestKeptAccountIgnoresOthersCalendars(t *testing.T) {
+	p := newPerson(t)
+	bob := enroll(t, must(hybridsig.Generate())(t), "org-a", "bob")
+	theirs := bob.calendar
+	theirs.Contacts = map[string]ContactChains{"bob": {bob.account.Bundles, bob.account.Devices}}
+	if must(bob.unlock().OpenCollection(bob.calendar))(t).Owner != "bob" {
+		t.Fatal("not bob's calendar")
+	}
+	k := p.keep(nil, p.tasks)
+	opened := p.restart(k)
+	for name, row := range map[string]CollectionSnapshot{"served alone": bob.calendar, "with their records": theirs} {
+		if c, err := opened.OpenCollection(row); c != nil || err != RefusedNewKey {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !bytes.Equal(must(opened.Floor())(t), k.Floor) {
+			t.Errorf("%s: the floor changed", name)
 		}
 	}
 }

@@ -59,6 +59,7 @@ func UnlockAccount(served, payload []byte) (*Account, error) {
 		if err != nil {
 			return nil, err
 		}
+		core.ForKeeping = true
 		a := &Account{core: core, safetyNumber: core.SafetyNumber, defaultCalendarID: core.DefaultCalendarID}
 		// The backstop for an account Kotlin forgets to Close.
 		runtime.AddCleanup(a, func(c *clientcore.UnlockedAccount) { c.Wipe() }, core)
