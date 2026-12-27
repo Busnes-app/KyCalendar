@@ -435,7 +435,9 @@ func TestKeptCalendarsThatChanged(t *testing.T) {
 	k := p.keep(nil, p.calendar)
 	opened := p.restart(k)
 
-	p.refused(opened, p.tasks, RefusedNewKey)                                                               // Never kept.
+	if c, err := opened.OpenCollection(p.tasks); c != nil || err != RefusedNewKey {
+		t.Errorf("never kept: %v", err)
+	}
 	p.refused(p.restart(&Kept{Keys: k.Keys, Floor: p.keep(nil, p.tasks).Floor}), p.calendar, RefusedNewKey) // A key without a head.
 	p.refused(opened, before, RefusedOlder)
 	granted := p.calendar
@@ -591,7 +593,7 @@ func TestSharedCalendarCantComeBackAsItWas(t *testing.T) {
 	// Somebody else's calendar has no place in the floor.
 	theirs := *own
 	theirs.Owner = "bob"
-	if k := must(a.Keep([]*Collection{&theirs, tasks}, nil))(t); len(must(decodeFloor(k.Floor))(t).calendars) != 1 || k.LeftOut["personal-alice"] != RefusedShared {
+	if k := must(p.unlock().Keep([]*Collection{&theirs, tasks}, nil))(t); len(must(decodeFloor(k.Floor))(t).calendars) != 1 || k.LeftOut["personal-alice"] != RefusedShared {
 		t.Errorf("somebody else's: left out %v", k.LeftOut)
 	}
 }
@@ -623,6 +625,68 @@ func TestLeftOutCalendarCantComeBackOlder(t *testing.T) {
 		if back := p.keep(next.Floor, p.calendar, p.tasks); len(back.LeftOut) != 0 {
 			t.Errorf("%s: the calendar as it was seen doesn't come back: %v", name, back.LeftOut)
 		}
+	}
+}
+
+// The head also moves with a chain whose key doesn't open, at sign-in and after a restart.
+func TestClosedCalendarCantComeBackOlder(t *testing.T) {
+	p := newPerson(t)
+	first := p.keep(nil, p.calendar, p.tasks)
+	noWrap := p.rotated(p.calendar, nil)
+	noWrap.WrapRecord, noWrap.WrappedSeed, noWrap.Older = nil, nil, nil
+	sharedNoWrap := p.shared(p.calendar)
+	sharedNoWrap.WrapRecord, sharedNoWrap.WrappedSeed, sharedNoWrap.Older = nil, nil, nil
+	for name, closed := range map[string]CollectionSnapshot{"new key": noWrap, "shared": sharedNoWrap} {
+		head := lastOf(t, closed.Chain).Hash()
+		for from, floor := range map[string][]byte{"known": first.Floor, "new": nil} {
+			a := p.unlock()
+			tasks := must(a.OpenCollection(p.tasks))(t)
+			if c, err := a.OpenCollection(closed); err == nil || c != nil {
+				t.Fatalf("%s: opened without a wrap", name)
+			}
+			// Seen again as it was, in the same sign-in: open, but not kept.
+			old := must(a.OpenCollection(p.calendar))(t)
+			for what, k := range map[string]*Kept{
+				"closed":         must(a.Keep([]*Collection{tasks}, floor))(t),
+				"then as it was": must(a.Keep([]*Collection{old, tasks}, floor))(t),
+			} {
+				if headOf(t, k.Floor, "personal-alice") != head {
+					t.Errorf("%s, %s, %s: the head didn't move", name, from, what)
+				}
+				if next := p.keep(k.Floor, p.calendar, p.tasks); !maps.Equal(next.LeftOut, map[string]Refusal{"personal-alice": RefusedOlder}) {
+					t.Errorf("%s, %s, %s: left out %v at the next sign-in", name, from, what, next.LeftOut)
+				}
+			}
+		}
+		// After a restart without a key for it, with a head in the floor or none.
+		only := p.keep(nil, p.tasks)
+		for from, floor := range map[string][]byte{"known": first.Floor, "new": only.Floor} {
+			opened := p.restart(&Kept{Keys: only.Keys, Floor: floor})
+			if c, err := opened.OpenCollection(closed); c != nil || err != RefusedNewKey {
+				t.Errorf("%s, %s, after a restart: %v", name, from, err)
+			}
+			p.refused(opened, p.calendar, RefusedNewKey)
+			if headOf(t, must(opened.Floor())(t), "personal-alice") != head {
+				t.Errorf("%s, %s, after a restart: the head didn't move", name, from)
+			}
+		}
+	}
+	// One that doesn't verify moves nothing.
+	broken := noWrap
+	broken.Chain = broken.Chain[1:]
+	a := p.unlock()
+	if _, err := a.OpenCollection(broken); err == nil {
+		t.Fatal("opened broken records")
+	}
+	if k := must(a.Keep(nil, first.Floor))(t); headOf(t, k.Floor, "personal-alice") != headOf(t, first.Floor, "personal-alice") {
+		t.Error("the head moved with broken records")
+	}
+	// Somebody else's calendar has no place in the floor.
+	theirs := *must(a.OpenCollection(p.tasks))(t).Chain
+	theirs.ID, theirs.Owner = "theirs", "bob"
+	a.saw(&theirs)
+	if calendars := must(decodeFloor(must(a.Keep(nil, nil))(t).Floor))(t).calendars; len(calendars) != 1 {
+		t.Errorf("%d heads", len(calendars))
 	}
 }
 

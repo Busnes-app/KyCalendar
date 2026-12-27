@@ -229,7 +229,8 @@ type Kept struct {
 // Only a calendar that is this account's alone is kept. One that is shared, or whose records are
 // older than the floor, is left out by name; the others are kept. The new floor holds the head of
 // every calendar the old one did, and the newest one seen of each of the account's own, kept or
-// not: a calendar that comes back can't come back older, nor as it was before it was shared.
+// not, opened or not: a calendar that comes back can't come back older, nor as it was before it was
+// shared.
 func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, error) {
 	if a.chains == nil {
 		return nil, errInput
@@ -242,6 +243,9 @@ func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, er
 		}
 	}
 	f = f.moved(a.chains)
+	for _, chain := range a.seen {
+		f.advance(chain)
+	}
 	keys, left := keptKeys{}, map[string]Refusal{}
 	defer keys.wipe()
 	seen := map[string]bool{}
@@ -354,7 +358,7 @@ func (k *KeptAccount) OpenCollection(row CollectionSnapshot) (*Collection, error
 		return nil, errInput
 	}
 	stored := k.keys[row.ID]
-	if _, ok := k.floor.calendars[row.ID]; stored == nil || !ok {
+	if _, ok := k.floor.calendars[row.ID]; stored != nil && !ok { // The records don't belong together.
 		return nil, RefusedNewKey
 	}
 	a := k.account
@@ -366,6 +370,9 @@ func (k *KeptAccount) OpenCollection(row CollectionSnapshot) (*Collection, error
 		chain, err = a.VerifyCalendarChain(a.Account, row, a.Directory, grants)
 	}
 	follows := err == nil && k.floor.advance(chain)
+	if stored == nil {
+		return nil, RefusedNewKey
+	}
 	if len(row.Grants) > 0 {
 		return nil, RefusedShared
 	}
