@@ -77,12 +77,14 @@ the formats and their checks.
     sign-in, and everything it opens is `Due`.
   - Heads only move forward. `Keep` checks a floor it is given itself, as `Follows` does, and fails for another account, identity or
     older account records (`TestKeptFloorHoldsTheAccount`). A calendar that is shared or behind its head is left out by name with its
-    `Refusal`, keeps its old head and doesn't stop the others (`TestKeepLeavesOut`); one that isn't open keeps its head too, so it
-    can't come back older (`TestLeftOutCalendarCantComeBackOlder`).
+    `Refusal` and doesn't stop the others (`TestKeepLeavesOut`). The head of the account's own calendar moves whenever its records
+    verify and contain the old head, kept or opened or not, so it can't come back as it was before it was shared
+    (`TestKeptCalendarsThatChanged`, `TestSharedCalendarCantComeBackAsItWas`). Records that don't verify, and a calendar that isn't
+    served, move nothing (`TestLeftOutCalendarCantComeBackOlder`). The app stores `Floor` after a refusal too.
   - `OpenCollection` needs the newest version's key and compares every kept key with the verified chain
-    (`TestKeptKeysMustMatchTheChain`). A version is doubted if it was at sign-in, if the chain says so,
-    or if no wrap served for it now verifies as trusted. The first two stay, since the floor holds the chains' heads; the last is judged
-    at each opening, as the browser does (`TestKeptDoubt`).
+    (`TestKeptKeysMustMatchTheChain`). A version with a kept key is doubted if it was at sign-in, if the
+    chain says so, or if no wrap served for it now verifies as trusted. The first two stay, since the floor holds the chains' heads; the
+    last is judged at each opening, as the browser does. What is under a version without a kept key stays closed (`TestKeptDoubt`).
   - A change to either record's layout changes its format line; an unknown one is refused, never guessed at.
 - Events with guests (`guests.go`; the rules are `clientitip`'s): `GuestEnv` is the account and the people
   an operation is about, as `clientitip.Env`. `Trust` says how far the pins know somebody's served identity:

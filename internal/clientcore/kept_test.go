@@ -153,11 +153,9 @@ func (p *person) loseTablet(kept [32]byte) {
 	p.bundle(same)
 }
 
-// rotated is row under a new key, signed by the browser's device, or by the tablet when given.
-func (p *person) rotated(row CollectionSnapshot, tablet *hybridsig.PrivateKey) CollectionSnapshot {
+// signs is the browser's device, or the tablet when given, as the planner of a record.
+func (p *person) signs(a *UnlockedAccount, tablet *hybridsig.PrivateKey) *contentkey.VerifiedDevice {
 	p.t.Helper()
-	a := p.unlock()
-	c := must(a.OpenCollection(row))(p.t)
 	dev := &contentkey.VerifiedDevice{Org: a.Org, Account: a.Account, AccountVer: a.AccountVersion,
 		AccountKey: must(contentkey.KeyPairFromSeed(a.AccountSeed))(p.t), ClientKind: contentkey.ClientWebKeyring, DeviceID: WebDeviceID, DeviceSign: p.signer}
 	if tablet != nil {
@@ -166,6 +164,15 @@ func (p *person) rotated(row CollectionSnapshot, tablet *hybridsig.PrivateKey) C
 		dev.IdentityVer, dev.IdentitySign = 1, p.identity
 		dev.InboxVer, dev.InboxKey = a.InboxVersion, must(contentkey.KeyPairFromSeed(a.InboxSeed))(p.t)
 	}
+	return dev
+}
+
+// rotated is row under a new key, signed by the browser's device, or by the tablet when given.
+func (p *person) rotated(row CollectionSnapshot, tablet *hybridsig.PrivateKey) CollectionSnapshot {
+	p.t.Helper()
+	a := p.unlock()
+	c := must(a.OpenCollection(row))(p.t)
+	dev := p.signs(a, tablet)
 	plan := must(contentkey.PlanCalendarRotate(contentkey.CalendarChainIn{Dev: dev, CalendarID: row.ID, Owner: "alice",
 		Chain: c.Chain, Dir: a.Directory, Pins: a.Pins}))(p.t)
 	if len(plan.Wraps) != 1 {
@@ -174,6 +181,23 @@ func (p *person) rotated(row CollectionSnapshot, tablet *hybridsig.PrivateKey) C
 	row.Chain = append(slices.Clone(row.Chain), plan.Record.Encode())
 	row.Older = append(slices.Clone(row.Older), WrapSnapshot{row.WrapRecord, row.WrappedSeed})
 	row.WrapRecord, row.WrappedSeed = plan.Wraps[0].Record.Encode(), plan.Wraps[0].Ciphertext
+	return row
+}
+
+// shared is row after its owner granted bob the calendar and gave them its key. The key stays the same.
+func (p *person) shared(row CollectionSnapshot) CollectionSnapshot {
+	p.t.Helper()
+	dev := p.signs(p.unlock(), nil)
+	grant := must(contentkey.PlanGrant(contentkey.GrantIn{Dev: dev, CalendarID: row.ID, Owner: p.name,
+		TargetKind: "account", TargetID: "bob", Role: "editor"}))(p.t)
+	last, both := lastOf(p.t, row.Chain), lastOf(p.t, loadFixture(p.t).Calendar.Chain)
+	named := grant.Hash()
+	none := must(contentkey.EncodeHashes())(p.t)
+	r := must(contentkey.NewRecord(contentkey.TypeChain, p.org, []byte("calendar"), []byte(row.ID), []byte(strconv.Itoa(len(row.Chain)+1)),
+		last.Field("version"), must(contentkey.EncodeHashes(last.Hash()))(p.t), []byte("share"), last.Field("public key"),
+		both.Field("holder list"), none, named[:], nil))(p.t)
+	p.byPhone(&r)
+	row.Chain, row.Grants = append(slices.Clone(row.Chain), r.Encode()), [][]byte{grant.Encode()}
 	return row
 }
 
@@ -411,11 +435,40 @@ func TestKeptCalendarsThatChanged(t *testing.T) {
 	k := p.keep(nil, p.calendar)
 	opened := p.restart(k)
 
-	p.refused(opened, p.tasks, RefusedNewKey) // Never kept.
-	p.refused(opened, p.rotated(p.calendar, nil), RefusedNewKey)
+	p.refused(opened, p.tasks, RefusedNewKey)                                                               // Never kept.
 	p.refused(p.restart(&Kept{Keys: k.Keys, Floor: p.keep(nil, p.tasks).Floor}), p.calendar, RefusedNewKey) // A key without a head.
 	p.refused(opened, before, RefusedOlder)
 	granted := p.calendar
+	granted.Grants = [][]byte{{1}}
+	p.refused(opened, granted, RefusedShared)
+	granted.Chain = [][]byte{{1}}
+	p.refused(opened, granted, RefusedShared)
+	p.opens(opened, p.calendar)
+
+	// Records that verify move the head even when the calendar stays closed: as it was before them
+	// it doesn't open again, neither now, nor after another restart, nor kept by the next sign-in.
+	for name, c := range map[string]struct {
+		old, row CollectionSnapshot
+		want     Refusal
+	}{"new key": {p.calendar, p.rotated(p.calendar, nil), RefusedNewKey}, "shared": {before, p.shared(before), RefusedShared}} {
+		k := p.keep(nil, c.old, p.tasks)
+		opened := p.restart(k)
+		p.opens(opened, c.old)
+		if got, err := opened.OpenCollection(c.row); got != nil || err != c.want {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+		floor := must(opened.Floor())(t)
+		if headOf(t, floor, "personal-alice") != lastOf(t, c.row.Chain).Hash() {
+			t.Errorf("%s: the head didn't move", name)
+		}
+		p.refused(opened, c.old, RefusedOlder)
+		p.refused(p.restart(&Kept{Keys: k.Keys, Floor: floor}), c.old, RefusedOlder)
+		if next := p.keep(floor, c.old, p.tasks); !maps.Equal(next.LeftOut, map[string]Refusal{"personal-alice": RefusedOlder}) {
+			t.Errorf("%s: left out %v", name, next.LeftOut)
+		}
+	}
+	// Newer records with grants that don't verify prove nothing, so they move nothing.
+	granted = p.rotated(p.calendar, nil)
 	granted.Grants = [][]byte{{1}}
 	p.refused(opened, granted, RefusedShared)
 	p.opens(opened, p.calendar)
@@ -507,6 +560,39 @@ func TestKeepLeavesOut(t *testing.T) {
 	}
 	if k, err := a.Keep([]*Collection{shared, shared}, nil); err == nil || k != nil {
 		t.Error("kept the same calendar twice")
+	}
+}
+
+// A calendar that was shared when it was seen can't be kept later as it was before, known to the
+// floor until then or not.
+func TestSharedCalendarCantComeBackAsItWas(t *testing.T) {
+	p := newPerson(t)
+	a := p.unlock()
+	own, tasks := must(a.OpenCollection(p.calendar))(t), must(a.OpenCollection(p.tasks))(t)
+	shared, row := *own, p.shared(p.calendar)
+	grants, _, err := a.grants("alice", row, a.Directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared.Chain = must(a.VerifyCalendarChain("alice", row, a.Directory, grants))(t)
+	for name, floor := range map[string][]byte{"known": p.keep(nil, p.calendar, p.tasks).Floor, "new": nil} {
+		k := must(a.Keep([]*Collection{&shared, tasks}, floor))(t)
+		if !maps.Equal(k.LeftOut, map[string]Refusal{"personal-alice": RefusedShared}) || headOf(t, k.Floor, "personal-alice") != shared.Chain.Heads[0] {
+			t.Errorf("%s: left out %v, or the head didn't move", name, k.LeftOut)
+		}
+		opened := p.restart(k)
+		p.opens(opened, p.tasks)
+		k = p.keep(must(opened.Floor())(t), p.calendar, p.tasks)
+		if !maps.Equal(k.LeftOut, map[string]Refusal{"personal-alice": RefusedOlder}) || headOf(t, k.Floor, "personal-alice") != shared.Chain.Heads[0] {
+			t.Errorf("%s, then as it was: left out %v", name, k.LeftOut)
+		}
+		p.refused(p.restart(k), p.calendar, RefusedNewKey)
+	}
+	// Somebody else's calendar has no place in the floor.
+	theirs := *own
+	theirs.Owner = "bob"
+	if k := must(a.Keep([]*Collection{&theirs, tasks}, nil))(t); len(must(decodeFloor(k.Floor))(t).calendars) != 1 || k.LeftOut["personal-alice"] != RefusedShared {
+		t.Errorf("somebody else's: left out %v", k.LeftOut)
 	}
 }
 

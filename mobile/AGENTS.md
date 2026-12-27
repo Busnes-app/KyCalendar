@@ -49,7 +49,7 @@ rules. `internal/clientcore` and the Go client packages own the operations.
     `keys` as `UnlockAccount` does its payload. `KeptAccount.OpenCalendar` returns the same `Calendar`
     handle, for reading only.
   - The app stores the floor before the keys after `Keep`, and `KeptAccount.Floor` before it shows
-    anything it opened. It passes the stored floor to `Keep`; an unreadable or missing one beside stored
+    anything it opened and after a refused calendar. It passes the stored floor to `Keep`; an unreadable or missing one beside stored
     keys is never treated as "none yet".
 - Residual copies that nothing clears (Wave 3 §3.2):
   - the ML-DSA and Ed25519 signing keys `clientcore.Unlock` expands to check that the payload

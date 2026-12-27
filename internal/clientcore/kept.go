@@ -228,8 +228,8 @@ type Kept struct {
 //
 // Only a calendar that is this account's alone is kept. One that is shared, or whose records are
 // older than the floor, is left out by name; the others are kept. The new floor holds the head of
-// every calendar the old one did, whether it is open now or not, so that a calendar that comes
-// back can't come back older.
+// every calendar the old one did, and the newest one seen of each of the account's own, kept or
+// not: a calendar that comes back can't come back older, nor as it was before it was shared.
 func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, error) {
 	if a.chains == nil {
 		return nil, errInput
@@ -251,15 +251,16 @@ func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, er
 			return nil, errInput
 		}
 		seen[id] = true
-		if c.Owner != a.Account || c.granted || !c.Chain.OnlyEver(a.Account) {
+		mine := c.Owner == a.Account
+		follows := mine && f.advance(c.Chain)
+		if !mine || c.granted || !c.Chain.OnlyEver(a.Account) {
 			left[id] = RefusedShared
 			continue
 		}
-		if head, ok := f.calendars[id]; ok && !accepts(c.Chain, head) {
+		if !follows {
 			left[id] = RefusedOlder
 			continue
 		}
-		f.calendars[id] = c.Chain.Heads[0]
 		keys[id] = map[uint64]keptKey{}
 		for v, k := range c.keys {
 			keys[id][v] = keptKey{k.Seed(), c.doubted[v]}
@@ -284,9 +285,16 @@ func (k keptKeys) wipe() {
 	}
 }
 
-func accepts(chain *contentkey.KeyChain, head [32]byte) bool {
-	_, ok := chain.Accepted[head]
-	return ok
+// advance moves a calendar's head to its verified chain's. It reports false, and moves nothing,
+// when the chain doesn't contain the head the floor has.
+func (f *keptFloor) advance(chain *contentkey.KeyChain) bool {
+	if head, ok := f.calendars[chain.ID]; ok {
+		if _, ok = chain.Accepted[head]; !ok {
+			return false
+		}
+	}
+	f.calendars[chain.ID] = chain.Heads[0]
+	return true
 }
 
 // KeptAccount opens calendars from kept keys. It holds no account key, so it opens no calendar,
@@ -324,7 +332,8 @@ func OpenKept(served, floor, keys []byte) (*KeptAccount, error) {
 }
 
 // Floor is the record to store before anything opened here is shown: the account's heads as
-// verified now, and the head of each calendar opened since. Every other calendar's head stays.
+// verified now, and the newest head of each calendar whose records verified since, opened or not.
+// Every other calendar's head stays.
 func (k *KeptAccount) Floor() ([]byte, error) {
 	if k.floor == nil {
 		return nil, errInput
@@ -345,22 +354,28 @@ func (k *KeptAccount) OpenCollection(row CollectionSnapshot) (*Collection, error
 		return nil, errInput
 	}
 	stored := k.keys[row.ID]
-	head, ok := k.floor.calendars[row.ID]
-	if stored == nil || !ok {
+	if _, ok := k.floor.calendars[row.ID]; stored == nil || !ok {
 		return nil, RefusedNewKey
 	}
+	a := k.account
+	// The head moves with every chain that verifies, so what is refused below can't be followed by
+	// the records from before it. A record that shares the calendar verifies only with its grants.
+	var chain *contentkey.KeyChain
+	grants, _, err := a.grants(a.Account, row, a.Directory)
+	if err == nil {
+		chain, err = a.VerifyCalendarChain(a.Account, row, a.Directory, grants)
+	}
+	follows := err == nil && k.floor.advance(chain)
 	if len(row.Grants) > 0 {
 		return nil, RefusedShared
 	}
-	a := k.account
-	chain, err := a.VerifyCalendarChain(a.Account, row, a.Directory, nil)
 	if err != nil {
 		return nil, err
 	}
 	if !chain.OnlyEver(a.Account) {
 		return nil, RefusedShared
 	}
-	if !accepts(chain, head) {
+	if !follows {
 		return nil, RefusedOlder
 	}
 	newest := HeadVersion(chain)
@@ -383,7 +398,6 @@ func (k *KeptAccount) OpenCollection(row CollectionSnapshot) (*Collection, error
 		// verifies now. A wrap that isn't served costs the trust for this opening only.
 		keys[v], doubted[v] = key, doubted[v] || s.doubted || !trusted[v]
 	}
-	k.floor.calendars[row.ID] = chain.Heads[0]
 	// Due: whether this version may still be written under is judged with the pins, which aren't
 	// here. So nothing is.
 	return &Collection{Org: a.Org, Key: keys[newest], keys: keys, doubted: doubted, Due: true,

@@ -152,8 +152,9 @@ func (k *KeptAccount) OpenCalendar(served []byte) (*Calendar, error) {
 	})
 }
 
-// Floor is the new floor record: the account as verified now, and each calendar opened since. The
-// app stores it before it shows anything of them.
+// Floor is the new floor record: the account as verified now, and each calendar whose records
+// verified since, refused or not. The app stores it before it shows anything of them, and after a
+// refusal.
 func (k *KeptAccount) Floor() ([]byte, error) {
 	defer runtime.KeepAlive(k)
 	return runKept(nil, func() ([]byte, error) {
