@@ -764,6 +764,35 @@ func TestKeptAccountIgnoresOthersCalendars(t *testing.T) {
 	}
 }
 
+// The same for a calendar that its owner really shares with this account, with its grants or without.
+func TestKeptAccountIgnoresCalendarsSharedWithIt(t *testing.T) {
+	alice := newPerson(t)
+	bob := enroll(t, must(hybridsig.Generate())(t), "org-a", "bob")
+	shared := alice.shared(alice.calendar)
+	shared.Contacts = map[string]ContactChains{"alice": {alice.account.Bundles, alice.account.Devices}}
+	// The share is real: its owner's own view verifies it.
+	a := alice.unlock()
+	grants, _, err := a.grants("alice", shared, a.Directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.VerifyCalendarChain("alice", shared, a.Directory, grants); err != nil {
+		t.Fatal(err)
+	}
+	without := shared
+	without.Grants = nil
+	k := bob.keep(nil, bob.tasks)
+	opened := bob.restart(k)
+	for name, row := range map[string]CollectionSnapshot{"with its grants": shared, "without them": without} {
+		if c, err := opened.OpenCollection(row); c != nil || err != RefusedNewKey {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !bytes.Equal(must(opened.Floor())(t), k.Floor) {
+			t.Errorf("%s: the floor changed", name)
+		}
+	}
+}
+
 // What was doubted at sign-in stays so, and so does what the chains say. A missing wrap counts while it is missing.
 func TestKeptDoubt(t *testing.T) {
 	p := newPerson(t)
