@@ -540,7 +540,7 @@ func TestLeftOutCalendarCantComeBackOlder(t *testing.T) {
 	}
 }
 
-// Doubt is only ever added: what was doubted at sign-in stays so, and what the records say later counts.
+// What was doubted at sign-in stays so, and so does what the chains say. A missing wrap counts while it is missing.
 func TestKeptDoubt(t *testing.T) {
 	p := newPerson(t)
 	created := lastOf(t, p.calendar.Chain).Hash()
@@ -571,6 +571,31 @@ func TestKeptDoubt(t *testing.T) {
 	want("no wrap", doubted(k, row), true, false)
 	row.Older = []WrapSnapshot{{p.calendar.Older[0].WrapRecord, p.calendar.WrappedSeed}, {}}
 	want("another wrap", doubted(k, row), true, false)
+
+	// One account over several answers: only a wrap that verifies brings the trust back, and never
+	// over the sign-in's doubt.
+	for _, c := range []struct {
+		name   string
+		k      *Kept
+		stored bool
+	}{{"trusted", k, false}, {"doubted", stored, true}} {
+		account := p.restart(c.k)
+		for i, older := range [][]WrapSnapshot{nil, p.calendar.Older, row.Older, p.calendar.Older} {
+			next := p.calendar
+			next.Older = older
+			if got := p.opens(account, next).doubted[1]; got != (c.stored || i%2 == 0) {
+				t.Errorf("%s at sign-in, answer %d: doubted %v", c.name, i, got)
+			}
+		}
+	}
+
+	// A version without a key, whose wrap isn't served either: what is under it stays closed.
+	keys = must(decodeKeys(bytes.Clone(k.Keys)))(t)
+	delete(keys["personal-alice"], 1)
+	row.Older = nil
+	if _, err := p.opens(p.restart(&Kept{Keys: must(keys.encode())(t), Floor: k.Floor}), row).Name(); !errors.Is(err, contentkey.ErrOpen) {
+		t.Errorf("a name without its key: %v", err)
+	}
 
 	p.loseTablet(created)
 	want("made by a tablet revoked since", doubted(k, p.calendar), false, true)

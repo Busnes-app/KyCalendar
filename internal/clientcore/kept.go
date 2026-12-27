@@ -379,7 +379,8 @@ func (k *KeptAccount) OpenCollection(row CollectionSnapshot) (*Collection, error
 			}
 			return nil, errInput
 		}
-		// Doubt is only ever added: what was doubted at sign-in stays so.
+		// Trust needs all three every time: the sign-in's word, the chain's, and a served wrap that
+		// verifies now. A wrap that isn't served costs the trust for this opening only.
 		keys[v], doubted[v] = key, doubted[v] || s.doubted || !trusted[v]
 	}
 	k.floor.calendars[row.ID] = chain.Heads[0]

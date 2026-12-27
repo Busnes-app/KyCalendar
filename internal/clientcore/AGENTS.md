@@ -80,7 +80,9 @@ the formats and their checks.
     `Refusal`, keeps its old head and doesn't stop the others (`TestKeepLeavesOut`); one that isn't open keeps its head too, so it
     can't come back older (`TestLeftOutCalendarCantComeBackOlder`).
   - `OpenCollection` needs the newest version's key and compares every kept key with the verified chain
-    (`TestKeptKeysMustMatchTheChain`). Doubt is only ever added (`TestKeptDoubt`).
+    (`TestKeptKeysMustMatchTheChain`). A version is doubted if it was at sign-in, if the chain says so,
+    or if no wrap served for it now verifies as trusted. The first two stay, since the floor holds the chains' heads; the last is judged
+    at each opening, as the browser does (`TestKeptDoubt`).
   - A change to either record's layout changes its format line; an unknown one is refused, never guessed at.
 - Events with guests (`guests.go`; the rules are `clientitip`'s): `GuestEnv` is the account and the people
   an operation is about, as `clientitip.Env`. `Trust` says how far the pins know somebody's served identity:
