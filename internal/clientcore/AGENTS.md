@@ -69,6 +69,23 @@ the formats and their checks.
   isn't safe for concurrent use. Arguments are bounded by `MaxAccountInput`. The pin store
   (`NewPinStore`, `TakeOvertaken`, `FoldPins`, `LoadPins`, `ConfirmContacts`) is here because unlock and every
   collection load use it; signing, sealing and enrollment stay in `cmd/calendarwasm`.
+- Kept keys (`kept.go`): `UnlockedAccount.Keep` makes two versioned binary records from which `OpenKept` opens calendars after a
+  restart, without the payload: the keys, and a floor (organisation, account, identity, the heads of the three account chains and of
+  each calendar's key chain). The app reads neither.
+  - Only a calendar that is the account's alone is kept or opened: its own, no grant served, no other holder in any record
+    (`KeyChain.OnlyEver`). `KeptAccount` has no account key, inbox key or pins, so a new version or a shared calendar waits for the next
+    sign-in, and everything it opens is `Due`.
+  - Heads only move forward. `Keep` checks a floor it is given itself, as `Follows` does, and fails for another account, identity or
+    older account records (`TestKeptFloorHoldsTheAccount`). A calendar that is shared or behind its head is left out by name with its
+    `Refusal` and doesn't stop the others (`TestKeepLeavesOut`). The head of the account's own calendar moves whenever its records
+    verify and contain the old head, kept or opened or not, so it can't come back as it was before it was shared
+    (`TestKeptCalendarsThatChanged`, `TestSharedCalendarCantComeBackAsItWas`). Records that don't verify, and a calendar that isn't
+    served, move nothing (`TestLeftOutCalendarCantComeBackOlder`). The app stores `Floor` after a refusal too.
+  - `OpenCollection` needs the newest version's key and compares every kept key with the verified chain
+    (`TestKeptKeysMustMatchTheChain`). A version with a kept key is doubted if it was at sign-in, if the
+    chain says so, or if no wrap served for it now verifies as trusted. The first two stay, since the floor holds the chains' heads; the
+    last is judged at each opening, as the browser does. What is under a version without a kept key stays closed (`TestKeptDoubt`).
+  - A change to either record's layout changes its format line; an unknown one is refused, never guessed at.
 - Events with guests (`guests.go`; the rules are `clientitip`'s): `GuestEnv` is the account and the people
   an operation is about, as `clientitip.Env`. `Trust` says how far the pins know somebody's served identity:
   `new`, `known`, `verified` (safety number compared) or `changed`, which is also an address remembered for

@@ -57,6 +57,7 @@ type Collection struct {
 	// (clientitip.FoldTarget).
 	Chain    *contentkey.KeyChain
 	metadata []byte
+	granted  bool         // grant records were served: it is, or was, shared
 	self     itip.Address // the account that opened it
 }
 
@@ -179,7 +180,7 @@ func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, e
 	}
 	head := HeadVersion(chain)
 	return &Collection{Org: a.Org, Key: keys[head], keys: keys, doubted: doubted, Due: a.Due(chain, dir, a.Pins, grants),
-		Owner: owner, Role: role, Chain: chain, metadata: row.Metadata, self: a.Address()}, nil
+		Owner: owner, Role: role, Chain: chain, metadata: row.Metadata, granted: len(row.Grants) > 0, self: a.Address()}, nil
 }
 
 // Due reports whether chain's newest version must be replaced before a write (EE9(2)), as every

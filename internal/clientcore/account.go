@@ -132,6 +132,8 @@ type UnlockedAccount struct {
 	// PendingPins are pin records this session signed for a share. Their trust holds at once; a
 	// history the server serves without them gets them folded back in, and a share re-sends them.
 	PendingPins map[[32]byte]PinSnapshot
+	// chains are the account's own chains as this unlock verified them; Keep records their heads.
+	chains *accountChains
 }
 
 // Wipe clears the account and inbox seeds and every cached collection key, and empties the account: every
@@ -171,6 +173,55 @@ func DecodeChain(rows [][]byte, kind string) ([]contentkey.Record, error) {
 	return records, nil
 }
 
+// accountChains are an account's three verified chains: one head each, nothing refused, and a
+// bundle that names the device and slot heads.
+type accountChains struct {
+	bundles *contentkey.BundleChain
+	devices *contentkey.DeviceChain
+	slots   *contentkey.SlotChain
+}
+
+// verifyAccountChains verifies the public chains of a served account. Which identity they belong
+// to is the caller's check: the payload's at sign-in (Unlock), the floor's afterwards (OpenKept).
+func verifyAccountChains(s AccountSnapshot) (*accountChains, error) {
+	b, err := DecodeChain(s.Bundles, contentkey.TypeBundle)
+	if err != nil {
+		return nil, err
+	}
+	d, err := DecodeChain(s.Devices, contentkey.TypeDevice)
+	if err != nil {
+		return nil, err
+	}
+	l, err := DecodeChain(s.Slots, contentkey.TypeSlot)
+	if err != nil {
+		return nil, err
+	}
+	bundles := contentkey.VerifyBundles(s.Org, s.Account, b)
+	devices := contentkey.VerifyDeviceChain(s.Org, s.Account, bundles.Identities, d)
+	slots := contentkey.VerifySlotChain(s.Org, s.Account, bundles.Identities, devices, l)
+	if bundles.KeyChange || len(bundles.Heads) != 1 || len(devices.Heads) != 1 || len(slots.Heads) != 1 ||
+		len(bundles.Refused)+len(devices.Refused)+len(slots.Refused) != 0 {
+		return nil, errInput
+	}
+	c := &accountChains{bundles, devices, slots}
+	bundle, dh, sh := c.bundle(), devices.Heads[0], slots.Heads[0]
+	if !bytes.Equal(dh[:], bundle.Field("device chain head hash")) || !bytes.Equal(sh[:], bundle.Field("slot chain head hash")) {
+		return nil, errInput
+	}
+	return c, nil
+}
+
+func (c *accountChains) bundle() contentkey.Record { return c.bundles.Accepted[c.bundles.Heads[0]] }
+
+func (c *accountChains) account() *contentkey.Account {
+	return &contentkey.Account{Bundles: c.bundles, Devices: c.devices}
+}
+
+func (c *accountChains) identity() []byte {
+	b := c.bundle()
+	return IdentityFingerprint(b.FieldInt("identity key version"), b.Field("identity public key"))
+}
+
 // Unlock verifies the served account records (JSON AccountSnapshot) against a keyring payload and
 // opens the account key. It keeps nothing of the payload: the caller clears it.
 func Unlock(served, payload []byte) (*UnlockedAccount, error) {
@@ -184,41 +235,23 @@ func Unlock(served, payload []byte) (*UnlockedAccount, error) {
 	}
 	defer wipeKeyPair(slot)
 	defer wipeKeyPair(device)
-	b, err := DecodeChain(snapshot.Bundles, contentkey.TypeBundle)
+	chains, err := verifyAccountChains(snapshot)
 	if err != nil {
 		return nil, err
 	}
-	d, err := DecodeChain(snapshot.Devices, contentkey.TypeDevice)
-	if err != nil {
-		return nil, err
-	}
-	s, err := DecodeChain(snapshot.Slots, contentkey.TypeSlot)
-	if err != nil {
-		return nil, err
-	}
-	org, account := snapshot.Org, snapshot.Account
-	bundles := contentkey.VerifyBundles(org, account, b)
-	devices := contentkey.VerifyDeviceChain(org, account, bundles.Identities, d)
-	slots := contentkey.VerifySlotChain(org, account, bundles.Identities, devices, s)
-	if bundles.KeyChange || len(bundles.Heads) != 1 || len(devices.Heads) != 1 || len(slots.Heads) != 1 ||
-		len(bundles.Refused)+len(devices.Refused)+len(slots.Refused) != 0 {
-		return nil, errInput
-	}
-	bundle := bundles.Accepted[bundles.Heads[0]]
-	dh, sh := devices.Heads[0], slots.Heads[0]
-	descriptor := slots.Slots["keyring"]
-	web := devices.Devices[WebDeviceID]
+	org, account, bundle := snapshot.Org, snapshot.Account, chains.bundle()
+	descriptor := chains.slots.Slots["keyring"]
+	web := chains.devices.Devices[WebDeviceID]
 	if descriptor.Kind != "keyring" || !bytes.Equal(descriptor.PublicKey, slot.PublicKey()) ||
 		web.Kind != contentkey.ClientWebKeyring || !bytes.Equal(web.XWing, device.PublicKey()) || !bytes.Equal(web.Signing, signer.Public().Bytes()) ||
-		!bytes.Equal(dh[:], bundle.Field("device chain head hash")) || !bytes.Equal(sh[:], bundle.Field("slot chain head hash")) ||
-		!bytes.Equal(PinnedIdentity(payload), IdentityFingerprint(bundle.FieldInt("identity key version"), bundle.Field("identity public key"))) {
+		!bytes.Equal(PinnedIdentity(payload), chains.identity()) {
 		return nil, errInput
 	}
 	aw, err := contentkey.DecodeRecord(snapshot.AccountWrapRecord)
 	if err != nil {
 		return nil, err
 	}
-	ac := &contentkey.Account{Bundles: bundles, Devices: devices}
+	ac := chains.account()
 	opened, err := contentkey.OpenAccountFromSlotV2(org, account, slot, contentkey.SlotKeyring, "keyring", aw, snapshot.AccountWrap, true, ac)
 	if err != nil {
 		return nil, err
@@ -239,7 +272,7 @@ func Unlock(served, payload []byte) (*UnlockedAccount, error) {
 	}
 	groups := number.Groups()
 	a := &UnlockedAccount{Org: org, Account: account, AccountSeed: opened.Seed(), Directory: contentkey.Directory{account: ac},
-		AccountVersion: bundle.FieldInt("account key version"), InboxSeed: inbox.Seed(), InboxVersion: bundle.FieldInt("inbox key version"), SafetyNumber: strings.Join(groups[:], " "), DefaultCalendarID: defaultID}
+		AccountVersion: bundle.FieldInt("account key version"), InboxSeed: inbox.Seed(), InboxVersion: bundle.FieldInt("inbox key version"), SafetyNumber: strings.Join(groups[:], " "), DefaultCalendarID: defaultID, chains: chains}
 	if err := a.LoadPins(snapshot.Pins); err != nil {
 		a.Wipe()
 		return nil, err

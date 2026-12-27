@@ -3,6 +3,8 @@
 import org.kysecurity.calendar.gocore.mobile.Account;
 import org.kysecurity.calendar.gocore.mobile.Calendar;
 import org.kysecurity.calendar.gocore.mobile.GeneratedKey;
+import org.kysecurity.calendar.gocore.mobile.KeptAccount;
+import org.kysecurity.calendar.gocore.mobile.KeptRecords;
 import org.kysecurity.calendar.gocore.mobile.KeyHandle;
 import org.kysecurity.calendar.gocore.mobile.Mobile;
 import org.kysecurity.calendar.gocore.mobile.Split;
@@ -34,7 +36,17 @@ final class Consumer {
         Calendar calendar = account.openCalendar(new byte[0]);
         String name = calendar.name();
         byte[] object = calendar.openObject(new byte[0]);
+        account.follows(new byte[0]);
+        KeptRecords records = account.keep(new byte[0]);
+        byte[] keys = records.takeKeys();
+        byte[] floor = records.floor();
+        byte[] leftOut = records.leftOut();
+        records.close();
         calendar.close();
         account.close();
+        KeptAccount kept = Mobile.openKept(new byte[0], floor, keys);
+        Calendar again = kept.openCalendar(new byte[0]);
+        byte[] nextFloor = kept.floor();
+        kept.close();
     }
 }
