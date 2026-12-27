@@ -1,6 +1,6 @@
 import build from '../ky-ui/brand-build.json';
 
-const brand: Pick<typeof build, 'strings' | 'suite'> & { legal?: { eula: string; privacy: string } } = build;
+const brand: Pick<typeof build, 'strings'> & { legal?: { eula: string; privacy: string } } = build;
 
 export function LegalFooter() {
   return (
@@ -11,7 +11,6 @@ export function LegalFooter() {
         <a href={brand.legal.privacy} target="_blank" rel="noopener noreferrer">Privacy Policy</a>
       </div>}
       <p className="ky-legal-line">{brand.strings.operatorLine}</p>
-      {brand.legal && <p className="ky-code-notice" role="note">{`Code not verified: you're trusting ${brand.suite}'s server for this page.`}</p>}
     </footer>
   );
 }

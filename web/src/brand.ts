@@ -20,3 +20,6 @@ export const names = {
 
 /** The sign-in and About line; only an install busnes.app LLC operates shows the operator line. */
 export const brandLine = (operated: boolean) => operated ? brand.strings.operatorLine : brand.strings.technologyLine;
+
+/** What a browser user trusts, said once in a hosted member's Settings → Account (owner decision 2026-12-27). */
+export const TRUST_TEXT = [brand.strings.browserTrustLine, brand.strings.phoneAppsLine, brand.strings.phoneSignInLine].filter(Boolean).join(' ');
