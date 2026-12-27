@@ -690,6 +690,42 @@ func TestClosedCalendarCantComeBackOlder(t *testing.T) {
 	}
 }
 
+// The order of openings in one sign-in doesn't matter, and of two branches the first one seen counts.
+func TestSeenHeadsOnlyMoveForward(t *testing.T) {
+	p := newPerson(t)
+	newer, other := p.rotated(p.calendar, nil), p.rotated(p.calendar, nil)
+	closed := newer
+	closed.WrapRecord, closed.WrappedSeed, closed.Older = nil, nil, nil
+	head := lastOf(t, newer.Chain).Hash()
+	if head == lastOf(t, other.Chain).Hash() {
+		t.Fatal("the branches are the same")
+	}
+	for name, then := range map[string]CollectionSnapshot{"older first": closed, "another branch": other} {
+		a := p.unlock()
+		first := p.calendar
+		if name == "another branch" {
+			first = newer
+		}
+		open := must(a.OpenCollection(first))(t)
+		if c, err := a.OpenCollection(then); (err == nil) != (name == "another branch") {
+			t.Fatalf("%s: %v", name, err)
+		} else if err == nil {
+			open = c
+		}
+		var floor []byte
+		for range 2 { // Keeping again changes nothing.
+			k := must(a.Keep([]*Collection{open}, floor))(t)
+			if !maps.Equal(k.LeftOut, map[string]Refusal{"personal-alice": RefusedOlder}) || headOf(t, k.Floor, "personal-alice") != head {
+				t.Errorf("%s: left out %v, or the wrong head", name, k.LeftOut)
+			}
+			if floor != nil && !bytes.Equal(floor, k.Floor) {
+				t.Errorf("%s: the floor changed", name)
+			}
+			floor = k.Floor
+		}
+	}
+}
+
 // What was doubted at sign-in stays so, and so does what the chains say. A missing wrap counts while it is missing.
 func TestKeptDoubt(t *testing.T) {
 	p := newPerson(t)

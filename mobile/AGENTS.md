@@ -43,7 +43,7 @@ rules. `internal/clientcore` and the Go client packages own the operations.
 - Kept keys (`kept.go`; the rules are `clientcore`'s): `Account.Keep(floor)` makes two records of the
   calendars open at that moment. The keys record holds calendar keys: Kotlin takes it once, seals it
   under Android Keystore and zeroes its copy. The floor covers every own calendar handed to
-  `OpenCalendar`, so the app passes one without a wrap too. The floor record holds no secret, but whoever can put an
+  `OpenCalendar`, so the app must hand it one without a wrap too. The floor record holds no secret, but whoever can put an
   older one back can make older records count again, so the app seals it too. `LeftOut` names every open
   calendar that got no key.
   - After a restart `OpenKept(served, floor, keys)` opens the account without the payload and zeroes

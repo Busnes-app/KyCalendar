@@ -133,8 +133,8 @@ type UnlockedAccount struct {
 	// history the server serves without them gets them folded back in, and a share re-sends them.
 	PendingPins map[[32]byte]PinSnapshot
 	// seen is the newest chain of each of the account's own calendars that verified here, its key
-	// opened or not. Keep moves the floor's heads to them.
-	seen map[string]*contentkey.KeyChain
+	// opened or not. Keep moves the floor's heads to them. Only hashes: it outlives Collections.
+	seen map[string]chainHashes
 	// chains are the account's own chains as this unlock verified them; Keep records their heads.
 	chains *accountChains
 }

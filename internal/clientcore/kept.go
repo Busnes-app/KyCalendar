@@ -243,8 +243,8 @@ func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, er
 		}
 	}
 	f = f.moved(a.chains)
-	for _, chain := range a.seen {
-		f.advance(chain)
+	for id, chain := range a.seen {
+		f.advance(id, chain)
 	}
 	keys, left := keptKeys{}, map[string]Refusal{}
 	defer keys.wipe()
@@ -256,7 +256,7 @@ func (a *UnlockedAccount) Keep(calendars []*Collection, floor []byte) (*Kept, er
 		}
 		seen[id] = true
 		mine := c.Owner == a.Account
-		follows := mine && f.advance(c.Chain)
+		follows := mine && f.advance(id, hashesOf(c.Chain))
 		if !mine || c.granted || !c.Chain.OnlyEver(a.Account) {
 			left[id] = RefusedShared
 			continue
@@ -291,14 +291,22 @@ func (k keptKeys) wipe() {
 
 // advance moves a calendar's head to its verified chain's. It reports false, and moves nothing,
 // when the chain doesn't contain the head the floor has.
-func (f *keptFloor) advance(chain *contentkey.KeyChain) bool {
-	if head, ok := f.calendars[chain.ID]; ok {
-		if _, ok = chain.Accepted[head]; !ok {
-			return false
-		}
+func (f *keptFloor) advance(id string, chain chainHashes) bool {
+	if head, ok := f.calendars[id]; ok && !slices.Contains(chain.records, head) {
+		return false
 	}
-	f.calendars[chain.ID] = chain.Heads[0]
+	f.calendars[id] = chain.head
 	return true
+}
+
+// chainHashes is what the floor needs of a verified chain: its head and every record it contains.
+type chainHashes struct {
+	head    [32]byte
+	records [][32]byte
+}
+
+func hashesOf(chain *contentkey.KeyChain) chainHashes {
+	return chainHashes{chain.Heads[0], slices.Collect(maps.Keys(chain.Accepted))}
 }
 
 // KeptAccount opens calendars from kept keys. It holds no account key, so it opens no calendar,
@@ -369,7 +377,7 @@ func (k *KeptAccount) OpenCollection(row CollectionSnapshot) (*Collection, error
 	if err == nil {
 		chain, err = a.VerifyCalendarChain(a.Account, row, a.Directory, grants)
 	}
-	follows := err == nil && k.floor.advance(chain)
+	follows := err == nil && k.floor.advance(row.ID, hashesOf(chain))
 	if stored == nil {
 		return nil, RefusedNewKey
 	}

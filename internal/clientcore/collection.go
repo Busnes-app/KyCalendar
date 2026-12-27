@@ -189,15 +189,14 @@ func (a *UnlockedAccount) saw(chain *contentkey.KeyChain) {
 	if chain.Owner != a.Account {
 		return
 	}
-	if before := a.seen[chain.ID]; before != nil {
-		if _, ok := chain.Accepted[before.Heads[0]]; !ok {
-			return
-		}
+	now := hashesOf(chain)
+	if before, ok := a.seen[chain.ID]; ok && !slices.Contains(now.records, before.head) {
+		return
 	}
 	if a.seen == nil {
-		a.seen = map[string]*contentkey.KeyChain{}
+		a.seen = map[string]chainHashes{}
 	}
-	a.seen[chain.ID] = chain
+	a.seen[chain.ID] = now
 }
 
 // Due reports whether chain's newest version must be replaced before a write (EE9(2)), as every
