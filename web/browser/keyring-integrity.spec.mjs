@@ -96,7 +96,7 @@ for (const fragment of ['', '#kh=synthetic-handoff']) {
       });
       site.phase.legacy = false;
       await page.goto(site.url + '/?upgrade' + fragment, { waitUntil: 'commit' });
-      await expect(page.getByRole('note')).toContainText('Code not verified');
+      await expect(page.locator('.ky-legal-line')).toContainText('Krotri');
       expect(loads).toEqual([{ controlled: true, hash: fragment }, { controlled: false, hash: '' }]);
       expect(fetches).toEqual([false]);
       expect(await page.evaluate(async () => ({
@@ -176,7 +176,7 @@ test('hosted CSP blocks service-worker registration in Chromium', async ({ page,
   try {
     site.phase.legacy = false;
     await page.goto(site.url);
-    await expect(page.getByRole('note')).toContainText('Code not verified');
+    await expect(page.locator('.ky-legal-line')).toContainText('Krotri');
     const workerURL = site.url + '/policy-worker.js';
     const script = await page.request.get(workerURL);
     expect(script.status()).toBe(200);
