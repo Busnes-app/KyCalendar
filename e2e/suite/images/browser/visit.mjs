@@ -101,10 +101,10 @@ async function identity(p) {
     if (!/^KYR1-/.test(kit)) return; // the page has moved on, or is not ready
     if (!secrets.includes(kit)) secrets.push(kit);
     await confirm.fill(kit, { timeout: 5_000 }).catch(() => {});
-    await press(p, /^Save keyring/);
+    await press(p, 'Finish & continue');
     return;
   }
-  await press(p, 'Continue with passkey') || await press(p, 'Set up suite keyring') || await press(p, /^Enable encryption for /);
+  await press(p, 'Continue with passkey') || await press(p, 'Set up encryption') || await press(p, /^Enable encryption for /);
 }
 
 /** Does what KyIdentity and the app ask on the way until done() is true. */

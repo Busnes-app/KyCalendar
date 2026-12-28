@@ -9,7 +9,7 @@ repository as a copy.
 ## Ownership
 - `apps.lock`: `<app> <https://github.com/Busnes-app/<repo>.git> <full SHA>` per line. Pin only a
   commit whose `kye2e` gate has merged. A KyCalendar with `setMailbox` needs a KyIdentity that sends `mailbox_address`
-  to it, or the scenarios have no addresses to invite. Pinned: KyCalendar, KyIdentity, KyMessages, KyPost, KyNotes.
+  to it, or the scenarios have no addresses to invite. Pinned: KyCalendar, KyIdentity, KyMessages, KyPost, KyNotes, KyDrive.
 - `images/<app>.Dockerfile`: builds the pinned commit with `-tags kye2e` into the local image
   `kye2e/<app>:<sha>`. No app's own Dockerfile changes; the release image is the app's own
   Dockerfile at the same commit (`kye2e-release/<app>:<sha>`). Nothing is pushed. KyPost's
@@ -36,12 +36,12 @@ repository as a copy.
   fixed address, no published port) answers one name, the TXT proof of `mail.e2e.test`, and only
   KyPost asks it: today's KyPost creates a hosted account only while that proof is in DNS. `s3` is SeaweedFS
   (the image KyCalendar CI pins) behind `https://s3.e2e.test`; the driver creates the versioned
-  `kynotes` and `kypost` buckets before those apps start. KyNotes runs live in `multi` mode serving cell `e2e-1`
+  `kynotes`, `kypost` and `kycalendar` buckets before those apps start. KyNotes runs live in `multi` mode serving cell `e2e-1`
   (`KY_CELLS`) on PostgreSQL and that bucket, its SSO client and
   directory poll fixed by the environment, native archives off.
 - `smoke_test.go`: `start` brings one install up (images, KyIdentity's
   fresh PostgreSQL initialization, the bootstrap administrator from `kyidentity bootstrap-admin`'s one-time link, the
-  `kycalendar`, `kymessages`, `kypost` and `kynotes` OIDC clients, the `kynotes` and `kypost` buckets, `kycalendar`'s region map `e2e-1` → X,
+  `kycalendar`, `kymessages`, `kypost` and `kynotes` OIDC clients, the buckets, `kycalendar`'s region map `e2e-1` → X,
   `e2e-2` → Y, and the `kypost` `suite_webhook` paired system linked to the `kypost` app
   registry record, and the mail domain claimed and verified over KyPost's administrator API, whose TXT value
   `dns` serves; `claimMailDomain`). `TestSmoke`, one row per app in `targets`: each pinned `kye2e` image starts
@@ -91,6 +91,16 @@ repository as a copy.
   KyIdentity to an app is still open; `newOrgWhileRunning` turns KyDrive on for an organization it never heard of;
   `factorsReset` resets a person's second factors and expects every app to take the message and to let them in after a
   disable and enable, and after a suspension. `linkDrive` (`drive_test.go`) links a Drive phone, which S8 expects to be wiped.
+- `newcomer.sh`, `NEWCOMER.md`, `images/browser/newcomer.mjs`, `newcomer_test.go`: the run as two brand-new people,
+  from the first page to a second sign-in in a fresh browser. The script does only what a page tells the person, writes
+  PASS, FAIL or NOT RUN per step with a screenshot, and notes every place where nothing on the page helped (`stuck`).
+  A step that was not run is never a pass: exit 0 only when all passed, 1 on a failure, 2 when something was not run.
+  Addresses and accounts come from `NEWCOMER_*`, never from the repository; passwords, passkeys and recovery codes stay in the
+  state volume and out of the report. `newcomer.sh` runs it against a real install, `newcomer.sh rehearse` against this
+  suite's (`TestNewcomer`, only with `E2E_NEWCOMER`; not part of `run.sh`). `E2E_HOLD=<file>` keeps the install
+  while that file exists, and touching `<file>.go` runs the script again with two new people. `E2E_BILLING_COMPOSE` names a
+  compose file from outside this public repository that adds a billing service (profile `billing`, `startBilling`); without
+  it the trial and members pages are NOT RUN. `E2E_BROWSER_MEMORY` sets the browser's memory.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all
@@ -160,10 +170,11 @@ repository as a copy.
   waiting out the real deletion grace window. The driver's other SQL writes are two KyNotes time
   and client shortcuts, both named in `kynotes_test.go` or S7: the notebook key envelope a client
   would make, and moving KyNotes' purge fence back past its 20-minute late-PUT window.
+- Staff administrators' user names start with `adm_`: a hosted KyIdentity refuses others.
 - The driver generates secrets per run. Compose sets `PUSH_RELAY_URL` and `APNS_RELAY_URL` to empty for each test app.
 - Keep test files discoverable by default so CodeQL finds the Go package. `enable_test.go`
   opts in with `kye2e`. Every Docker-backed test calls `start`, which skips before setup by default.
-- Runs only from `run.sh`: on Major `E2E_BUILDER=<memory-capped buildx builder> kslot e2e/suite/run.sh`,
+- Runs only from `run.sh` and `newcomer.sh rehearse`: on Major `E2E_BUILDER=<memory-capped buildx builder> kslot e2e/suite/run.sh`,
   and in `.github/workflows/suite-e2e.yml` (manual and nightly, never a required check).
 
 ## Verification
