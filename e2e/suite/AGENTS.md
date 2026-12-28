@@ -30,18 +30,21 @@ repository as a copy.
   because the pinned KyCalendar signs nonces with a process-local key. PostgreSQL serves TLS
   from the run's CA with bounded keepalives, because KyPost's table mode requires
   `sslmode=verify-full`; the other apps connect without TLS as before. KyPost runs live in
-  table-backed `multi` mode serving both cells (`e2e-1,e2e-2`) with `KYPOST_NATIVE_MAIL=false`
-  (native receiving/SMTP waits on CoreDNS), `PAIRING_SECRET` bound to KyIdentity's
-  `suite_webhook` secret, and `sso.json` stored in `kypost_volumes.documents`. `s3` is SeaweedFS
+  table-backed `multi` mode serving both cells (`e2e-1,e2e-2`) with `KYPOST_NATIVE_MAIL=true`,
+  message bodies in the versioned `kypost` bucket, native receiving and SMTP off, `PAIRING_SECRET` bound to KyIdentity's
+  `suite_webhook` secret, and `sso.json` stored in `kypost_volumes.documents`. `dns` (CoreDNS, a
+  fixed address, no published port) answers one name, the TXT proof of `mail.e2e.test`, and only
+  KyPost asks it: today's KyPost creates a hosted account only while that proof is in DNS. `s3` is SeaweedFS
   (the image KyCalendar CI pins) behind `https://s3.e2e.test`; the driver creates the versioned
-  `kynotes` bucket before KyNotes starts. KyNotes runs live in `multi` mode serving cell `e2e-1`
+  `kynotes` and `kypost` buckets before those apps start. KyNotes runs live in `multi` mode serving cell `e2e-1`
   (`KY_CELLS`) on PostgreSQL and that bucket, its SSO client and
   directory poll fixed by the environment, native archives off.
 - `smoke_test.go`: `start` brings one install up (images, KyIdentity's
   fresh PostgreSQL initialization, the bootstrap administrator from `kyidentity bootstrap-admin`'s one-time link, the
-  `kycalendar`, `kymessages`, `kypost` and `kynotes` OIDC clients, the `kynotes` bucket, `kycalendar`'s region map `e2e-1` → X,
+  `kycalendar`, `kymessages`, `kypost` and `kynotes` OIDC clients, the `kynotes` and `kypost` buckets, `kycalendar`'s region map `e2e-1` → X,
   `e2e-2` → Y, and the `kypost` `suite_webhook` paired system linked to the `kypost` app
-  registry record). `TestSmoke`, one row per app in `targets`: each pinned `kye2e` image starts
+  registry record, and the mail domain claimed and verified over KyPost's administrator API, whose TXT value
+  `dns` serves; `claimMailDomain`). `TestSmoke`, one row per app in `targets`: each pinned `kye2e` image starts
   in multi mode against the `.test` issuer (KyCalendar X as two replicas on one database in cell
   `e2e-1`, Y in `e2e-2`; KyIdentity; KyMessages serving both cells; KyPost serving both cells
   over HTTPS; KyNotes in `e2e-1`), the release image at the same commit refuses at the last gate, and the test image
@@ -60,6 +63,34 @@ repository as a copy.
   sealed and page share links and a paired device through KyNotes' API. KyNotes encrypts in the
   client, so the driver stores the notebook's key envelope with SQL, as KyNotes' own tests do
   (`keyForTest`); a documented shortcut, like S7's. `notesOrgRows` reads every `org_id` column.
+- `phone_test.go`: `phone`, the Android apps' native sign-in (PKCE, a KyIdentity login of its own, the
+  App Link's code), and `answers`, what each of a person's credentials gets. The clients are registered
+  with the back-channel logout and App Link addresses the hosted cell uses (ky-kubernetes `cell/apps/idp.py`).
+- `mail_test.go`: KyPost requests that need a fresh confirmation (`confirmed`): claiming and verifying the
+  mail domain as the staff administrator, as the hosted service does (`kypost-server apply-setup` refuses
+  installs that keep their settings in PostgreSQL), and making an API token.
+  `staffAtKyPost` first gives the staff administrator KyPost and its `kypost.admin` role.
+- `browser_test.go`: `visit`, one person's visit to the hosted Calendar. The kye2e server can't carry the
+  hosted web app (KyCalendar refuses kye2e with kyhosted), so `calendar-web` serves the pinned commit's
+  own beside it and `front` sends it every page. `calendar-web` and `browser` are in the `browser` profile:
+  started in S3 only, 48 MiB and 1 GiB on top of the 5 GiB `checkMemory` allows, and no two visits at once.
+  The script finds controls by role and name; a failed visit prints what the page showed and leaves
+  a screenshot in `artifacts/`, without keys, typed text or tokens. It uses each person's passkey, whose
+  counter rises from then on. The driver's own sign-ins use the key stretching KyIdentity asks for (`ksf`), so both sign
+  in with the same password, and the kye2e KyIdentity image builds the WebAssembly its keyring pages load.
+- `drive_test.go`: S5, and `startDrive`, which adds KyDrive (cell `e2e-1`) and the witness its encrypted workspaces need
+  while the suite runs (profile `drive`, 560 MiB on top of `checkMemory`'s 5 GiB). It makes the keys with the witness
+  program itself, registers the client and the directory connection as a second staff administrator (`secondAdmin`:
+  KyIdentity limits one account's password confirmations), and turns the app on for orgs A and B. It writes their first
+  payment, eight days old, into KyDrive's database, since KyDrive allows public links from a week after it. It then waits for KyDrive's first storage grant for each org (KyDrive, like KyNotes, refuses writes until the pool answers), so S5's upload doesn't race the cold pool. S7's first KyNotes write after S6's resume doesn't wait: one 503 with
+  `Retry-After` is retried once, and a 413 fails (`afterResume`). S6 saves a page from the moment of the resume (`savesFromResume`): 200 or that 503, never 413. KyDrive and the witness run as the user who runs
+  the suite: they accept only key files and folders that are that user's alone.
+- `staff_role_test.go`: `staffByRole`, KyDrive's and KyNotes' administrators: only somebody of the staff organization
+  with the role `kydrive.admin` or `kynotes.admin` in KyIdentity, each change behind a confirmation, and refused once
+  the role or their sessions are gone; password routes answer 404. `delivered`, deferred by every scenario, fails when a message from
+  KyIdentity to an app is still open; `newOrgWhileRunning` turns KyDrive on for an organization it never heard of;
+  `factorsReset` resets a person's second factors and expects every app to take the message and to let them in after a
+  disable and enable, and after a suspension. `linkDrive` (`drive_test.go`) links a Drive phone, which S8 expects to be wiped.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all
@@ -69,28 +100,50 @@ repository as a copy.
   (`e2e-1`) and C (`e2e-2`) with holders a1, b1, c1 and member a2, each with a mailbox address
   on `mail.e2e.test`; activation from the mailed link and password sign-in (E8), with one cookie
   jar per person reused for their app sign-ins. The test clients permit all active users of an
-  entitled org. a1 is refused at X with `access_denied` before any app is enabled.
-  The scenario enables `kycalendar`, `kymessages`, `kypost` and `kynotes` with `PATCH /platform/v1/orgs/{id}`,
-  resyncs the `kypost` paired system so KyIdentity delivers directory webhooks to KyPost, and
+  entitled org. The staff administrator is refused at X with `access_denied`: their org doesn't have it.
+  The orgs are created with their apps (`appsOn`), so KyIdentity itself gives them to the holder and to each new
+  member. The scenario resyncs the `kypost` paired system so KyIdentity delivers directory webhooks to KyPost, and
   exercises:
-  - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost; S3's
-    direct same-org invitation and meeting link (contract B, KyMessages #58) under
-    `meeting_pair`.
+  - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost.
+  - **S3**: a1 makes, sees and deletes an event in the hosted Calendar with Chromium
+    (`browser_test.go`, `images/browser/visit.mjs`): the shipped web apps and their WebAssembly, KyIdentity's
+    keyring page included. a2 sees a1 busy in that hour, b1 (another org) learns nothing, a2's own
+    calendar doesn't show it, and a dump of KyCalendar's database doesn't hold the title. Inviting
+    people and meeting rooms are `NOT RUN`: the pinned hosted web app refuses them.
+  - **S4**: mail between two members in Chromium, encrypted: a1 writes to a2, a2 finds it with the lock, reads it and
+    reads it again after a reload; so does a1 with the Sent copy, and a draft survives a reload. b1 sees nothing. KyPost's
+    database holds the messages as OpenPGP, and neither it nor the files hold a readable word. KyPost delivers between
+    members itself, so receiving and SMTP stay off. A message to somebody who has not set up encryption
+    must be refused.
+  - **S5**: encrypted files in Drive with Chromium: a1 uploads a file and gets the same bytes back after a reload; a
+    browser without an account opens a1's public link, and no longer once a1 revokes it. a2 and b1 don't see the file.
+    Folders for KyIdentity groups are `NOT RUN`.
+    No name or content is readable in KyDrive's database or objects. S8 then covers a2's Drive session too.
   - **KyNotes** (S1, S2, isolation, S6, S7): a1, a2 and b1 sign in at KyNotes and c1 (cell `e2e-2`)
     is refused `org_not_active`; KyNotes' storage reports for A and B reach KyIdentity's
     `org_storage` and grow with B's writes, and none is made for C. a1 and b1 each make data;
     neither's session, nor b1's device, reads the other org's page, and b1's notebook list does
-    not hold A's. S6: while B is suspended, b1's session and device answer 401 and both links
-    404, a1's keep working; after resume the links serve again, while the session and the SSO-derived
-    device stay ended. S7: KyNotes purges B: after its purge fence is moved past the late-PUT
+    not hold A's. The readable link to one page is gone (KyNotes 3db4f3de): its route answers 405 to
+    the owner and to another org. S7: KyNotes purges B: after its purge fence is moved past the late-PUT
     window, no `org_id` column names B but `erased_subjects` (b1's subject, kept so a restore
     re-erases), no object key holds `orgs/<B>/` (bare or after `cells/<cell>/`), KyIdentity holds no usage for B from KyNotes,
-    b1's account is gone, B's credentials are refused, and A's notebook and objects are intact.
-  - **S6 (org suspension & resume)**: suspends org B via the platform API (`PATCH /v1/orgs/{id}`
-    `{"status":"suspended"}`), verifies KyIdentity refuses b1 (`org_suspended`), KyCalendar X
-    revokes b1's session, KyMessages revokes b1's session,
-    and KyPost revokes b1's session, while org A stays active; resumes org B and verifies
-    revoked sessions require fresh sign-in across all apps.
+    b1's account, notebook, page, attachment, sealed link, linked device and phone, each counted
+    before the deletion, are gone, b1's phones are told to erase on both endpoints their app asks
+    (`erased`; never while the deletion is only scheduled or the org suspended, `kept`) and a wrong
+    secret gets a plain 401, B's credentials are refused, and A's notebook and objects are intact.
+  - **S8 (a member disabled and enabled)**, before S6: the account holder disables a2 over the platform API.
+    Within seconds every app refuses a2's browser, phone and KyPost API token, the phones hear their
+    erasing answer on both endpoints, and a1 works on. Enabled again, a2 signs in everywhere, the old
+    sign-ins stay ended, and a phone that was off meanwhile must not be told to erase
+    (a known limit in all but KyNotes). A phone a2 had signed out themselves before must still be told to erase.
+  - **S6 (org suspension & resume)**: each of a1 and b1 holds a browser session at all four apps, a
+    phone (`phone_test.go`) at each, a KyPost API token, and KyNotes' linked device and sealed
+    link. While org B is suspended every app answers b1's exactly 403 `org_not_active` and the sealed
+    link is 404; after the resume all work again (`paused`). An app that hears of KyIdentity's logout
+    before the suspension may say the sign-in expired; "revoked" always fails, since phones erase on it.
+    A new sign-in at KyIdentity is 403
+    `org_suspended`, and a1's all work. These lines fail until the KyIdentity pin sends logouts with a
+    reason (KyIdentity #505).
   - **S7 (org deletion & purge)**: b1 starts account-holder deletion via `POST /api/user/erase`
     (`deletion_scheduled`), checks `export_only` sign-in on KyCalendar X and KyPost (export
     routes allowed, normal mutations refused), advances `orgs.delete_after` in KyIdentity's DB
@@ -98,11 +151,12 @@ repository as a copy.
     to mark org B `deleted` and KyCalendar X, KyMessages, and KyPost to purge org B's rows
     (verifying KyPost removes `user_orgs` while retaining its opaque `subject_orgs` tombstone
     and orgs A and C stay intact).
-  Checks the run cannot make without CoreDNS, S3/SeaweedFS, or KyRecovery are logged `NOT RUN:`.
+  Checks the run cannot make without KyRecovery, or with receiving and SMTP off, are logged `NOT RUN:`.
 
 ## Local Contracts
 - Nothing here creates, suspends or deletes an org, or enables an app, by any path but
-  KyIdentity's platform API (E5), except S7's `orgs.delete_after` timestamp fast-forward to avoid
+  KyIdentity's platform API (E5), except KyPost for the staff organization, which only KyIdentity's
+  `PUT /api/admin/app-registry/{id}/staff-org` turns on (`staffAtKyPost`), and S7's `orgs.delete_after` timestamp fast-forward to avoid
   waiting out the real deletion grace window. The driver's other SQL writes are two KyNotes time
   and client shortcuts, both named in `kynotes_test.go` or S7: the notebook key envelope a client
   would make, and moving KyNotes' purge fence back past its 20-minute late-PUT window.

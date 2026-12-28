@@ -54,3 +54,4 @@ core.[0-9]*
 Thumbs.db
 playwright-report/
 test-results/
+/e2e/suite/artifacts/
