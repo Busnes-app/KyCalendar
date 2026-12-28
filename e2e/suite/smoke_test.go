@@ -21,6 +21,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -425,7 +426,13 @@ func hostPort(t *testing.T, compose func(...string) (string, error), svc, port s
 func registerClient(b *browser, adminPass, id, logout string, redirects ...string) string {
 	b.t.Helper()
 	const path = "/api/admin/clients"
-	code, raw := b.do("POST", issuer+path, map[string]any{"clientId": id, "clientName": id, "clientType": "confidential",
+	// The dashboard's card opens the app's own first page, as the hosted cell sets it (ky-kubernetes
+	// cell/apps/idp.py). Without it the card starts the sign-in itself, past the app's pages for a refusal.
+	launch, err := url.Parse(redirects[0])
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	code, raw := b.do("POST", issuer+path, map[string]any{"clientId": id, "clientName": id, "clientType": "confidential", "launchUrl": launch.Scheme + "://" + launch.Host,
 		"redirectUris": redirects, "backchannelLogoutUri": logout}, b.stepUp(adminPass, "POST", path))
 	var ans struct {
 		Secret string `json:"clientSecret"`

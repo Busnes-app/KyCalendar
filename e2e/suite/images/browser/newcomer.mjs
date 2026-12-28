@@ -8,7 +8,7 @@
 // FAIL, 2 when nothing failed but something was not run.
 import { chromium } from 'playwright-core';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 
 const env = (name, fallback = '') => (process.env['NEWCOMER_' + name] ?? '').trim() || fallback;
@@ -26,6 +26,8 @@ mkdirSync(state, { recursive: true, mode: 0o700 });
 // ---- what lasts from one part to the next ----
 const file = `${state}/newcomer.json`;
 const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { run: randomBytes(3).toString('hex'), people: {}, steps: [], stuck: [] };
+// New people start with empty browsers: a profile left by an earlier run is signed in as somebody else.
+if (!existsSync(file)) for (const d of existsSync(state) ? readdirSync(state) : []) if (/^(first|second)-\d+$/.test(d)) rmSync(`${state}/${d}`, { recursive: true, force: true });
 const save = () => writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
 function person(key, number) {
   const p = saved.people[key] ??= {
@@ -258,7 +260,8 @@ async function identity(p) {
   if (await shown(stepUp)) {
     if (await shown(p.locator('.step-up-card [role=status]'))) return;
     if (!(await stepUp.inputValue())) await stepUp.fill(me.password);
-    return press(p, 'Continue');
+    if (await press(p, 'Continue')) { now.confirmed = (now.confirmed ?? 0) + 1; return true; }
+    return false;
   }
   const password = p.locator('#password');
   if (await shown(password) && !(await password.inputValue().catch(() => 'x'))) {
@@ -284,10 +287,14 @@ const ways = [/^Unlock with (?!master)/, /^Yes, set up/, 'Finish unlocking', 'Fi
 async function follow(what, done, limit = 180_000) {
   const end = Date.now() + limit;
   let quiet = Date.now(), failing = 0, told = false;
+  now.confirmed = 0;
   while (Date.now() < end) {
     await page().waitForTimeout(500);
+    if (now.confirmed > 3) await missing(`${what}: the password was asked for more than 3 times and`)(); // never run into the rate limit
+    // Drive's own questions, each with a general word on its button.
     const first = page().getByRole('alert', { name: 'Nothing earlier to compare with' });
     if (await shown(first)) { await first.getByRole('button', { name: 'Open', exact: true }).click({ timeout: 5_000 }).catch(() => {}); trail('"Open" after "Nothing earlier to compare with"'); continue; }
+    if (await shown(page().getByText('Your new encrypted workspace is ready')) && await press(page(), 'Start')) { quiet = Date.now(); continue; }
     if (await done()) return;
     let did = false;
     for (const p of now.ctx.pages()) if (!p.isClosed() && p.url().startsWith(issuer)) did = !!(await identity(p).catch(() => false)) || did;
@@ -327,12 +334,39 @@ async function openApp(key) {
     await page().waitForTimeout(5_000);
     return shown(card);
   }, 90_000);
-  const [tab] = await Promise.all([now.ctx.waitForEvent('page', { timeout: 20_000 }), card.click()]);
-  await now.window(tab);
-  now.page = tab;
-  await tab.waitForLoadState('domcontentloaded');
-  if (await tab.getByText(/ERR_|This site can.t be reached/).count()) await tab.reload();
-  await follow(`${key} is ready`, () => apps[key].open());
+  // An app may not know a brand-new person yet. Its page then says to come back, or is no page at all: note
+  // it, wait a minute and open the app from the dashboard again, for as long as somebody might.
+  const since = Date.now();
+  for (let tries = 1; ; tries++) {
+    const [tab] = await Promise.all([now.ctx.waitForEvent('page', { timeout: 20_000 }), card.click()]);
+    await now.window(tab);
+    const home = page();
+    now.page = tab;
+    await tab.waitForLoadState('domcontentloaded');
+    let refusal = '';
+    await follow(`${key} is ready`, async () => await apps[key].open() || !!(refusal = await refused(tab)));
+    if (!refusal) {
+      if (tries > 1) await stuck(`${key} opened only at try ${tries}, ${Math.round((Date.now() - since) / 1000)} s after the first`);
+      return;
+    }
+    if (tries === 1) await stuck(`${key} does not know the new person yet: ${refusal}`);
+    if (Date.now() - since > 420_000) throw new Error(`${key} still refuses after 7 minutes: ${refusal}`);
+    await tab.waitForTimeout(60_000);
+    // "wait a minute, then sign out here and sign in again"
+    if (await press(tab, 'Sign out')) { trail('"Sign out", as the page says'); await tab.waitForTimeout(5_000); }
+    await tab.close();
+    now.page = home;
+    await page().reload({ waitUntil: 'domcontentloaded' });
+    await dashboard();
+  }
+}
+/** What an app says to somebody it does not know yet: on a page, or as bare JSON; else ''. */
+async function refused(tab) {
+  const alert = tab.getByRole('alert').filter({ visible: true, hasText: /no mailbox yet|not (yet )?(active|ready|available)|try again (later|in a)/i }).first();
+  if (await shown(alert)) return squash(await alert.innerText().catch(() => 'an error'));
+  const text = await tab.locator('body').innerText({ timeout: 1_000 }).catch(() => '');
+  const json = /\{.*"(?:error|code)".*\}/s.exec(text);
+  try { const v = JSON.parse(json[0]); return squash(`${v.code ?? ''} ${v.error ?? v.message ?? ''}`) || 'an error'; } catch { return ''; }
 }
 const again = async (key) => { await page().reload({ waitUntil: 'domcontentloaded' }); await follow(`${key} is ready after a reload`, () => apps[key].open()); };
 
@@ -526,7 +560,7 @@ if (parts.includes('first')) {
     await click(page(), 'button', 'Confirm and finish');
     await see(page().getByText(/You.re all set/), '"You’re all set"', 60_000);
     await picture('all-set');
-    const on = page().getByRole('button').or(page().getByRole('link')).filter({ visible: true, hasText: /apps|dashboard|continue|open|get started/i }).first();
+    const on = page().getByRole('button').or(page().getByRole('link')).filter({ visible: true, hasText: /sign in|apps|dashboard|continue|open|get started/i }).first();
     if (await shown(on)) { trail(`"${squash(await on.innerText())}"`); await on.click(); } else await stuck('"You’re all set" has no button that leads to the apps');
     await follow('the dashboard', () => shown(sidebar()), 60_000);
   });

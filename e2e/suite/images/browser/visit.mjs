@@ -117,6 +117,7 @@ async function until(done, what) {
     // Drive asks this on a browser that opens a workspace for the first time.
     const first = page.getByRole('alert', { name: 'Nothing earlier to compare with' });
     if (await shown(first)) { await first.getByRole('button', { name: 'Open', exact: true }).click({ timeout: 5_000 }).catch(() => {}); continue; }
+    if (await shown(page.getByText('Your new encrypted workspace is ready')) && await press(page, 'Start')) continue;
     const alert = page.getByRole('alert').filter({ visible: true, hasText: /\S/ });
     failing = (await shown(alert)) ? failing || Date.now() : 0;
     if (failing && Date.now() - failing > 15_000) throw new Error(`the page shows an error ${await onPage()}`);
