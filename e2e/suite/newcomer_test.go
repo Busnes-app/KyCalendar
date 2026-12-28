@@ -10,11 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+const billingOrigin = "https://billing.e2e.test"
 
 // TestNewcomer rehearses images/browser/newcomer.mjs, the run NEWCOMER.md describes, on a throwaway
 // install: two brand-new people, from the set-up link and the invitation to a fresh browser.
@@ -33,8 +36,9 @@ func TestNewcomer(t *testing.T) {
 	s.startCalendarWeb(t)
 	admin := s.secondAdmin(t, sink)
 	s.startDrive(t, admin, billing) // for no org yet: the new one is made with it
+	withBilling := s.startBilling(t)
 
-	s.newcomers(t, billing, portal)
+	s.newcomers(t, billing, portal, withBilling)
 	// While the file E2E_HOLD names exists the install stays up, and each E2E_HOLD.go starts two more
 	// people with the script as it is then: a build and a start take far longer than a run.
 	for file := os.Getenv("E2E_HOLD"); file != ""; time.Sleep(2 * time.Second) {
@@ -42,26 +46,70 @@ func TestNewcomer(t *testing.T) {
 			break
 		}
 		if os.Remove(file+".go") == nil {
-			t.Run("again", func(t *testing.T) { s.newcomers(t, billing, portal) })
+			t.Run("again", func(t *testing.T) { s.newcomers(t, billing, portal, withBilling) })
 		}
 	}
 }
 
 // newcomers makes a new organization as billing does, and takes its two people through the script.
-func (s *suite) newcomers(t *testing.T, billing, portal platform) {
+// With a billing service they use its pages instead, and each app hears of them in its own time.
+func (s *suite) newcomers(t *testing.T, billing, portal platform, withBilling bool) {
 	billing.t, portal.t = t, t
-	// What billing does when somebody finishes its trial page.
 	first, second := "try-"+random(3), "try-"+random(3)
+	if withBilling {
+		run := s.newcomerScript(t, first, second, "NEWCOMER_TRIAL="+billingOrigin+"/trial", "NEWCOMER_MEMBERS="+billingOrigin+"/billing/members")
+		run("first,second,together,again")
+		notRun(t, "Vault: this install has none")
+		return
+	}
+	// What billing does when somebody finishes its trial page.
 	mailbox := first + "@" + suiteMail
 	grant := random(32)
 	sum := sha256.Sum256([]byte(grant))
-	made := billing.must(201, "POST", "/orgs/onboarding", map[string]any{"name": "Try", "home_region": "e2e-1", "plan": "e2e", "max_seats": 6,
+	made := billing.must(201, "POST", "/orgs/onboarding", map[string]any{"name": "Try", "home_region": "e2e-1", "plan": "family", "max_seats": 6,
 		"storage_bytes": 10 << 30, "storage_per_seat_bytes": 0, "holder_email": mailbox, "holder_name": "Try first", "holder_mailbox_address": mailbox,
 		"apps": appsOn(append(suiteApps, "portal", "kydrive")...), "billing_ref": "e2e-try-" + random(4), "revision": 1,
 		"onboarding_grant_hash": hex.EncodeToString(sum[:]), "onboarding_deadline": time.Now().Add(25 * time.Minute).Unix()})
 	orgID := str(t, made, "id")
 	s.appsKnow(t, orgID, 1)
 
+	run := s.newcomerScript(t, first, second, "NEWCOMER_START="+issuer+"/onboarding#grant="+grant)
+	run("first")
+	portal.holder = s.portalToken(s.newcomer(t, "first", mailbox))
+	portal.must(201, "POST", "/orgs/"+orgID+"/members", map[string]any{"email": second + "@people.e2e.test", "name": "Try second", "mailbox_address": second + "@" + suiteMail})
+	s.appsKnow(t, orgID, 2)
+	run("second")
+	run("together")
+	run("again")
+	notRun(t, "the trial page, the members page and Vault: no billing service and no Vault in this install")
+	notRun(t, "the wait for a proof of work: KyIdentity asks for none here")
+}
+
+// startBilling adds the billing service when E2E_BILLING_COMPOSE names a compose file with it: `billing`
+// and what it needs, all in the profile billing. Its image and settings are not part of this repository.
+func (s *suite) startBilling(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("E2E_BILLING_COMPOSE") == "" {
+		return false
+	}
+	events := random(32)
+	if out, err := s.composeIn(strings.NewReader(events), "exec", "-T", "kyidentity", "kyidentity", "platform-events", "set-secret"); err != nil {
+		t.Fatalf("the secret for events to billing: %v\n%s", err, out)
+	}
+	s.sql("postgres", "CREATE DATABASE billing")
+	s.setenv("E2E_BILLING_EVENTS_SECRET="+events, "E2E_BILLING_PAYLOAD_KEY="+random(32), "E2E_PORTAL_CLIENT_SECRET="+s.portalSecret,
+		"E2E_BILLING_WORKER_TOKEN="+s.platformToken("billing-worker", "orgs:read,orgs:write"),
+		"E2E_BILLING_READ_TOKEN="+s.platformToken("billing-read", "orgs:read"),
+		"E2E_BILLING_MEMBERS_TOKEN="+s.platformToken("billing-members", "members:read,members:write"))
+	if out, err := s.compose("--profile", "billing", "up", "-d", "--wait", "--wait-timeout", "120", "billing"); err != nil {
+		t.Fatalf("billing did not start: %v\n%s", err, out)
+	}
+	return true
+}
+
+// newcomerScript returns a function that runs parts of the script for two people.
+func (s *suite) newcomerScript(t *testing.T, first, second string, more ...string) func(parts string) {
+	t.Helper()
 	out, err := filepath.Abs(filepath.Join(artifacts, first))
 	if err != nil {
 		t.Fatal(err)
@@ -72,13 +120,14 @@ func (s *suite) newcomers(t *testing.T, billing, portal platform) {
 	os.Chmod(out, 0o777) // Chromium runs as another user
 	s.setenv("E2E_BROWSER_MEMORY=2g")
 	set := []string{"NEWCOMER_ID=" + issuer, "NEWCOMER_SPKI=" + s.spki, "NEWCOMER_MAIL_DOMAIN=" + suiteMail, "NEWCOMER_MAILPIT=http://mail:8025", "NEWCOMER_VAULT=no",
-		"NEWCOMER_FIRST_LOCAL=" + first, "NEWCOMER_SECOND_LOCAL=" + second, "NEWCOMER_START=" + issuer + "/onboarding#grant=" + grant}
-	run := func(parts string) {
+		"NEWCOMER_FIRST_LOCAL=" + first, "NEWCOMER_SECOND_LOCAL=" + second}
+	s.compose("--profile", "browser", "run", "--rm", "--no-deps", "-T", "--entrypoint", "rm", "browser", "-f", "/profile/newcomer.json") // a failed run leaves its people
+	return func(parts string) {
 		t.Helper()
 		// The script is mounted over the image's copy, so that it can be changed while an install is held.
 		script, _ := filepath.Abs("images/browser/newcomer.mjs")
 		args := []string{"--profile", "browser", "run", "--rm", "--no-deps", "-T", "-v", out + ":/out", "-v", script + ":/suite/newcomer.mjs:ro", "--entrypoint", "node"}
-		for _, v := range append(set, "NEWCOMER_PARTS="+parts) {
+		for _, v := range slices.Concat(set, more, []string{"NEWCOMER_PARTS=" + parts}) {
 			args = append(args, "-e", v)
 		}
 		said, err := s.composeFor(30*time.Minute, nil, append(args, "browser", "/suite/newcomer.mjs")...)
@@ -89,16 +138,6 @@ func (s *suite) newcomers(t *testing.T, billing, portal platform) {
 			t.Errorf("newcomer, %s: %v", parts, err)
 		}
 	}
-	s.compose("--profile", "browser", "run", "--rm", "--no-deps", "-T", "--entrypoint", "rm", "browser", "-f", "/profile/newcomer.json") // a failed run leaves its people
-	run("first")
-	portal.holder = s.portalToken(s.newcomer(t, "first", mailbox))
-	portal.must(201, "POST", "/orgs/"+orgID+"/members", map[string]any{"email": second + "@people.e2e.test", "name": "Try second", "mailbox_address": second + "@" + suiteMail})
-	s.appsKnow(t, orgID, 2)
-	run("second")
-	run("together")
-	run("again")
-	notRun(t, "the trial page, the members page and Vault: no billing service and no Vault in this install")
-	notRun(t, "the wait for a proof of work: KyIdentity asks for none here")
 }
 
 // appsKnow has each app hear of the org and of its people now, not at its next poll.

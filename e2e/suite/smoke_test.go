@@ -176,10 +176,15 @@ func start(t *testing.T) *suite {
 		// A one-off container that serves instead of refusing never exits on its own.
 		return s.composeFor(4*time.Minute, stdin, args...)
 	}
+	// A second compose file, from outside this repository, adds the billing service (profile billing).
+	var more []string
+	if file := os.Getenv("E2E_BILLING_COMPOSE"); file != "" {
+		more = []string{"-f", file}
+	}
 	s.composeFor = func(limit time.Duration, stdin io.Reader, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-f", composeFile, "--profile", "release"}, args...)...)
+		cmd := exec.CommandContext(ctx, "docker", append(append([]string{"compose", "-f", composeFile}, more...), append([]string{"--profile", "release"}, args...)...)...)
 		cmd.Env, cmd.Stdin = env, stdin
 		out, err := cmd.CombinedOutput()
 		return string(out), err
@@ -200,7 +205,7 @@ func start(t *testing.T) *suite {
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			out, _ := s.compose("--profile", "browser", "--profile", "drive", "logs", "--no-color")
+			out, _ := s.compose("--profile", "browser", "--profile", "drive", "--profile", "billing", "logs", "--no-color")
 			t.Log(out)
 		}
 		// The memory figures the spec's budget records.
@@ -209,7 +214,7 @@ func start(t *testing.T) *suite {
 			out, _ := exec.Command("docker", args...).CombinedOutput()
 			t.Logf("memory:\n%s", out)
 		}
-		if out, err := s.compose("--profile", "browser", "--profile", "drive", "down", "-v", "--remove-orphans"); err != nil {
+		if out, err := s.compose("--profile", "browser", "--profile", "drive", "--profile", "billing", "down", "-v", "--remove-orphans"); err != nil {
 			t.Errorf("compose down: %v\n%s", err, out)
 		}
 	})
@@ -247,8 +252,9 @@ func start(t *testing.T) *suite {
 		s.systems = append(s.systems, system)
 		env = append(env, "E2E_"+name+"="+secret)
 	}
-	// The billing portal has no server here: the driver signs a holder in to it as its backend would.
-	s.portalSecret = registerClient(s.staff, s.adminPass, "portal", "", portalCallback)
+	// The billing portal has no server here (but see startBilling): the driver signs a holder in to it as
+	// its backend would.
+	s.portalSecret = registerClient(s.staff, s.adminPass, "portal", "", portalCallback, billingOrigin+"/billing/oidc")
 	// One client, two deployments: KyIdentity sends each org's members to its cell's origin.
 	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/clients/kycalendar/regions",
 		map[string]any{"regions": map[string]string{"e2e-1": "https://cal-x.e2e.test", "e2e-2": "https://cal-y.e2e.test"}})
@@ -450,7 +456,7 @@ func tlsFiles(t *testing.T) (ca, cert, key string) {
 		t.Fatal(err)
 	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "id.e2e.test"},
-		DNSNames: []string{"id.e2e.test", "cal-x.e2e.test", "cal-y.e2e.test", "messages.e2e.test", "post.e2e.test", "notes.e2e.test", "drive.e2e.test", "witness.e2e.test", "s3.e2e.test", "smtp.e2e.test", "postgres", "kypost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		DNSNames: []string{"id.e2e.test", "cal-x.e2e.test", "cal-y.e2e.test", "messages.e2e.test", "post.e2e.test", "notes.e2e.test", "drive.e2e.test", "billing.e2e.test", "witness.e2e.test", "s3.e2e.test", "smtp.e2e.test", "postgres", "kypost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, caTmpl, &leafKey.PublicKey, caKey)
 	if err != nil {
