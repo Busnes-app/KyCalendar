@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/xwing"
@@ -90,13 +91,27 @@ type Occurrence struct {
 	Floating     bool   `json:"floating,omitempty"`
 	UnknownZone  bool   `json:"unknown_zone,omitempty"`
 	Partial      bool   `json:"partial,omitempty"`
+	// Cancelled is an occurrence that was called off.
+	Cancelled bool `json:"cancelled,omitempty"`
+	// Declined is an occurrence of somebody else's meeting that the viewer said no to.
+	Declined bool `json:"declined,omitempty"`
 }
 
 // ExpandSkeleton expands a readable skeleton's events over [from, to) for a viewer in zone
 // (an IANA name) and returns them as JSON, sorted by start. It reads only what the skeleton
 // already shows (EE3): times, rules and their exceptions, never content. A range longer than
 // MaxWindow, an unknown zone, or more than MaxInstances occurrences is an error.
-func ExpandSkeleton(skel []byte, from, to time.Time, zone string) ([]byte, error) {
+//
+// self is the viewer's own address (UnlockedAccount.Address), which Declined needs; without it no
+// occurrence is reported as declined. An address that isn't one is an error.
+func ExpandSkeleton(skel []byte, from, to time.Time, zone string, self itip.Address) ([]byte, error) {
+	if self != "" {
+		a, ok := itip.ParseAddress(string(self))
+		if !ok {
+			return nil, errors.New("clientcore: bad address")
+		}
+		self = a
+	}
 	if !to.After(from) || to.Sub(from) > MaxWindow {
 		return nil, errors.New("clientcore: bad range")
 	}
@@ -115,11 +130,17 @@ func ExpandSkeleton(skel []byte, from, to time.Time, zone string) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
+	org, _ := itip.Organizer(cal)
+	invited := self != "" && org != "" && org != self
 	out := make([]Occurrence, 0, len(insts))
 	for _, in := range insts {
 		o := Occurrence{
 			UID: in.UID, RecurrenceID: in.RecurrenceID, AllDay: in.AllDay,
 			Floating: in.Floating, UnknownZone: in.UnknownZone, Partial: in.Partial,
+			Declined: invited && itip.AnswerOf(in.Event, self) == "DECLINED",
+		}
+		if p := in.Event.Props.Get(ical.PropStatus); p != nil {
+			o.Cancelled = strings.EqualFold(p.Value, "CANCELLED")
 		}
 		if in.AllDay {
 			o.FirstDate = in.Start.In(viewer).Format(time.DateOnly)

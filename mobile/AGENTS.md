@@ -77,8 +77,9 @@ rules. `internal/clientcore` and the Go client packages own the operations.
 - `NewEvent`, `EditEvent` and `DeleteOccurrence` return a `Split` handle, never plaintext
   iCalendar: the built object is split and cleared inside Go. `DeleteOccurrence` returns a nil
   `Split` and no error when the occurrence was the object's last, so Kotlin deletes the object.
-- `ExpandSkeleton(skeleton, fromMillis, toMillis, zone)` returns the occurrences the Android views
-  lay out (`clientcore.ExpandSkeleton`). The package embeds `time/tzdata`, so expansion never
+- `ExpandSkeleton(skeleton, fromMillis, toMillis, zone, self)` returns the occurrences the Android views
+  lay out (`clientcore.ExpandSkeleton`). `self` is `Account.Address()` or "": only with it does an
+  occurrence say `declined`. The package embeds `time/tzdata`, so expansion never
   depends on the phone's own zone files.
 - `NewTask` and `EditTask` return a `Split` handle, like the event edits.
 - No server package imports it (`cmd/server` `forbiddenImportPrefixes`).

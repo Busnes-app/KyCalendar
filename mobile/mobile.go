@@ -21,6 +21,7 @@ import (
 
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 )
 
 // errFailed is the only error Kotlin sees, so no detail about a refused input or key leaks
@@ -228,10 +229,11 @@ func IdentitySafetyNumber(org, account string, version int64, identityKey []byte
 
 // ExpandSkeleton expands a readable skeleton's events over [fromMillis, toMillis) for a viewer in
 // zone (an IANA name) and returns JSON occurrences (clientcore.Occurrence). Kotlin lays them out
-// and never reads the format itself.
-func ExpandSkeleton(skeleton []byte, fromMillis, toMillis int64, zone string) ([]byte, error) {
+// and never reads the format itself. self is the viewer's own address (Account.Address): only with
+// it does an occurrence say that they declined it; "" when the app doesn't have it.
+func ExpandSkeleton(skeleton []byte, fromMillis, toMillis int64, zone, self string) ([]byte, error) {
 	return run([][]byte{skeleton}, func() ([]byte, error) {
-		return clientcore.ExpandSkeleton(bytes.Clone(skeleton), time.UnixMilli(fromMillis), time.UnixMilli(toMillis), zone)
+		return clientcore.ExpandSkeleton(bytes.Clone(skeleton), time.UnixMilli(fromMillis), time.UnixMilli(toMillis), zone, itip.Address(self))
 	})
 }
 
