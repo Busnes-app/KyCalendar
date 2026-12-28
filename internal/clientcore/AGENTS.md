@@ -26,7 +26,9 @@ the formats and their checks.
   viewer's IANA zone, through `calendar.Expand`, and returns JSON `Occurrence`s: absolute Unix
   milliseconds for timed ones, viewer-local dates (end exclusive) for all-day ones. At most
   `MaxInstances`; a runaway rule comes back as its first occurrence flagged `partial`. Bytes from outside are decoded through `decodeCalendar`, which refuses
-  `calendar.LongParams` input first. It needs a
+  `calendar.LongParams` input first. An occurrence says `cancelled` from its own `STATUS`, and `declined`
+  when `self` (the viewer's address) answered no to it on somebody else's meeting, read as in
+  `itip.AnswerOf`, a single date by its own answer. Reminders skip both. It needs a
   zone database: both adapters embed one (`time/tzdata`), `mobile` and the browser module
   `cmd/calendarwasm` (`TestWasmEmbedsTimeZoneData`); the tests embed one for the js/wasm run.
 - `NewTask(fields)` and `EditTask(object, fields, zone)` run the server's own task engine

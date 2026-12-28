@@ -23,7 +23,7 @@ func expandSkeleton(in [][]byte) (any, error) {
 	if json.Unmarshal(in[1], &w) != nil {
 		return nil, errInput
 	}
-	out, err := clientcore.ExpandSkeleton(in[0], time.UnixMilli(w.From), time.UnixMilli(w.To), w.Zone)
+	out, err := clientcore.ExpandSkeleton(in[0], time.UnixMilli(w.From), time.UnixMilli(w.To), w.Zone, "")
 	if err != nil {
 		return nil, err
 	}

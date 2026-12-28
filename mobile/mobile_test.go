@@ -104,11 +104,12 @@ func TestErrorsAreGenericAndInputsBounded(t *testing.T) {
 	if _, err := IdentitySafetyNumber("org", "acct", 1, id.Public().Bytes()); err != nil {
 		t.Fatalf("valid identity refused: %v", err)
 	}
-	_, cases["bad skeleton"] = ExpandSkeleton([]byte("nope"), 0, 3_600_000, "UTC")
-	_, cases["unknown zone"] = ExpandSkeleton([]byte(timedEvent), 0, 3_600_000, "Mars/Olympus")
-	_, cases["oversized zone"] = ExpandSkeleton([]byte(timedEvent), 0, 3_600_000, strings.Repeat("A", maxName+1))
-	_, cases["oversized skeleton"] = ExpandSkeleton(big, 0, 3_600_000, "UTC")
-	_, cases["reversed range"] = ExpandSkeleton([]byte(timedEvent), 3_600_000, 0, "UTC")
+	_, cases["bad skeleton"] = ExpandSkeleton([]byte("nope"), 0, 3_600_000, "UTC", "")
+	_, cases["unknown zone"] = ExpandSkeleton([]byte(timedEvent), 0, 3_600_000, "Mars/Olympus", "")
+	_, cases["oversized zone"] = ExpandSkeleton([]byte(timedEvent), 0, 3_600_000, strings.Repeat("A", maxName+1), "")
+	_, cases["oversized skeleton"] = ExpandSkeleton(big, 0, 3_600_000, "UTC", "")
+	_, cases["bad address"] = ExpandSkeleton([]byte(timedEvent), 0, 3_600_000, "UTC", "nobody")
+	_, cases["reversed range"] = ExpandSkeleton([]byte(timedEvent), 3_600_000, 0, "UTC", "")
 	_, cases["version 0"] = IdentitySafetyNumber("org", "acct", 0, id.Public().Bytes())
 	_, cases["negative version"] = IdentitySafetyNumber("org", "acct", -1, id.Public().Bytes())
 	for name, err := range cases {
@@ -305,13 +306,18 @@ const timedEvent = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGI
 
 func TestExpandSkeletonReturnsOccurrences(t *testing.T) {
 	from := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
-	raw, err := ExpandSkeleton([]byte(timedEvent), from.UnixMilli(), from.AddDate(0, 0, 1).UnixMilli(), "Europe/London")
+	raw, err := ExpandSkeleton([]byte(timedEvent), from.UnixMilli(), from.AddDate(0, 0, 1).UnixMilli(), "Europe/London", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []clientcore.Occurrence
 	if err := json.Unmarshal(raw, &got); err != nil || len(got) != 1 || got[0].StartMillis != time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC).UnixMilli() {
 		t.Fatalf("occurrences: %s %v", raw, err)
+	}
+	invited := strings.Replace(timedEvent, "END:VEVENT", "ORGANIZER:mailto:bob@example.test\r\nATTENDEE;PARTSTAT=DECLINED:mailto:alice@example.test\r\nEND:VEVENT", 1)
+	raw, err = ExpandSkeleton([]byte(invited), from.UnixMilli(), from.AddDate(0, 0, 1).UnixMilli(), "Europe/London", "mailto:alice@example.test")
+	if err != nil || !strings.Contains(string(raw), `"declined":true`) {
+		t.Fatalf("a declined meeting: %s %v", raw, err)
 	}
 }
 

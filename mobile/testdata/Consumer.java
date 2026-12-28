@@ -29,10 +29,12 @@ final class Consumer {
         Split less = Mobile.deleteOccurrence(new byte[0], "rid", 0L);
         Split task = Mobile.newTask(new byte[0], 0L);
         Split doneTask = Mobile.editTask(new byte[0], new byte[0], "UTC", 0L);
-        byte[] occurrences = Mobile.expandSkeleton(skeleton, 0L, 1L, "Europe/London");
+        byte[] occurrences = Mobile.expandSkeleton(skeleton, 0L, 1L, "Europe/London", "");
         Account account = Mobile.unlockAccount(new byte[0], new byte[0]);
         String safety = account.safetyNumber();
         String defaultCalendar = account.defaultCalendarID();
+        String self = account.address();
+        byte[] own = Mobile.expandSkeleton(skeleton, 0L, 1L, "Europe/London", self);
         Calendar calendar = account.openCalendar(new byte[0]);
         String name = calendar.name();
         byte[] object = calendar.openObject(new byte[0]);

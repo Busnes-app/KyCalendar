@@ -16,7 +16,7 @@ type Account struct {
 	handles
 	core *clientcore.UnlockedAccount // nil once closed
 
-	safetyNumber, defaultCalendarID string
+	safetyNumber, defaultCalendarID, address string
 }
 
 // handles are the calendars opened from one Account or KeptAccount, and the lock that covers it and
@@ -60,7 +60,8 @@ func UnlockAccount(served, payload []byte) (*Account, error) {
 			return nil, err
 		}
 		core.ForKeeping = true
-		a := &Account{core: core, safetyNumber: core.SafetyNumber, defaultCalendarID: core.DefaultCalendarID}
+		a := &Account{core: core, safetyNumber: core.SafetyNumber, defaultCalendarID: core.DefaultCalendarID,
+			address: string(core.Address())}
 		// The backstop for an account Kotlin forgets to Close.
 		runtime.AddCleanup(a, func(c *clientcore.UnlockedAccount) { c.Wipe() }, core)
 		return a, nil
@@ -72,6 +73,10 @@ func (a *Account) SafetyNumber() string { return a.safetyNumber }
 
 // DefaultCalendarID is the member's personal default calendar, from the account's signed pins.
 func (a *Account) DefaultCalendarID() string { return a.defaultCalendarID }
+
+// Address is the member's own address as invitations name them, from the account's verified
+// directory record, "" when it has none. It is what ExpandSkeleton takes as self.
+func (a *Account) Address() string { return a.address }
 
 // OpenCalendar verifies a served calendar (JSON, clientcore.CollectionSnapshot) and opens its
 // current key into a Calendar handle.

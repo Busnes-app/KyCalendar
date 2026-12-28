@@ -13,6 +13,7 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/xwing"
 	"github.com/Busnes-app/kycalendar/internal/calendar"
+	"github.com/Busnes-app/kycalendar/internal/itip"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/emersion/go-ical"
 )
@@ -83,7 +84,7 @@ const skeletonCal = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\n" +
 func TestExpandSkeleton(t *testing.T) {
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	to := from.AddDate(0, 1, 0)
-	raw, err := ExpandSkeleton([]byte(skeletonCal), from, to, "America/New_York")
+	raw, err := ExpandSkeleton([]byte(skeletonCal), from, to, "America/New_York", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,12 +114,64 @@ func TestExpandSkeleton(t *testing.T) {
 		t.Errorf("recurrence IDs don't tell instances apart: %+v", got)
 	}
 	// All-day dates are the event's own dates for every viewer, east or west of UTC.
-	tokyo, err := ExpandSkeleton([]byte(skeletonCal), from, to, "Asia/Tokyo")
+	tokyo, err := ExpandSkeleton([]byte(skeletonCal), from, to, "Asia/Tokyo", "")
 	if err != nil || !strings.Contains(string(tokyo), `"first_date":"2026-12-25","end_date":"2026-12-27"`) {
 		t.Fatalf("all-day in Tokyo: %s %v", tokyo, err)
 	}
 	if strings.Contains(string(raw), "MARKER") {
 		t.Error("content leaked into the occurrences")
+	}
+}
+
+// A date that was called off or that the viewer said no to says so, each date by itself. Nobody else's
+// answer counts, and nobody declines a meeting of their own.
+func TestExpandSkeletonSaysWhatIsOff(t *testing.T) {
+	date := func(head, status, alice string) string {
+		return "BEGIN:VEVENT\r\nUID:lunch\r\nDTSTAMP:20261201T000000Z\r\n" + head + status + "ORGANIZER:mailto:bob@example.test\r\n" +
+			"ATTENDEE;PARTSTAT=DECLINED:mailto:cleo@example.test\r\nATTENDEE;PARTSTAT=" + alice + ":mailto:Alice@example.test\r\nEND:VEVENT\r\n"
+	}
+	series := "DTSTART:20261214T090000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=3\r\n"
+	single := "RECURRENCE-ID:20261215T090000Z\r\nDTSTART:20261215T100000Z\r\nDURATION:PT1H\r\n"
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for what, c := range map[string]struct {
+		events, self, want string // one letter an occurrence: x cancelled, n declined, b both, - neither
+	}{
+		"accepted":                {date(series, "", "ACCEPTED"), "mailto:alice@example.test", "---"},
+		"not answered":            {date(series, "", "NEEDS-ACTION"), "mailto:alice@example.test", "---"},
+		"declined":                {date(series, "", "DECLINED"), "mailto:alice@example.test", "nnn"},
+		"declined, self in caps":  {date(series, "", "declined"), "mailto:ALICE@example.test", "nnn"},
+		"no address given":        {date(series, "", "DECLINED"), "", "---"},
+		"not invited":             {date(series, "", "DECLINED"), "mailto:dan@example.test", "---"},
+		"the organizer":           {strings.Replace(date(series, "", "ACCEPTED"), "cleo@", "bob@", 1), "mailto:bob@example.test", "---"},
+		"one date declined":       {date(series, "", "ACCEPTED") + date(single, "", "DECLINED"), "mailto:alice@example.test", "-n-"},
+		"one date accepted":       {date(series, "", "DECLINED") + date(single, "", "ACCEPTED"), "mailto:alice@example.test", "n-n"},
+		"called off":              {date(series, "STATUS:cancelled\r\n", "ACCEPTED"), "", "xxx"},
+		"one date called off":     {date(series, "STATUS:CONFIRMED\r\n", "ACCEPTED") + date(single, "STATUS:CANCELLED\r\n", "ACCEPTED"), "", "-x-"},
+		"declined and called off": {date(series, "STATUS:CANCELLED\r\n", "DECLINED"), "mailto:alice@example.test", "bbb"},
+	} {
+		raw, err := ExpandSkeleton([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//EN\r\n"+c.events+"END:VCALENDAR\r\n"),
+			from, from.AddDate(0, 1, 0), "UTC", itip.Address(c.self))
+		var occ []Occurrence
+		if err != nil || json.Unmarshal(raw, &occ) != nil {
+			t.Errorf("%s: %s, %v", what, raw, err)
+			continue
+		}
+		got := ""
+		for _, o := range occ {
+			switch {
+			case o.Cancelled && o.Declined:
+				got += "b"
+			case o.Cancelled:
+				got += "x"
+			case o.Declined:
+				got += "n"
+			default:
+				got += "-"
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", what, got, c.want)
+		}
 	}
 }
 
@@ -131,7 +184,7 @@ func TestExpandSkeletonHidesAMark(t *testing.T) {
 		cal   string
 		shown bool
 	}{"the mark": {mark, false}, "called off": {strings.Replace(mark, "STATUS:", "ATTENDEE:mailto:alice@example.test\r\nSTATUS:", 1), true}} {
-		raw, err := ExpandSkeleton([]byte(c.cal), from, from.AddDate(0, 1, 0), "UTC")
+		raw, err := ExpandSkeleton([]byte(c.cal), from, from.AddDate(0, 1, 0), "UTC", "")
 		if err != nil || (string(raw) != "[]") != c.shown {
 			t.Errorf("%s: %s, %v", what, raw, err)
 		}
@@ -141,21 +194,28 @@ func TestExpandSkeletonHidesAMark(t *testing.T) {
 func TestExpandSkeletonRefusesBadInput(t *testing.T) {
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for name, call := range map[string]func() ([]byte, error){
-		"reversed range": func() ([]byte, error) { return ExpandSkeleton([]byte(skeletonCal), from, from.Add(-time.Hour), "UTC") },
-		"empty range":    func() ([]byte, error) { return ExpandSkeleton([]byte(skeletonCal), from, from, "UTC") },
+		"reversed range": func() ([]byte, error) {
+			return ExpandSkeleton([]byte(skeletonCal), from, from.Add(-time.Hour), "UTC", "")
+		},
+		"empty range": func() ([]byte, error) { return ExpandSkeleton([]byte(skeletonCal), from, from, "UTC", "") },
 		"too long": func() ([]byte, error) {
-			return ExpandSkeleton([]byte(skeletonCal), from, from.Add(MaxWindow+time.Hour), "UTC")
+			return ExpandSkeleton([]byte(skeletonCal), from, from.Add(MaxWindow+time.Hour), "UTC", "")
 		},
 		"unknown zone": func() ([]byte, error) {
-			return ExpandSkeleton([]byte(skeletonCal), from, from.Add(time.Hour), "Mars/Olympus")
+			return ExpandSkeleton([]byte(skeletonCal), from, from.Add(time.Hour), "Mars/Olympus", "")
 		},
-		"empty zone":     func() ([]byte, error) { return ExpandSkeleton([]byte(skeletonCal), from, from.Add(time.Hour), "") },
-		"local zone":     func() ([]byte, error) { return ExpandSkeleton([]byte(skeletonCal), from, from.Add(time.Hour), "Local") },
-		"not a calendar": func() ([]byte, error) { return ExpandSkeleton([]byte("nope"), from, from.Add(time.Hour), "UTC") },
+		"empty zone": func() ([]byte, error) { return ExpandSkeleton([]byte(skeletonCal), from, from.Add(time.Hour), "", "") },
+		"local zone": func() ([]byte, error) {
+			return ExpandSkeleton([]byte(skeletonCal), from, from.Add(time.Hour), "Local", "")
+		},
+		"bad address": func() ([]byte, error) {
+			return ExpandSkeleton([]byte(skeletonCal), from, from.Add(time.Hour), "UTC", "alice@example.test")
+		},
+		"not a calendar": func() ([]byte, error) { return ExpandSkeleton([]byte("nope"), from, from.Add(time.Hour), "UTC", "") },
 		// Under MaxInput, but one parameter over calendar.MaxParamValue: refused before decoding.
 		"long parameter": func() ([]byte, error) {
 			long := strings.Replace(skeletonCal, "DTSTART;TZID=Europe/London:20261201T100000", "DTSTART;TZID="+strings.Repeat("A", calendar.MaxParamValue+1)+":20261201T100000", 1)
-			return ExpandSkeleton([]byte(long), from, from.Add(time.Hour), "UTC")
+			return ExpandSkeleton([]byte(long), from, from.Add(time.Hour), "UTC", "")
 		},
 	} {
 		if out, err := call(); err == nil {
@@ -165,7 +225,7 @@ func TestExpandSkeletonRefusesBadInput(t *testing.T) {
 	// A rule that would run past the engine's iteration budget shows only its first occurrence,
 	// flagged partial, rather than spending the phone's time.
 	minutely := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:d\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261201T000000Z\r\nDTEND:20261201T000100Z\r\nRRULE:FREQ=MINUTELY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
-	raw, err := ExpandSkeleton([]byte(minutely), from, from.Add(48*time.Hour), "UTC")
+	raw, err := ExpandSkeleton([]byte(minutely), from, from.Add(48*time.Hour), "UTC", "")
 	var got []Occurrence
 	if err != nil || json.Unmarshal(raw, &got) != nil || len(got) != 1 || !got[0].Partial {
 		t.Fatalf("runaway rule: %s %v", raw, err)

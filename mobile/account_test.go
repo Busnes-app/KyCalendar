@@ -73,6 +73,9 @@ func TestAccountReadsWhatTheWebSealed(t *testing.T) {
 	if a.DefaultCalendarID() != "personal-alice" || len(strings.Fields(a.SafetyNumber())) != 6 {
 		t.Fatalf("account: %q %q", a.DefaultCalendarID(), a.SafetyNumber())
 	}
+	if a.Address() != "mailto:alice@example.test" {
+		t.Fatalf("address %q", a.Address())
+	}
 	for _, want := range []struct {
 		row         clientcore.CollectionSnapshot
 		item        clientcore.PersonalItem
@@ -251,7 +254,7 @@ func TestAccountCloseDuringReads(t *testing.T) {
 // The account handles are read-only: a new exported method is a deliberate change here.
 func TestAccountHandlesAreReadOnly(t *testing.T) {
 	for v, want := range map[any][]string{
-		&Account{}:     {"Close", "DefaultCalendarID", "Follows", "Keep", "OpenCalendar", "SafetyNumber"},
+		&Account{}:     {"Address", "Close", "DefaultCalendarID", "Follows", "Keep", "OpenCalendar", "SafetyNumber"},
 		&Calendar{}:    {"Close", "Name", "OpenObject"},
 		&KeptRecords{}: {"Close", "Floor", "LeftOut", "TakeKeys"},
 		&KeptAccount{}: {"Close", "Floor", "OpenCalendar"},
