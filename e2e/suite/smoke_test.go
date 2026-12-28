@@ -126,6 +126,7 @@ type suite struct {
 	pins           map[string]app
 	compose        func(...string) (string, error)
 	composeIn      func(stdin io.Reader, args ...string) (string, error)
+	composeFor     func(limit time.Duration, stdin io.Reader, args ...string) (string, error)
 	setenv         func(vars ...string) // for the compose calls that follow
 	spki           string               // the run certificate's key pin, for Chromium
 	web            *http.Transport      // reaches every *.e2e.test name through front, trusting the run's CA
@@ -173,7 +174,10 @@ func start(t *testing.T) *suite {
 	s.compose = func(args ...string) (string, error) { return s.composeIn(nil, args...) }
 	s.composeIn = func(stdin io.Reader, args ...string) (string, error) {
 		// A one-off container that serves instead of refusing never exits on its own.
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		return s.composeFor(4*time.Minute, stdin, args...)
+	}
+	s.composeFor = func(limit time.Duration, stdin io.Reader, args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-f", composeFile, "--profile", "release"}, args...)...)
 		cmd.Env, cmd.Stdin = env, stdin

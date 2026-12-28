@@ -100,8 +100,8 @@ services:
 
   browser:
     image: ${BROWSER_IMAGE:-}
-    mem_limit: 1g
-    memswap_limit: 1g
+    mem_limit: ${E2E_BROWSER_MEMORY:-1g} # the newcomer run keeps two people's browsers open
+    memswap_limit: ${E2E_BROWSER_MEMORY:-1g}
     shm_size: 256m
     restart: "no"
     profiles: [browser]
