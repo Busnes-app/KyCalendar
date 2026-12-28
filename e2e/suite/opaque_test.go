@@ -141,7 +141,7 @@ var bootstrapLink = regexp.MustCompile(`/activate\?token=(\S+)`)
 // through the one-time link that prints, and signs in. It returns the password.
 func (s *suite) firstAdmin(b *browser) string {
 	s.t.Helper()
-	out, err := s.compose("exec", "-T", "kyidentity", "kyidentity", "bootstrap-admin")
+	out, err := s.compose("exec", "-T", "kyidentity", "kyidentity", "bootstrap-admin", "-username", firstAdminName)
 	link := bootstrapLink.FindStringSubmatch(out)
 	if err != nil {
 		s.t.Fatalf("bootstrap-admin: %v\n%s", err, out)
@@ -152,6 +152,6 @@ func (s *suite) firstAdmin(b *browser) string {
 	pass := "Aa1!" + random(12)
 	b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
 	b.register(link[1], pass)
-	b.signIn("admin", pass)
+	b.signIn(firstAdminName, pass)
 	return pass
 }

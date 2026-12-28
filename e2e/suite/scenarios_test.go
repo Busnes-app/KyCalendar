@@ -98,7 +98,7 @@ func TestScenarios(t *testing.T) {
 	}
 
 	// KyIdentity lets nobody into an app their org doesn't have.
-	staff := &person{name: "staff", email: "admin", password: s.adminPass, browser: s.staff}
+	staff := &person{name: "staff", email: firstAdminName, password: s.adminPass, browser: s.staff}
 	if _, r := staff.signInToApp(t, calX); r.signedIn || r.idpError != "access_denied" {
 		t.Errorf("staff at X, which their org doesn't have: %+v", r)
 	}

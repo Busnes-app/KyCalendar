@@ -218,8 +218,9 @@ func start(t *testing.T) *suite {
 	if out, err := s.compose("up", "-d", "--wait", "--wait-timeout", "180", "kyidentity", "front", "mail", "s3"); err != nil {
 		t.Fatalf("kye2e KyIdentity did not start in multi mode: %v\n%s", err, out)
 	}
-	s.bucket("kynotes")
-	s.bucket("kypost")
+	for _, name := range []string{"kycalendar", "kynotes", "kypost"} {
+		s.bucket(name)
+	}
 	s.web = frontTransport(t, ca, hostPort(t, s.compose, "front", "443"))
 	s.staff = s.browser()
 	s.adminPass = s.firstAdmin(s.staff)

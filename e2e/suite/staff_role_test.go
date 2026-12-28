@@ -155,7 +155,7 @@ func (s *suite) staffByRole(t *testing.T, a staffApp, by, holder, customer *pers
 	// The app itself, without the role: else KyIdentity refuses them and the app is never asked.
 	giver := *by.browser
 	giver.t, giver.org = t, staffOrg
-	giver.admin(by.password, 200, "PUT", role[:strings.Index(role, "/roles/")]+"/assignments/users/"+s.sql("kyidentity", "SELECT id FROM users WHERE username = 'admin'"), nil)
+	giver.admin(by.password, 200, "PUT", role[:strings.Index(role, "/roles/")]+"/assignments/users/"+s.sql("kyidentity", "SELECT id FROM users WHERE username = '"+firstAdminName+"'"), nil)
 	no("staff without the role", first.signedIn(t, a.app), first)
 	s.assign(t, by, "PUT", role, customerOrg, customer.userID)
 	no("a customer with a role of that name", customer.signedIn(t, a.app), customer)

@@ -93,7 +93,7 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, orgs .
 	if out, err := s.compose("--profile", "drive", "up", "-d", "--wait", "--wait-timeout", "120", "vault-witness", "kydrive"); err != nil {
 		t.Fatalf("KyDrive did not start in multi mode: %v\n%s", err, out)
 	}
-	staff.admin(s.adminPass, 200, "POST", issuer+"/api/admin/systems/"+system+"/resync", nil)
+	staff.admin(admin.password, 200, "POST", issuer+"/api/admin/systems/"+system+"/resync", nil)
 	for _, o := range orgs {
 		waitUntil(t, 90*time.Second, "KyDrive holds org "+o.name+" as active", func() bool {
 			return s.sql("kydrive", "SELECT count(*) FROM drive_orgs WHERE id = '"+o.id+"' AND status = 'active' AND enabled = 1") == "1"
@@ -123,16 +123,20 @@ func (s *suite) secondAdmin(t *testing.T, sink mailSink) *person {
 	return s.staffPerson(t, sink, s.firstStaff(), "admin2", "admin")
 }
 
+// firstAdminName is BOOTSTRAP_ADMIN_USER in compose.yml. In the staff organization KyIdentity gives
+// administrator rights, an app's too, only to a user name that starts with adm_.
+const firstAdminName = "adm_first"
+
 // firstStaff is the staff administrator the install began with.
 func (s *suite) firstStaff() *person {
-	return &person{name: "staff", email: "admin", password: s.adminPass, browser: s.staff}
+	return &person{name: "staff", email: firstAdminName, password: s.adminPass, browser: s.staff}
 }
 
 // staffPerson adds somebody to the staff organization, as the staff administrator by, with KyIdentity's
 // own role admin or user, and signs them in.
 func (s *suite) staffPerson(t *testing.T, sink mailSink, by *person, name, role string) *person {
 	t.Helper()
-	p := &person{name: name, email: name + "@people.e2e.test", password: "Aa1!" + random(12), browser: s.browser()}
+	p := &person{name: name, email: "adm_" + name + "@people.e2e.test", password: "Aa1!" + random(12), browser: s.browser()}
 	staff := *by.browser
 	staff.t, staff.org = t, s.staff.staffOrg()["X-Ky-Org"]
 	var made struct{ User struct{ ID string } }

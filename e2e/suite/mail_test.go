@@ -69,7 +69,7 @@ func (s *suite) claimMailDomain(t *testing.T, serve func(proof string)) {
 	s.staffAtKyPost()
 	// KyPost learns of accounts, the staff administrator's too, only from KyIdentity's directory.
 	s.staff.admin(s.adminPass, 200, "POST", issuer+"/api/admin/systems/"+s.kypostSystemID+"/resync", nil)
-	staff := &person{name: "staff", email: "admin", password: s.adminPass, browser: s.staff}
+	staff := &person{name: "staff", email: firstAdminName, password: s.adminPass, browser: s.staff}
 	var b *browser
 	var r signIn
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(3 * time.Second) {
@@ -119,7 +119,7 @@ func awaitTXT(t *testing.T, name, want string) {
 // staffAtKyPost makes the staff administrator one at KyPost too, as the hosted runbook does: KyPost is
 // turned on for the staff organization, and the administrator holds KyPost's administrator role.
 func (s *suite) staffAtKyPost() {
-	id := s.sql("kyidentity", "SELECT id FROM users WHERE username = 'admin'")
+	id := s.sql("kyidentity", "SELECT id FROM users WHERE username = '"+firstAdminName+"'")
 	s.appRole(s.t, s.firstStaff(), "kypost", "kypost.admin", id)
 }
 

@@ -213,6 +213,7 @@ services:
       KYIDENTITY_HOSTED_SMTP_FILE: /data/kyidentity_smtp # mail is set by the deployment, not over the admin API
       KYIDENTITY_PLATFORM_LISTEN: 0.0.0.0:5868
       KYIDENTITY_PLATFORM_PORTAL_CLIENT_ID: portal # member writes carry the holder's sign-in at this client
+      BOOTSTRAP_ADMIN_USER: adm_first # hosted: administrators' user names start with adm_
       KYIDENTITY_POW: "off" # the sign-in puzzle slows guessing; the driver signs in many times
       KYIDENTITY_ALLOW_PRIVATE_CALLBACKS: "true"
       TRUSTED_PROXY_CIDRS: ${E2E_NET:-10.213.77}.250/32 # front, and nothing else
@@ -361,6 +362,7 @@ services:
       KYPOST_TENANCY: multi
       KYPOST_STAFF_ORG_ID: ${E2E_STAFF_ORG_ID:?}
       KY_CELLS: e2e-1,e2e-2
+      KYPOST_INTERNAL_ENCRYPTION: enforce # as on the hosted service
       KYPOST_NATIVE_MAIL: "true" # multi mode requires it; receiving and SMTP stay off
       # Phone sign-in is off without the app's published certificate; this one belongs to no app.
       KY_ANDROID_ASSETLINKS_JSON: '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"org.kysecurity.mail.staging","sha256_cert_fingerprints":["00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"]}}]'
@@ -406,7 +408,7 @@ services:
         ipv4_address: ${E2E_NET:-10.213.77}.251
 
   # The suite's S3 (the SeaweedFS image KyCalendar CI pins), behind front as https://s3.e2e.test.
-  # The driver creates each bucket it needs (today: kynotes and kypost, versioned) before that app starts.
+  # The driver creates each bucket it needs (kycalendar, kynotes and kypost, versioned) before that app starts.
   s3:
     image: chrislusf/seaweedfs:4.52@sha256:57877e32bb90073b37dc109b438ba66e84fd5ed9ced5f5c04f56444ef243ce59
     mem_limit: 256m
