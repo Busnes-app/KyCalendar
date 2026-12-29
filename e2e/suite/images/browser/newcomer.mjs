@@ -78,6 +78,11 @@ async function browser(p) {
     return set;
   };
   ctx.on('page', window);
+  // Vault sends the keys of a new account once; only whether they are of the second kind is kept.
+  ctx.on('response', (r) => {
+    if (!r.ok() || r.request().method() !== 'POST' || !r.url().endsWith('/tenancy/keyring/initialize')) return;
+    try { const k = r.request().postDataJSON().accountKeys; p.vaultKeys = k?.securityState && k?.signatureKeyPair ? 'V2' : 'V1'; } catch { p.vaultKeys = 'unknown'; }
+  });
   for (const page of ctx.pages()) await window(page);
   return { p, ctx, window, page: ctx.pages()[0] ?? await ctx.newPage() };
 }
@@ -499,10 +504,12 @@ async function useApps(p) {
     await findNote(p);
   });
   await step(`${k}.chat`, 'Chat opens and is set up', [`${k}.ready`], () => openApp('chat'));
-  await step(`${k}.vault`, 'Vault: save a login, lock, unlock', [`${k}.ready`], env('VAULT', 'yes') === 'no' ? 'there is no Vault here' : async () => {
+  await step(`${k}.vault`, 'Vault: new V2 keys, a login, lock, unlock, sign out, sign in', [`${k}.ready`], env('VAULT', 'yes') === 'no' ? 'there is no Vault here' : async () => {
     Object.assign(p, { item: `Shop ${mark}`, itemUser: `user-${saved.run}-${k}` });
     save();
     await openApp('vault');
+    if (p.vaultKeys !== 'V2') throw new Error(`the first open did not make V2 keys (seen: ${p.vaultKeys ?? 'no new keys'})`);
+    trail('made V2 keys');
     await (await see(button(page(), /^(Add item|New|New item)$/), 'the button for a new item')).click();
     const login = page().getByRole('menuitem', { name: 'Login', exact: true });
     if (await login.waitFor({ timeout: 4_000 }).then(() => true, () => false)) await login.click();
@@ -517,6 +524,12 @@ async function useApps(p) {
     await click(page(), 'menuitem', 'Lock now');
     await see(page().getByRole('button', { name: /^Unlock/ }), 'the lock screen');
     await follow('Vault unlocks', () => apps.vault.open());
+    await findLogin(p);
+    await again('vault');
+    await page().locator('button:has(dynamic-avatar)').first().click();
+    await click(page(), 'menuitem', 'Log out');
+    await see(page().getByTestId('hosted-sso-button'), 'the sign-in page of Vault', 60_000);
+    await follow('Vault after signing in again', () => apps.vault.open());
     await findLogin(p);
   });
 }
@@ -581,8 +594,13 @@ if (parts.includes('first')) {
     await page().locator('#member-name').fill(second.name);
     await page().locator('#member-email').fill(second.contact);
     await page().locator('#member-local').fill(second.local);
+    const invited = page().locator('.billing-member-status').filter({ hasText: /^\s*Invited\s*$/ }), before = await invited.count();
     await click(page(), 'button', 'Send invite');
-    await follow('the invitation', async () => /invit|sent/i.test(await page().locator('#member-status').innerText().catch(() => '')), 90_000);
+    await wait('the new person in the list, as "Invited"', async () => {
+      const said = squash(await page().locator('#member-status').innerText().catch(() => ''));
+      if (said && !/^Working/.test(said)) throw new Error(`the members page says: ${said}`);
+      return await invited.count().catch(() => 0) > before; // the page loads itself again
+    }, 60_000);
   });
   await now.ctx.close();
 }
