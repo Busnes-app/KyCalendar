@@ -217,7 +217,7 @@ func start(t *testing.T) *suite {
 			out, _ := exec.Command("docker", args...).CombinedOutput()
 			t.Logf("memory:\n%s", out)
 		}
-		if out, err := s.compose("--profile", "browser", "--profile", "drive", "--profile", "billing", "down", "-v", "--remove-orphans"); err != nil {
+		if out, err := s.compose("--profile", "browser", "--profile", "drive", "--profile", "billing", "--profile", "vault", "down", "-v", "--remove-orphans"); err != nil {
 			t.Errorf("compose down: %v\n%s", err, out)
 		}
 	})
