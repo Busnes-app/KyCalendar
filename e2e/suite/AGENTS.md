@@ -180,7 +180,8 @@ repository as a copy.
   and in `.github/workflows/suite-e2e.yml` (manual and nightly, never a required check).
 
 ## Verification
-- `e2e/suite/run.sh` (Docker with compose and buildx; fetches the pinned commits from GitHub).
+- `e2e/suite/run.sh` (Docker with compose and buildx, Go, jq; fetches the pinned commits from GitHub). It stops after 75 minutes,
+  the workflow's job after 90. Each scenario's result and each image's build time are printed as they finish.
 - `scripts/check-test-build-tag.sh` checks untagged package discovery and vets the tagged module and runs its untagged unit tests on every pull request.
 
 ## Child DOX Index
