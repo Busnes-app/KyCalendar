@@ -420,9 +420,10 @@ func (in KeyChainIn) covers(st kState) bool {
 
 // versionDue computes the chain-level EE9(2) rotation due triggers for headVer: untrusted
 // version, Rule 2 record, handover record, any non-pending holder no longer covered by the
-// authority's current head, or any signer of a record carrying headVer no longer authorised
-// at the latest grants and rosters. Adding a new member to the authority does NOT make a clean
-// version due (allowing a share instead of a rotation).
+// authority's current head, anyone the grants let in since and then removed (formerTarget), or any
+// signer of a record carrying headVer no longer authorised at the latest grants and rosters. Adding
+// a new member to the authority does NOT make a clean version due (allowing a share instead of a
+// rotation).
 func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]byte]bool) bool {
 	if kc.Untrusted[headVer] {
 		return true
@@ -455,6 +456,9 @@ func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]b
 	if unsharedPersonal {
 		want[holder{"account", in.Owner}] = true
 	}
+	if in.Scope == "calendar" && in.formerTarget(kc.Accepted[kc.Heads[0]], auth) {
+		return true
+	}
 	for h, r := range kc.Accepted {
 		if r.FieldInt("version") != headVer {
 			continue
@@ -482,6 +486,28 @@ func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]b
 		}
 		if !in.signerAuthorizedAtHead(r, auth) {
 			return true
+		}
+	}
+	return false
+}
+
+// formerTarget reports whether the grants let somebody in, at the grant head the newest key record
+// names or since, who is not in auth, the grants now. They may hold the newest key although no
+// record served here says so: a share made after that record can be missing from what was served.
+// Nothing older can be, since each record names its parent.
+func (in KeyChainIn) formerTarget(newest Record, auth map[string]string) bool {
+	if in.Authority == nil {
+		return false
+	}
+	named := newest.Field("grant head hash")
+	for h := range in.Authority.Accepted {
+		if len(named) == 32 && h != [32]byte(named) && in.Authority.descends(h, [32]byte(named)) {
+			continue
+		}
+		for k := range in.Authority.states[h].m {
+			if _, ok := auth[k]; !ok {
+				return true
+			}
 		}
 	}
 	return false

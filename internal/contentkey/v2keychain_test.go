@@ -69,6 +69,37 @@ func TestV2CalendarKeyChain(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a share is missing from what was served", func(t *testing.T) {
+		create := makeChain(t, alice, "a1", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}})
+		early := makeChain(t, alice, "a1", chainSpec{seq: 2, version: 2, parents: p(create), reason: "rotate", key: 2, holders: []*person{alice}})
+		cut := []Cutoff{{ChainID: ChainID("calendar", "C"), Head: create.Hash(), Current: true}}
+		toBob := makeGrant(t, alice, "a1", grantSpec{seq: 1, action: "grant", account: bob, role: "reader"})
+		noBob := makeGrant(t, alice, "a1", grantSpec{seq: 2, parents: p(toBob), action: "revoke", account: bob, cutoffs: cut})
+		toCarol := makeGrant(t, alice, "a1", grantSpec{seq: 3, parents: p(noBob), action: "grant", account: carol, role: "reader"})
+		noCarol := makeGrant(t, alice, "a1", grantSpec{seq: 4, parents: p(toCarol), action: "revoke", account: carol, cutoffs: cut})
+		again := makeGrant(t, alice, "a1", grantSpec{seq: 3, parents: p(noBob), action: "grant", account: bob, role: "reader"})
+		after := makeChain(t, alice, "a1", chainSpec{seq: 3, version: 3, parents: p(early), reason: "rotate", key: 3, holders: []*person{alice}, head: hp(noBob)})
+		pending := makeChain(t, alice, "a1", chainSpec{seq: 3, version: 3, parents: p(early), reason: "rotate", key: 3, holders: []*person{alice, bob}, pending: []*person{bob}, head: hp(toBob)})
+		for name, c := range map[string]struct {
+			grants, recs []Record
+			due          bool
+		}{
+			"record #1, let in and removed since":        {[]Record{toBob, noBob}, []Record{create}, true},
+			"a new key, let in and removed since":        {[]Record{toBob, noBob}, []Record{create, early}, true},
+			"let in and not removed":                     {[]Record{toBob}, []Record{create, early}, false},
+			"let in again":                               {[]Record{toBob, noBob, again}, []Record{create, early}, false},
+			"a new key after the removal":                {[]Record{toBob, noBob}, []Record{create, early, after}, false},
+			"the next member let in after it":            {[]Record{toBob, noBob, toCarol}, []Record{create, early, after}, false},
+			"the next member let in and removed as well": {[]Record{toBob, noBob, toCarol, noCarol}, []Record{create, early, after}, true},
+			"waiting in the newest record, then removed": {[]Record{toBob, noBob}, []Record{create, early, pending}, true},
+		} {
+			kc := calChain(KeyChainIn{Owner: "alice", Dir: dir, Authority: grants(Grants{Calendar: "C", Owner: "alice", Dir: dir}, c.grants...)}, c.recs...)
+			accepted(t, kc.Refused, c.recs...)
+			if kc.Due != c.due {
+				t.Errorf("%s: due %v, want %v", name, kc.Due, c.due)
+			}
+		}
+	})
 	t.Run("web enrollment: record #1 by the owner's identity key", func(t *testing.T) {
 		c1id := makeChain(t, alice, "", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}})
 		accepted(t, calChain(in, c1id).Refused, c1id)

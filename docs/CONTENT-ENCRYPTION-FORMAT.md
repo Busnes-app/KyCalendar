@@ -152,7 +152,9 @@ no holder left after the last group's revoke, a manager or editor member of that
 handover and the next grant (EE6). A personal calendar never hands over: its owner is always a
 holder; on a group any member at the named roster head. A record an ended or void-added authority made is
 kept readable under Rule 2: its version is `Untrusted`, and the chain is `Due` while its head's
-version is untrusted or its holders no longer match the authority's head. A member checks of the
+version is untrusted or its holders no longer match the authority's head. A calendar's chain is `Due` too
+when a grant record, from the head its newest record names on (all of them when it names none), covers
+somebody the grant head doesn't. A member checks of the
 holders' own keys only the owner's, whose bundles they know.
 
 **Wraps** (EE4(2), EE9(1)): a calendar or group key wrap (`VerifyWrap`) is valid while an
