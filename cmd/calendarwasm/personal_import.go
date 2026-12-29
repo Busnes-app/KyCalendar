@@ -19,6 +19,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
 	"github.com/Busnes-app/kycalendar/internal/csvimport"
+	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/Busnes-app/kycalendar/internal/tasks"
 	"github.com/emersion/go-ical"
 	"golang.org/x/text/encoding/charmap"
@@ -357,7 +358,7 @@ func sealImportedObject(in [][]byte) (any, error) {
 			return nil, errInput
 		}
 	}
-	return sealEvent(collection, item.UID, 1, in[2], nil)
+	return sealedEntry(collection.SealBase(item.UID, 1, in[2], skeleton.Holder, nil, nil))
 }
 
 func decodeImported(raw []byte) (cal *ical.Calendar, err error) {
