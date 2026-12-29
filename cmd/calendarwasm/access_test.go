@@ -27,6 +27,8 @@ type served struct {
 	wraps map[string][]wrapRow
 	pins  map[string][]pinSnapshot // each member's own
 	who   map[string]*member
+
+	confirm string // the name the page sends with a change
 }
 
 const cal = "personal-alice"
@@ -152,7 +154,7 @@ func (s *served) change(target, role string, rotate bool) map[string]any {
 	contacts := snap.Contacts
 	snap.Contacts, snap.Grants = nil, nil
 	return invokeAccount(s.t, changeAccess, mustJSON(s.t, accessRequest{Binding: strings.Repeat("d", 64), Calendar: snap, Grants: c.grants,
-		Pins: s.owner.pins, Contacts: contacts, Target: target, Role: role, Rotate: rotate}))
+		Pins: s.owner.pins, Contacts: contacts, Target: target, Role: role, Rotate: rotate, Name: s.confirm}))
 }
 
 func (s *served) changed(target, role string) []wireStep {
@@ -283,21 +285,12 @@ func TestStopSharing(t *testing.T) {
 	if !s.reads("alice", before) || !s.reads("alice", after) {
 		t.Fatal("the owner can't read both")
 	}
-	// The name came with the new key. One under the key bob had doesn't count, wherever it comes from, and
-	// the calendar still opens and takes a new one.
-	if v, _ := contentkey.CalendarMetaVersion(s.snapshot("alice").Metadata); v != 2 {
+	// The name is under the key bob had: it doesn't count, and the calendar still opens and takes a new one.
+	if v, _ := contentkey.CalendarMetaVersion(s.snapshot("alice").Metadata); v != 1 {
 		t.Fatalf("the name is under key version %d", v)
 	}
-	if m, err := s.mine(); err != nil || m["name"] != "Calendar" {
-		t.Fatalf("the name after the key change: %v %v", m, err)
-	}
-	old := s.snapshot("alice")
-	old.Metadata = s.m.batch.Calendar.Metadata
-	if m, err := personalMetadata([][]byte{mustJSON(t, old)}); err != nil || m.(map[string]any)["name"] != "" {
+	if m, err := s.mine(); err != nil || m["name"] != "" {
 		t.Fatalf("a name under the replaced key: %v %v", m, err)
-	}
-	if _, err := sealPersonalMetadata([][]byte{mustJSON(t, old), []byte("Garden")}); err != nil {
-		t.Fatalf("naming it again: %v", err)
 	}
 	name, err := sealPersonalMetadata([][]byte{mustJSON(t, s.snapshot("alice")), []byte("Garden")})
 	if err != nil {
@@ -523,84 +516,85 @@ func TestKeyChangeWithoutAGoneMember(t *testing.T) {
 	}
 }
 
-// replacedBy has a member who may edit replace the calendar's key and name it, which the server refuses
-// for a name but could store all the same.
-func (s *served) replacedBy(id, name string) {
+// namedBy has a member seal a name under the key they hold and the server store it, which it refuses
+// from a member but could do all the same.
+func (s *served) namedBy(id, name string) {
 	s.t.Helper()
-	snap := s.snapshot("alice")
-	dir, _ := activeAccount.Contacts(snap.Contacts)
-	recs, err := clientcore.DecodeOptional(snap.Grants, contentkey.TypeGrant)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	grants := contentkey.VerifyGrants("org-a", contentkey.Grants{Calendar: cal, Owner: "alice", Dir: dir}, recs)
-	chain, err := activeAccount.VerifyCalendarChain("alice", snap, dir, grants)
-	if err != nil {
-		s.t.Fatal(err)
-	}
 	s.as(id)
-	dev, err := activeAccount.device()
+	c, err := activeAccount.OpenCollection(s.snapshot(id))
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	plan, err := contentkey.PlanCalendarRotate(contentkey.CalendarChainIn{Dev: dev, CalendarID: cal, Owner: "alice", Chain: chain, Grants: grants, Dir: dir, Pins: activeAccount.Pins})
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	c := s.cals[cal]
-	c.snap.Chain = append(c.snap.Chain, plan.Record.Encode())
-	for _, w := range plan.Wraps {
-		s.wraps[w.TargetID] = append(s.wraps[w.TargetID], wrapRow{Version: w.Version, UserID: w.TargetID, WrappedSeed: w.Ciphertext, WrapRecord: w.Record.Encode()})
-	}
-	if c.snap.Metadata, err = plan.CalendarKey.SealCalendarMeta("org-a", name, ""); err != nil {
+	if s.cals[cal].snap.Metadata, err = c.Key.SealCalendarMeta("org-a", name, ""); err != nil {
 		s.t.Fatal(err)
 	}
 	s.as("alice")
 }
 
-// Which name goes with a new key: the one that counts, and none in place of one that doesn't, which
-// never keeps the key from being replaced.
+// Which name goes with a new key: by itself only one nobody else could have sealed, otherwise the one the
+// owner confirmed. A name never keeps the key from being replaced.
 func TestNameWithANewKey(t *testing.T) {
 	defer wipeAccount()
-	s := newServed(t)
-	s.shareTo("bob", "editor")
-	s.shareTo("carol", "reader")
-	named := func(id string) bool {
-		t.Helper()
-		all := s.changed(id, "")
-		var body struct {
-			Name []byte `json:"sealed_metadata"`
-		}
-		if ends(all) != "grant calendar" {
-			t.Fatalf("steps: %s", ends(all))
-		}
-		if err := json.Unmarshal([]byte(all[1].Body), &body); err != nil {
-			t.Fatal(err)
-		}
-		return len(body.Name) > 0
+	damaged := func(s *served) {
+		name := slices.Clone(s.cals[cal].snap.Metadata)
+		name[len(name)-1] ^= 1
+		s.cals[cal].snap.Metadata = name
 	}
-	good := s.cals[cal].snap.Metadata
-	s.cals[cal].snap.Metadata = slices.Clone(good)
-	s.cals[cal].snap.Metadata[len(good)-1] ^= 1
-	if named("carol") {
-		t.Fatal("a damaged name went along")
+	theirs := func(s *served) { s.namedBy("bob", "Theirs") }
+	for _, c := range []struct {
+		name    string
+		served  func(*served)
+		confirm string
+		want    string
+	}{
+		{"nobody asked the owner", func(*served) {}, "", ""},
+		{"a member's name", theirs, "", ""},
+		{"confirmed", func(*served) {}, "Work", "Work"},
+		{"confirmed over a member's name", theirs, "Work", "Work"},
+		{"confirmed over a damaged name", damaged, "Work", "Work"},
+		{"confirmed while a member's key change is unconfirmed", func(s *served) { s.contacts["carol"] = enrollMember(t, "carol").chains() }, "Work", "Work"},
+		{"confirmed while the newest key doesn't open here", func(s *served) {
+			w := &s.wraps["alice"][0]
+			w.WrappedSeed = slices.Clone(w.WrappedSeed)
+			w.WrappedSeed[9] ^= 1
+		}, "Work", "Work"},
+		{"a blank name", func(*served) {}, " ", ""},
+		{"two lines", func(*served) {}, "a\nb", ""},
+		{"too long", func(*served) {}, strings.Repeat("a", 256), ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newServed(t)
+			s.shareTo("bob", "editor")
+			s.shareTo("carol", "reader")
+			carol := s.contacts["carol"]
+			c.served(s)
+			s.confirm = c.confirm
+			all := s.changed("bob", "")
+			if ends(all) != "grant calendar" {
+				t.Fatalf("steps: %s", ends(all))
+			}
+			s.commit(all)
+			s.contacts["carol"] = carol
+			if m, err := s.mine(); err != nil || m["name"] != c.want || m["due"] != false {
+				t.Fatalf("afterwards: %v %v, want the name %q", m, err, c.want)
+			}
+		})
 	}
-	s.cals[cal].snap.Metadata = good
 
-	// While a member's changed key is unconfirmed, only a key the owner made vouches for the name.
-	kept := s.contacts["bob"]
-	s.contacts["bob"] = enrollMember(t, "bob").chains()
-	if !named("bob") {
-		t.Fatal("the name under the owner's own key is gone")
-	}
-	s.contacts["bob"] = kept
-	s.replacedBy("bob", "Theirs")
-	if m, err := s.mine(); err != nil || m["name"] != "Theirs" || !named("carol") {
-		t.Fatalf("a name under a confirmed editor's key: %v %v", m, err)
-	}
-	s.contacts["carol"] = enrollMember(t, "carol").chains()
-	if named("bob") {
-		t.Fatal("a name under a key somebody else made went along while a member is unconfirmed")
+	// Never shared: nobody else could have named it.
+	s := newServed(t)
+	for _, want := range []string{"Calendar", ""} {
+		if want == "" {
+			damaged(s)
+		}
+		out := s.change("", "", true)
+		if out["error"] != nil {
+			t.Fatal(out)
+		}
+		s.commit(steps(t, out))
+		if m, err := s.mine(); err != nil || m["name"] != want {
+			t.Fatalf("an unshared calendar: %v %v, want %q", m, err, want)
+		}
 	}
 }
 

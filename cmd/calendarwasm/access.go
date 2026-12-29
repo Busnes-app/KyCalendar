@@ -29,6 +29,7 @@ type keyWrites struct {
 	row         personalSnapshot        // the served calendar, its chain growing with each record
 	opened      *clientcore.Collection  // nil while this account can't open it
 	keys        clientcore.CalendarKeys // what others may be given of opened's keys; nil for nothing
+	name        string                  // the calendar's name as the owner just confirmed it, "" for none
 	steps       []any
 }
 
@@ -60,8 +61,9 @@ func (w *keyWrites) add(plan *contentkey.ChainPlan, name []byte) error {
 }
 
 // rotate makes a new key for exactly the people the owner's grants still name, when the newest
-// one is due or force says so. Somebody whose changed key isn't confirmed is listed without it. The
-// name goes with it, since one under a replaced key doesn't count.
+// one is due or force says so. Somebody whose changed key isn't confirmed is listed without it. A name
+// under a replaced key doesn't count, so one goes along: by itself only while nobody else ever held a
+// key, else the one the owner just confirmed. Without either the calendar waits for a new name.
 func (w *keyWrites) rotate(force bool) error {
 	if !force && !w.a.Due(w.chain, w.dir, w.pins, w.grants) {
 		return nil
@@ -76,10 +78,14 @@ func (w *keyWrites) rotate(force bool) error {
 	}
 	var name []byte
 	if w.opened != nil {
-		if name, err = w.opened.Under(plan.CalendarKey); err != nil {
-			plan.CalendarKey.Wipe()
-			return err
-		}
+		name, err = w.opened.Under(plan.CalendarKey)
+	}
+	if err == nil && name == nil && nameable(w.name) {
+		name, err = plan.CalendarKey.SealCalendarMeta(w.a.Org, w.name, "")
+	}
+	if err != nil {
+		plan.CalendarKey.Wipe()
+		return err
 	}
 	if w.keys != nil {
 		w.keys[uint64(plan.CalendarKey.Version())] = plan.CalendarKey
@@ -120,6 +126,9 @@ type accessRequest struct {
 	// Rotate asks for the key change even if the signed records don't: the server refuses writes
 	// until it sees one.
 	Rotate bool
+	// Name is the calendar's name as the page showed it when the owner agreed to keep it, "" when nobody
+	// was asked. One that can't be a name counts as none: it must not keep the key from being replaced.
+	Name string
 }
 
 // changeAccess signs what ends or lowers a member's access to one of the account's own calendars:
@@ -189,11 +198,11 @@ func changeAccess(in [][]byte) (any, error) {
 			return nil, err
 		}
 	}
-	w := &keyWrites{a: a, dev: dev, id: id, binding: req.Binding, dir: dir, pins: state, grants: grants, chain: chain, row: req.Calendar}
+	w := &keyWrites{a: a, dev: dev, id: id, binding: req.Binding, dir: dir, pins: state, grants: grants, chain: chain, row: req.Calendar, name: req.Name}
 	// Older keys go only to people whose identity the user confirmed, and only from keys whose
 	// signers it confirmed too.
 	confirmed := clientcore.ConfirmContacts(dir, state, a.Account, "") == nil
-	if w.opened, err = a.OpenToChange(req.Calendar, dir, grants, chain, confirmed); err != nil {
+	if w.opened, err = a.OpenToChange(req.Calendar, dir, grants, chain); err != nil {
 		w.opened = nil
 	} else {
 		defer w.opened.Wipe()

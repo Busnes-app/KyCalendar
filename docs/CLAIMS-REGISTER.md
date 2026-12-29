@@ -85,9 +85,9 @@ Each claim says what it covers, what it does not, and where it is tested.
    `TestSharedCalendarOpensForItsMember`, `TestSharedCalendarRefusesTampering`. When the owner stops
    a share, the server closes the calendar to that person at once and takes no write until a new key
    was made for those who stay; the person's old key opens nothing written from then on, and the
-   calendar's name counts only under the new key. They may keep what they opened before, and what was
+   calendar's name counts only under the new key, where it stays only as the owner confirmed it. They may keep what they opened before, and what was
    written before is not sealed again: somebody with their old key and a copy of the server's data can
-   read that part. *Tests:* `TestStopSharing`, `TestHostedStopSharing`.
+   read that part. *Tests:* `TestStopSharing`, `TestNameWithANewKey`, `TestHostedStopSharing`.
 5. **Keys are trusted on first sight and pinned.** A later change to a pinned identity key blocks
    sharing and sealing to that account, and opening calendars it shares, until the user confirms the
    new safety number (`TestSharedCalendarOwnerKeyChange`). Comparing

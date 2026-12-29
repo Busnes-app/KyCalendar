@@ -222,6 +222,9 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const unchecked = new Set<string>();
   // The user's own whose unfinished key change was tried since it was last seen done.
   const tried = new Set<string>();
+  // The last name each of the user's own calendars showed. A key change nobody was asked about leaves a
+  // calendar that was shared without a name, since a member could have sealed it; its row then offers this one.
+  const names = new Map<string, string>();
 
   const listeners = new Set<(what: Late) => void>();
   const telling = new Set<Late>();
@@ -262,10 +265,11 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const older = (c: PersonalCalendar) => !c.unreadable && (c.keyVersion ?? 0) < (newest.get(c.id) ?? 0);
   function accepted(c: PersonalCalendar): PersonalCalendar {
     if (older(c)) {
-      const { due: _due, ...row } = c;
+      const { due: _due, named: _named, ...row } = c;
       return { ...row, name: closedName(!!c.shared), readOnly: true, unreadable: true };
     }
     if (!c.unreadable && c.keyVersion !== undefined) newest.set(c.id, c.keyVersion);
+    if (c.named && !c.shared) names.set(c.id, c.name);
     return c;
   }
   const sameKeys = (a: PersonalCalendar, b: PersonalCalendar) => JSON.stringify(a.snapshot) === JSON.stringify(b.snapshot);
@@ -376,7 +380,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const checks = setInterval(whenVisible, sharedCheck);
   signal.addEventListener('abort', () => {
     clearInterval(checks);
-    for (const kept of [good, syncs, waiting, missing, reading, crowded, unchecked, newest, tried]) kept.clear();
+    for (const kept of [good, syncs, waiting, missing, reading, crowded, unchecked, newest, tried, names]) kept.clear();
     collections = [];
     unopened = 0;
     listed = othersListed = pendingCreate = pendingSubscribe = undefined;
@@ -401,6 +405,30 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     );
   }
 
+  function LostName({ id, was, onChanged }: { id: string; was: string; onChanged: () => void }) {
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string>();
+    async function keep() {
+      setBusy(true);
+      let failed: string | undefined;
+      try { await calendar.patchCalendar!(id, { name: was }); }
+      catch (e) { failed = e instanceof Error ? e.message : 'Could not save the calendar'; }
+      if (signal.aborted) return;
+      setBusy(false);
+      setError(failed);
+      if (!failed) onChanged();
+    }
+    return (
+      <div className="kc-sub">
+        <span role="status">Its key was replaced and it needs its name again. It was “<bdi>{was}</bdi>”.</span>
+        <div className="kc-actions">
+          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void keep()}>Keep this name</button>
+        </div>
+        {error && <span role="alert">{error}</span>}
+      </div>
+    );
+  }
+
   // A collection this browser can't open says so; one kept closed by a member's unconfirmed key
   // change offers the confirmation (the user compares the new safety number first). A calendar from
   // someone new stays closed until the user accepts them.
@@ -411,6 +439,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     if (c?.shared && !c.unreadable && reading.has(c.id) && !good.has(c.id)) return <div className="kc-sub"><span role="status">Still loading…</span></div>;
     if (c?.shared && crowded.has(c.id)) return <div className="kc-sub"><span role="status">Holds too much to show here. Choose a shorter range.</span></div>;
     if (c?.shared && missing.has(c.id)) return <div className="kc-sub"><span role="status">Can't be read right now.{good.has(c.id) ? ' This is how it was last read.' : ''}</span></div>;
+    const was = c && names.get(c.id);
+    if (c && was && !c.named && !c.unreadable && !c.shared && !c.due) return <LostName id={c.id} was={was} onChanged={onChanged} />;
     if (!c?.unreadable) return c?.shared ? <div className="kc-sub"><span>From <bdi>{c.shared.owner}</bdi>{c.due ? ' · view only until its encryption key is replaced' : c.readOnly ? ' · view only' : ''}</span></div>
       : c?.due ? <div className="kc-sub"><span role="status">View only until its new key is saved. Reload the page to try again.</span></div> : null;
     if (c.newOwner) {

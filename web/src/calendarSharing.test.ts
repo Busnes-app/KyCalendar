@@ -125,9 +125,9 @@ it("writes nothing when the address does not match the member's signed identity"
 it('stops a share with the grant first, from the records and keys as served now', async () => {
   const posts = server();
   const s = session({ steps: steps.slice(1) });
-  await changeAccess(s, calendar, 'usr_bob', '');
+  await changeAccess(s, calendar, 'usr_bob', '', 'Work');
   expect(posts).toEqual(steps.slice(1).map(step => step.path + ' ' + step.proof));
-  expect(vi.mocked(s.accessRequest).mock.calls[0][0]).toMatchObject({ Target: 'usr_bob', Role: '',
+  expect(vi.mocked(s.accessRequest).mock.calls[0][0]).toMatchObject({ Target: 'usr_bob', Role: '', Name: 'Work',
     Calendar: { ID: 'cal-1', WrapRecord: 'Rg3', Older: [{ WrapRecord: 'Rg2', WrappedSeed: 'Uw2' }, { WrapRecord: 'Rg1', WrappedSeed: 'Uw1' }] } });
 });
 
@@ -144,7 +144,8 @@ it('finishes with nobody to stop, and asks for a new key only when the server wa
   await finishAccess(s, calendar);
   await finishAccess(s, { ...calendar, keyDue: true });
   expect(posts).toHaveLength(2);
-  const [first, second] = vi.mocked(s.accessRequest).mock.calls.map(([r]) => r as { Target?: string; Rotate: boolean });
+  const [first, second] = vi.mocked(s.accessRequest).mock.calls.map(([r]) => r as { Target?: string; Rotate: boolean; Name?: string });
+  expect([first.Name, second.Name]).toEqual([undefined, undefined]);
   expect([first.Target, first.Rotate, second.Target, second.Rotate]).toEqual([undefined, false, undefined, true]);
 });
 

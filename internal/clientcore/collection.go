@@ -115,10 +115,12 @@ func (c *Collection) Rename(name string) ([]byte, error) {
 }
 
 // Under seals the name and description again under next, the key that replaces the collection's. It is
-// nil when they don't count, or don't open: that must not keep a key from being replaced.
+// nil once anybody else was ever given a key: they could have sealed another name, and under next it
+// would pass for the owner's. Then the owner names the calendar. It is nil, too, when the name doesn't
+// count or open: that must not keep a key from being replaced.
 func (c *Collection) Under(next *contentkey.CalendarKey) ([]byte, error) {
 	name, description, err := c.Metadata()
-	if err != nil {
+	if err != nil || !c.Chain.OnlyEver(c.Owner) {
 		return nil, nil
 	}
 	return c.seal(next, name, description)
@@ -215,32 +217,9 @@ func (a *UnlockedAccount) open(row CollectionSnapshot, owner, role string, dir c
 }
 
 // OpenToChange opens one of the account's own calendars from records it verified, to change who may
-// open it. It also answers while ConfirmContacts refuses one of dir (confirmed false): then its name
-// counts only under a key the account made itself, and its other keys are for nobody else.
-func (a *UnlockedAccount) OpenToChange(row CollectionSnapshot, dir contentkey.Directory, grants *contentkey.AuthChain, chain *contentkey.KeyChain, confirmed bool) (*Collection, error) {
-	c, err := a.open(row, a.Account, "owner", dir, grants, chain)
-	if err != nil {
-		return nil, err
-	}
-	if head := HeadVersion(chain); !confirmed && !madeBy(chain, head, a.Account) {
-		c.doubted[head] = true
-	}
-	return c, nil
-}
-
-// madeBy reports whether account alone signed what made version.
-func madeBy(chain *contentkey.KeyChain, version uint64, account string) bool {
-	made := false
-	for _, r := range chain.Accepted {
-		if reason := string(r.Field("reason")); r.FieldInt("version") != version || reason == "share" || reason == "handover" {
-			continue
-		}
-		if slices.ContainsFunc(r.Sigs, func(s contentkey.Signature) bool { return s.Signer.ID != account }) {
-			return false
-		}
-		made = true
-	}
-	return made
+// open it. It also answers while ConfirmContacts refuses one of dir: then its keys are for nobody else.
+func (a *UnlockedAccount) OpenToChange(row CollectionSnapshot, dir contentkey.Directory, grants *contentkey.AuthChain, chain *contentkey.KeyChain) (*Collection, error) {
+	return a.open(row, a.Account, "owner", dir, grants, chain)
 }
 
 // LacksKeys reports whether member's current key opens less of the calendar than its owner's does.

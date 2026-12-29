@@ -13,11 +13,12 @@ export function StopSharing({ calendar, session, account, who, disabled, onBusy,
 }) {
   const [busy, setBusy] = useState(false);
   async function stop() {
-    if (!window.confirm(`Stop sharing “${calendar.name}” with ${who}? They lose access right away and see nothing new. They may still have what they opened before.`)) return;
+    const name = calendar.named ? `The calendar keeps the name “${calendar.name}”.` : 'You may have to name the calendar again afterwards.';
+    if (!window.confirm(`Stop sharing “${calendar.name}” with ${who}? They lose access right away and see nothing new. They may still have what they opened before. ${name}`)) return;
     const working = (now: boolean) => { setBusy(now); onBusy?.(now); };
     working(true);
     let failed: string | undefined;
-    try { await changeAccess(session, calendar, account, ''); }
+    try { await changeAccess(session, calendar, account, '', calendar.named ? calendar.name : ''); }
     catch (e) { failed = e instanceof Error ? e.message : unconfirmed; }
     if (session.lifetime.signal.aborted) return;
     working(false);

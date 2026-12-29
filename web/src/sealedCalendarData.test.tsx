@@ -228,8 +228,41 @@ it('offers to stop sharing with a member whose key changed', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Review key change' }));
   fireEvent.click(screen.getByRole('button', { name: 'Stop sharing with bob@example.test' }));
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-  expect(changeAccess).toHaveBeenCalledExactlyOnceWith(expect.anything(), shut, 'usr_bob', '');
+  expect(changeAccess).toHaveBeenCalledExactlyOnceWith(expect.anything(), shut, 'usr_bob', '', '');
   vi.unstubAllGlobals();
+});
+
+it("offers the last name shown when a finished key change left a calendar without one", async () => {
+  const s = session();
+  const { RowNote, listCalendars } = sealedCalendarData(s);
+  const { named: _, ...unnamed } = { ...work, name: 'Unnamed calendar', named: undefined };
+  const row = async (c: PersonalCalendar) => {
+    vi.mocked(personalCalendars).mockResolvedValue([c]);
+    const [r] = await listCalendars();
+    cleanup();
+    const changed = vi.fn();
+    render(<>{RowNote && <RowNote calendar={r} onChanged={changed} />}</>);
+    return changed;
+  };
+  // A calendar this page never saw named offers nothing.
+  await row(unnamed);
+  expect(screen.queryByRole('button')).toBeNull();
+  await row({ ...work, named: true });
+  expect(screen.queryByRole('button')).toBeNull();
+  // Not before its new key is saved.
+  await row({ ...unnamed, due: true, readOnly: true });
+  expect(screen.queryByRole('button')).toBeNull();
+  const changed = await row(unnamed);
+  expect(screen.getByRole('status').textContent).toMatch(/It was “Work”/);
+  vi.mocked(calendarCrypto.sealPersonalMetadata).mockResolvedValue(new Uint8Array([1]));
+  vi.mocked(secureFetch).mockResolvedValueOnce(new Response(null, { status: 500 }));
+  fireEvent.click(screen.getByRole('button', { name: 'Keep this name' }));
+  await screen.findByRole('alert');
+  expect(changed).not.toHaveBeenCalled();
+  vi.mocked(secureFetch).mockResolvedValueOnce(new Response(null, { status: 204 }));
+  fireEvent.click(screen.getByRole('button', { name: 'Keep this name' }));
+  await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+  expect(calendarCrypto.sealPersonalMetadata).toHaveBeenLastCalledWith(unnamed.snapshot, 'Work');
 });
 
 it('offers no sharing while sharing cannot be stopped', async () => {

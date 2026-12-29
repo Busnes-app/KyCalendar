@@ -167,6 +167,8 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
 export type ItemKind = 'VEVENT' | 'VTODO';
 export type PersonalCalendar = {
   id: string; name: string; components: ItemKind[]; readOnly: boolean;
+  // The name is the calendar's own, not a stand-in for one this browser can't show.
+  named?: true;
   // An outside calendar: the server refreshes it from a link and seals each version (EE15).
   subscribed?: true;
   // Set when this browser cannot open the collection's key or name; shown, never opened.
@@ -325,9 +327,10 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       const meta = shared ? await calendarCrypto.sharedMetadata(snapshot) : undefined;
       const own = meta ? undefined : await calendarCrypto.personalMetadata(snapshot);
       // A name nobody with the right to give one vouches for isn't shown.
-      const name = shownText((meta ?? own!).name) || (shared ? 'Shared calendar' : 'Unnamed calendar');
+      const given = shownText((meta ?? own!).name);
+      const name = given || (shared ? 'Shared calendar' : 'Unnamed calendar');
       const due = calendar.rotate_required === true && calendar.role !== 'reader' || (meta ?? own!).due;
-      return { id, name, snapshot, components, keyVersion: (meta ?? own!).version,
+      return { id, name, ...(given ? { named: true as const } : {}), snapshot, components, keyVersion: (meta ?? own!).version,
         ...(typeof calendar.sync_token === 'string' ? { head: calendar.sync_token } : {}),
         readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false || due,
         ...(due ? { due: true as const } : {}),
@@ -500,17 +503,18 @@ export async function calendarMembers(session: CalendarSession, calendar: Person
 }
 
 /** End a member's access to one of the user's own calendars ('' as the role), or lower it to viewing. The
- * signed record goes first, so they are out at once; a calendar somebody left then gets a new key for the others. */
-export async function changeAccess(session: CalendarSession, calendar: PersonalCalendar, account: string, role: '' | 'reader') {
+ * signed record goes first, so they are out at once; a calendar somebody left then gets a new key for the others. `keep` is the name the user
+ * just agreed to: a member could have sealed the one it has, so without it the calendar has none under that key. */
+export async function changeAccess(session: CalendarSession, calendar: PersonalCalendar, account: string, role: '' | 'reader', keep = '') {
   await session.guard();
   const request = await ownRequest(calendar, session.lifetime.signal);
-  const { steps } = await session.accessRequest({ ...request, Target: account, Role: role });
+  const { steps } = await session.accessRequest({ ...request, Target: account, Role: role, Name: keep });
   await postSteps(session, steps, (stored, full) => (stored === 0 ? full ?? 'Calendar could not confirm the change. Try again.'
     : 'Their access was changed, but the calendar stays read-only until its new key is saved. '
       + (full ?? 'Reload the page to finish.')));
 }
 
-/** Finish what an interrupted stop or share left open. */
+/** Finish what an interrupted stop or share left open. Nobody is asked, so no name goes with a new key. */
 export async function finishAccess(session: CalendarSession, calendar: PersonalCalendar) {
   await session.guard();
   const request = await ownRequest(calendar, session.lifetime.signal);

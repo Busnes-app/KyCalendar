@@ -5,14 +5,14 @@ import { calendarMembers, changeAccess, shareCalendar, type PersonalCalendar } f
 import type { CalendarSession } from '../calendarSession';
 
 vi.mock('../calendarAccount', () => ({ calendarMembers: vi.fn(), changeAccess: vi.fn(), shareCalendar: vi.fn() }));
-const calendar = { id: 'cal-1', name: 'Work' } as PersonalCalendar;
+const calendar = { id: 'cal-1', name: 'Work', named: true } as PersonalCalendar;
 const session = { lifetime: new AbortController() } as unknown as CalendarSession;
 const changed = vi.fn();
 const bob = { account: 'usr_bob', email: 'bob@example.test', role: 'editor', waiting: false };
 const confirm = vi.fn();
 beforeEach(() => { vi.stubGlobal('confirm', confirm); vi.mocked(calendarMembers).mockResolvedValue([bob]); });
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
-const show = () => render(<SharedWith calendar={calendar} session={session} onChanged={changed} />);
+const show = (c = calendar) => render(<SharedWith calendar={c} session={session} onChanged={changed} />);
 
 it('stops a share only after the user agrees, then reads the calendar again', async () => {
   show();
@@ -23,8 +23,16 @@ it('stops a share only after the user agrees, then reads the calendar again', as
   confirm.mockReturnValueOnce(true);
   fireEvent.click(stop);
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-  expect(changeAccess).toHaveBeenCalledWith(session, calendar, 'usr_bob', '');
-  expect(String(confirm.mock.calls[1][0])).toMatch(/lose access right away.*may still have what they opened/);
+  expect(changeAccess).toHaveBeenCalledWith(session, calendar, 'usr_bob', '', 'Work');
+  expect(String(confirm.mock.calls[1][0])).toMatch(/lose access right away.*may still have what they opened.*keeps the name “Work”/);
+  cleanup();
+  // A stand-in is no name to keep.
+  const { named: _, ...unnamed } = { ...calendar, name: 'Unnamed calendar' };
+  confirm.mockReturnValueOnce(true);
+  show(unnamed);
+  fireEvent.click(await screen.findByRole('button', { name: 'Stop sharing with bob@example.test' }));
+  await waitFor(() => expect(changeAccess).toHaveBeenLastCalledWith(session, unnamed, 'usr_bob', '', ''));
+  expect(String(confirm.mock.calls[2][0])).toMatch(/have to name the calendar again/);
 });
 
 it('lowers access with a signed change and raises it with a share', async () => {

@@ -293,7 +293,7 @@ it('shows names and owners without characters that turn the text around them', a
   vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'My\u200f plan', due: false, unfinished: false, version: 1 });
   vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(async (s) => ({ writable: false, due: false, version: 1,
     ...((s as { ID: string }).ID === 'a' ? { name: 'Gar\u202eden\u2066', owner: 'ann\u200e@example.test' } : { name: '\u202e\u061c', owner: 'ann@example.test' }) }));
-  expect((await load()).map((r) => [r.name, r.shared?.owner])).toEqual([['My plan', undefined], ['Garden', 'ann@example.test'], ['Shared calendar', 'ann@example.test']]);
+  expect((await load()).map((r) => [r.name, r.named, r.shared?.owner])).toEqual([['My plan', true, undefined], ['Garden', true, 'ann@example.test'], ['Shared calendar', undefined, 'ann@example.test']]);
 });
 
 it('accepts a new owner as a first contact, and writes nothing when that is refused', async () => {

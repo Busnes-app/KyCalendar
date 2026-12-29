@@ -167,7 +167,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	opened, err := a.OpenToChange(req.Calendar, dir, grants, chain, true)
+	opened, err := a.OpenToChange(req.Calendar, dir, grants, chain)
 	if err != nil {
 		return nil, err
 	}
