@@ -689,6 +689,7 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 68, Name: "org_export_revision", SQLite: orgExportRevision, Postgres: orgExportRevision, PostgresLockTimeout: "5s"},
 	{Version: 69, Name: "guests_by_mail", SQLite: guestsByMail, Postgres: guestsByMail, PostgresLockTimeout: "5s"},
 	{Version: 70, Name: "signed_arrivals", SQLite: signedArrivals, Postgres: signedArrivals, PostgresLockTimeout: "5s"},
+	{Version: 71, Name: "native_phone_writers", SQLite: nativePhoneWriters, Postgres: nativePhoneWriters, PostgresLockTimeout: "5s"},
 }
 
 // The revision whose answer admits export-only sign-ins of an org KyIdentity suspended
@@ -1850,6 +1851,13 @@ CREATE INDEX resource_busy_booking ON resource_busy(booking_id);`
 }
 
 // The 60-second handoff and setup grant die with the session, including on logout.
+// The key a phone signs its writes with (contentkey.PhoneWriterRegistration), one per native session and
+// gone with it. No private key and no content: a public key and the web device that vouched for it.
+const nativePhoneWriters = `CREATE TABLE native_phone_writers (
+ session_id TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+ public_key TEXT NOT NULL, signer_device TEXT NOT NULL, created_ms BIGINT NOT NULL
+);`
+
 const calendarHandoff = `CREATE TABLE calendar_handoff (
  session_id TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
  org_id TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, redirect_uri TEXT NOT NULL,

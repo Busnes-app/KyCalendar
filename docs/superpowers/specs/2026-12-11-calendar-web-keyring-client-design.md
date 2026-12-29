@@ -350,6 +350,13 @@ device, method, path, timestamp and one-use nonce. The existing signer capabilit
 Verification covers two sessions for the same account and signer, replay after logout, attempted
 authentication with only the binding, and the existing native-device proof format.
 
+**Phone writer.** A native session may register one P-256 key of its phone with
+`POST /api/e2ee/v1/accounts/me/phone-writer` (`public_key`, `signer_device`, `ts`, `nonce`,
+`signer_signature` by the `web-keyring` signer, `signature` by the key), within 10 minutes of its issue.
+The key signs over the same `proof_binding`. Its writes carry `X-Ky-Phone-Writer-Proof` (base64url JSON of
+`ts`, `nonce`, `sig`) instead of `X-Ky-Device-Proof`, and only object `PUT` and `DELETE` take it. Scope and
+the reason for the key type are in the client E2EE spec, EE20.
+
 ### 1.3a Org Admins and member enrollment
 
 **Owner amendment, 13 Dec 2026 (supersedes the signing-only account rules in this revision, including CW3, EE22 and the corresponding work items).** Couple, Family and Business can assign Org Admin to a normal member of their organization. That member keeps personal calendars and tasks and enrolls through the same keyring flow as every other member. Org Admin covers the Calendar trust root, member management, billing, custom domains and email. Other products own their respective permission checks. Staff instance administration stays separate under D7 and D8. Calendar takes tenant signing authority from a verified Org Admin claim for the current session and organization. Its issuer contract belongs to the suite Org Admin spec. Until that contract lands, hosted production Calendar refuses Org Admin signing.
