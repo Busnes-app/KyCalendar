@@ -31,6 +31,8 @@ The trial, the invitation page and Vault come from services outside this reposit
   a test mail sink the run does not start before both are given.
 - The two names before the @ are free. They are `try-<random>-first` and `-second`, unless
   `NEWCOMER_FIRST_LOCAL` and `NEWCOMER_SECOND_LOCAL` say otherwise.
+- The run opens Mail first and waits there until the mailbox exists. Mail and Vault hear of a new
+  organization up to about two minutes after the sign-up; opened earlier, Vault only says "SSO validation failed".
 - Every app is on for new organizations, and nobody deploys during the run.
 - For a service without Vault, `NEWCOMER_VAULT=no`; its steps are then NOT RUN.
 - Vault offers no lock to people without a master password, and these two have none. The steps

@@ -122,8 +122,9 @@ repository as a copy.
     calendar doesn't show it, and a dump of KyCalendar's database doesn't hold the title. Inviting
     people and meeting rooms are `NOT RUN`: the pinned hosted web app refuses them.
   - **S4**: mail between two members in Chromium, encrypted: a1 writes to a2, a2 finds it with the lock, reads it and
-    reads it again after a reload; so does a1 with the Sent copy, and a draft survives a reload. b1 sees nothing. KyPost's
-    database holds the messages as OpenPGP, and neither it nor the files hold a readable word. KyPost delivers between
+    reads it again after a reload; so does a1 with the Sent copy, and a draft survives a reload. b1 sees nothing. KyPost
+    stores all three as OpenPGP: the Sent copy and the draft in its database, a2's copy, which a1's browser encrypted,
+    as an object under the org's key. Neither the database nor the files hold a readable word. KyPost delivers between
     members itself, so receiving and SMTP stay off. A message to somebody who has not set up encryption
     must be refused.
   - **S5**: encrypted files in Drive with Chromium: a1 uploads a file and gets the same bytes back after a reload; a
@@ -152,9 +153,8 @@ repository as a copy.
     link. While org B is suspended every app answers b1's exactly 403 `org_not_active` and the sealed
     link is 404; after the resume all work again (`paused`). An app that hears of KyIdentity's logout
     before the suspension may say the sign-in expired; "revoked" always fails, since phones erase on it.
-    A new sign-in at KyIdentity is 403
-    `org_suspended`, and a1's all work. These lines fail until the KyIdentity pin sends logouts with a
-    reason (KyIdentity #505).
+    B is suspended for payment, so its holder b1 can still sign in at KyIdentity, for export only
+    (`exportOnly`, `paymentPaused`), and a1's all work.
   - **S7 (org deletion & purge)**: b1 starts account-holder deletion via `POST /api/user/erase`
     (`deletion_scheduled`), checks `export_only` sign-in on KyCalendar X and KyPost (export
     routes allowed, normal mutations refused), advances `orgs.delete_after` in KyIdentity's DB

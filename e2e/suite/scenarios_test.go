@@ -256,9 +256,35 @@ func TestScenarios(t *testing.T) {
 		if err != nil || !strings.Contains(dump, a1.mailbox()) {
 			t.Fatalf("no usable dump of kypost: %v", err)
 		}
-		// First that they are there, as OpenPGP: a2's copy, a1's Sent copy and the draft.
-		if n := strings.Count(dump, hex.EncodeToString([]byte("multipart/encrypted"))); n < 3 {
-			t.Errorf("KyPost stores %d encrypted messages, want at least 3", n)
+		// First that they are there, as OpenPGP: a1's Sent copy and the draft in the database. a2's copy,
+		// which a1's browser encrypted, is an object under the org's key, so a2 asks KyPost for what it holds.
+		if n := strings.Count(dump, hex.EncodeToString([]byte("multipart/encrypted"))); n < 2 {
+			t.Errorf("KyPost's database holds %d encrypted messages, want a1's Sent copy and the draft", n)
+		}
+		inbox := a2.signedIn(t, post)
+		var list struct {
+			ByTab map[string][]struct {
+				MessageID string `json:"messageId"`
+			} `json:"byTab"`
+		}
+		if err := json.Unmarshal(inbox.must(200, "GET", post+"/api/inbox?mailbox=INBOX&bodies=0", nil, nil), &list); err != nil {
+			t.Fatalf("a2's inbox: %v", err)
+		}
+		received := 0
+		for _, tab := range list.ByTab {
+			for _, m := range tab {
+				received++
+				var held struct {
+					Encrypted string `json:"encryptedPayload"`
+				}
+				raw := inbox.must(200, "GET", post+"/api/mail/pgp-payload?mailbox=INBOX&messageId="+url.QueryEscape(m.MessageID), nil, nil)
+				if err := json.Unmarshal(raw, &held); err != nil || !strings.HasPrefix(held.Encrypted, "-----BEGIN PGP MESSAGE-----") {
+					t.Errorf("KyPost holds a message in a2's inbox that is not OpenPGP: %v", err)
+				}
+			}
+		}
+		if received == 0 {
+			t.Error("KyPost lists no message in a2's inbox")
 		}
 		for what, secret := range map[string]string{"text": text, "subject": title, "draft's subject": draft} {
 			for _, form := range []string{secret, hex.EncodeToString([]byte(secret)), strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(secret)), "=")} {
@@ -575,9 +601,11 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 		}
 		freshB1 := s.browser()
 		freshB1.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-		// Only that refusal counts: a rate limit's 429 or a fault would not show that B is suspended.
-		if code, body := freshB1.login(people["b1"].email, people["b1"].password, ""); code != http.StatusForbidden || !strings.Contains(string(body), `"org_suspended"`) {
-			t.Errorf("b1's sign-in at KyIdentity while org B is suspended: %d, want 403 org_suspended: %s", code, body)
+		// b1 is org B's holder and proved their password: while a payment is open, KyIdentity lets them
+		// in to export and to pay, and to nothing else (the apps refused every credential above).
+		if code, body := freshB1.login(people["b1"].email, people["b1"].password, ""); code != http.StatusOK ||
+			!strings.Contains(string(body), `"exportOnly":true`) || !strings.Contains(string(body), `"paymentPaused":true`) {
+			t.Errorf("b1's sign-in at KyIdentity while org B is suspended: %d, want 200 for export only, paused for payment: %s", code, body)
 		}
 		// Org A stays working across every app.
 		people["a1"].browser.must(200, "GET", issuer+"/api/auth/me", nil, nil)
