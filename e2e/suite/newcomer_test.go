@@ -36,9 +36,10 @@ func TestNewcomer(t *testing.T) {
 	s.startCalendarWeb(t)
 	admin := s.secondAdmin(t, sink)
 	s.startDrive(t, admin, billing) // for no org yet: the new one is made with it
+	withVault := s.startVault(t, admin)
 	withBilling := s.startBilling(t)
 
-	s.newcomers(t, billing, portal, withBilling)
+	s.newcomers(t, billing, portal, withBilling, withVault)
 	// While the file E2E_HOLD names exists the install stays up, and each E2E_HOLD.go starts two more
 	// people with the script as it is then: a build and a start take far longer than a run.
 	for file := os.Getenv("E2E_HOLD"); file != ""; time.Sleep(2 * time.Second) {
@@ -46,20 +47,23 @@ func TestNewcomer(t *testing.T) {
 			break
 		}
 		if os.Remove(file+".go") == nil {
-			t.Run("again", func(t *testing.T) { s.newcomers(t, billing, portal, withBilling) })
+			t.Run("again", func(t *testing.T) { s.newcomers(t, billing, portal, withBilling, withVault) })
 		}
 	}
 }
 
 // newcomers makes a new organization as billing does, and takes its two people through the script.
 // With a billing service they use its pages instead, and each app hears of them in its own time.
-func (s *suite) newcomers(t *testing.T, billing, portal platform, withBilling bool) {
+func (s *suite) newcomers(t *testing.T, billing, portal platform, withBilling, withVault bool) {
+	apps, more := append(suiteApps, "portal", "kydrive"), []string{"NEWCOMER_VAULT=no"}
+	if withVault {
+		apps, more = append(apps, "kyvault"), nil
+	}
 	billing.t, portal.t = t, t
 	first, second := "try-"+random(3), "try-"+random(3)
 	if withBilling {
-		run := s.newcomerScript(t, first, second, "NEWCOMER_TRIAL="+billingOrigin+"/trial", "NEWCOMER_MEMBERS="+billingOrigin+"/billing/members")
+		run := s.newcomerScript(t, first, second, append(more, "NEWCOMER_TRIAL="+billingOrigin+"/trial", "NEWCOMER_MEMBERS="+billingOrigin+"/billing/members")...)
 		run("first,second,together,again")
-		notRun(t, "Vault: this install has none")
 		return
 	}
 	// What billing does when somebody finishes its trial page.
@@ -68,12 +72,12 @@ func (s *suite) newcomers(t *testing.T, billing, portal platform, withBilling bo
 	sum := sha256.Sum256([]byte(grant))
 	made := billing.must(201, "POST", "/orgs/onboarding", map[string]any{"name": "Try", "home_region": "e2e-1", "plan": "family", "max_seats": 6,
 		"storage_bytes": 10 << 30, "storage_per_seat_bytes": 0, "holder_email": mailbox, "holder_name": "Try first", "holder_mailbox_address": mailbox,
-		"apps": appsOn(append(suiteApps, "portal", "kydrive")...), "billing_ref": "e2e-try-" + random(4), "revision": 1,
+		"apps": appsOn(apps...), "billing_ref": "e2e-try-" + random(4), "revision": 1,
 		"onboarding_grant_hash": hex.EncodeToString(sum[:]), "onboarding_deadline": time.Now().Add(25 * time.Minute).Unix()})
 	orgID := str(t, made, "id")
 	s.appsKnow(t, orgID, 1)
 
-	run := s.newcomerScript(t, first, second, "NEWCOMER_START="+issuer+"/onboarding#grant="+grant)
+	run := s.newcomerScript(t, first, second, append(more, "NEWCOMER_START="+issuer+"/onboarding#grant="+grant)...)
 	run("first")
 	portal.holder = s.portalToken(s.newcomer(t, "first", mailbox))
 	portal.must(201, "POST", "/orgs/"+orgID+"/members", map[string]any{"email": second + "@people.e2e.test", "name": "Try second", "mailbox_address": second + "@" + suiteMail})
@@ -81,7 +85,7 @@ func (s *suite) newcomers(t *testing.T, billing, portal platform, withBilling bo
 	run("second")
 	run("together")
 	run("again")
-	notRun(t, "the trial page, the members page and Vault: no billing service and no Vault in this install")
+	notRun(t, "the trial page and the members page: no billing service in this install")
 	notRun(t, "the wait for a proof of work: KyIdentity asks for none here")
 }
 
@@ -107,6 +111,24 @@ func (s *suite) startBilling(t *testing.T) bool {
 	return true
 }
 
+// startVault adds KyVault when E2E_VAULT_COMPOSE names a compose file with it: `kyvault` on port 8080 and
+// `kyvault-worker` on 8085, in the profile vault. Its image and settings are not part of this repository.
+func (s *suite) startVault(t *testing.T, admin *person) bool {
+	t.Helper()
+	if os.Getenv("E2E_VAULT_COMPOSE") == "" {
+		return false
+	}
+	const vault = "https://vault.e2e.test"
+	s.bucket("kyvault")
+	s.sql("postgres", "CREATE DATABASE kyvault")
+	client, _, hook := lateApp(t, admin, "kyvault", vault+"/api/oidc/backchannel-logout", vault+"/identity/connect/oidc-signin", vault+"/api/sync/events")
+	s.setenv("E2E_VAULT_CLIENT_SECRET="+client, "E2E_VAULT_HMAC="+hook, "E2E_VAULT_INTERNAL_SECRET="+random(32), "E2E_MORE_APPS=,kyvault")
+	if out, err := s.compose("--profile", "vault", "up", "-d", "--wait", "--wait-timeout", "120", "kyvault", "kyvault-worker"); err != nil {
+		t.Fatalf("KyVault did not start: %v\n%s", err, out)
+	}
+	return true
+}
+
 // newcomerScript returns a function that runs parts of the script for two people.
 func (s *suite) newcomerScript(t *testing.T, first, second string, more ...string) func(parts string) {
 	t.Helper()
@@ -119,7 +141,7 @@ func (s *suite) newcomerScript(t *testing.T, first, second string, more ...strin
 	}
 	os.Chmod(out, 0o777) // Chromium runs as another user
 	s.setenv("E2E_BROWSER_MEMORY=2g")
-	set := []string{"NEWCOMER_ID=" + issuer, "NEWCOMER_SPKI=" + s.spki, "NEWCOMER_MAIL_DOMAIN=" + suiteMail, "NEWCOMER_MAILPIT=http://mail:8025", "NEWCOMER_VAULT=no",
+	set := []string{"NEWCOMER_ID=" + issuer, "NEWCOMER_SPKI=" + s.spki, "NEWCOMER_MAIL_DOMAIN=" + suiteMail, "NEWCOMER_MAILPIT=http://mail:8025",
 		"NEWCOMER_FIRST_LOCAL=" + first, "NEWCOMER_SECOND_LOCAL=" + second}
 	s.compose("--profile", "browser", "run", "--rm", "--no-deps", "-T", "--entrypoint", "rm", "browser", "-f", "/profile/newcomer.json") // a failed run leaves its people
 	return func(parts string) {

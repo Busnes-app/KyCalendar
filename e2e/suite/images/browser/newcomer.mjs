@@ -480,9 +480,15 @@ async function useApps(p) {
     p.prompt = `Home ${mark}`;
     save();
     await openApp('notes');
-    if (!(await shown(button(page(), 'New page')))) await click(page(), 'button', /New notebook$/);
+    if (!(await shown(button(page(), 'New page')))) {
+      await click(page(), 'button', /New notebook$/);
+      await follow('the new notebook', () => shown(button(page(), 'New page'))); // confirmed in a window of its own
+    }
     await click(page(), 'button', 'New page', 60_000);
-    const editor = await see(page().locator('.bn-editor'), 'the place to write');
+    await follow('the new page', () => shown(button(page(), 'Add text')));
+    await click(page(), 'button', 'Add text'); // "Click anywhere to type, or choose Add text."
+    await see(page().locator('.bn-editor').first(), 'the place to write');
+    const editor = page().locator('.bn-editor').first();
     await editor.click();
     await page().keyboard.press('ControlOrMeta+End');
     await page().keyboard.type(p.note);
@@ -567,7 +573,11 @@ if (parts.includes('first')) {
   await useApps(first);
   await step('first.invite', 'Invite a second person on the members page', ['first.ready'], !members ? 'no members page given; the invitation was made for the run' : async () => {
     await page().goto(members, { waitUntil: 'domcontentloaded' });
-    await follow('the members page', () => shown(page().locator('#member-email')));
+    await follow('the members page', async () => {
+      const link = page().getByRole('link', { name: 'Manage members', exact: true }); // signing in ends on the billing page
+      if (await shown(link)) { await link.first().click({ timeout: 5_000 }).catch(() => {}); trail('"Manage members"'); }
+      return shown(page().locator('#member-email'));
+    });
     await page().locator('#member-name').fill(second.name);
     await page().locator('#member-email').fill(second.contact);
     await page().locator('#member-local').fill(second.local);

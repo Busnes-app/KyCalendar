@@ -81,7 +81,7 @@ repository as a copy.
 - `drive_test.go`: S5, and `startDrive`, which adds KyDrive (cell `e2e-1`) and the witness its encrypted workspaces need
   while the suite runs (profile `drive`, 560 MiB on top of `checkMemory`'s 5 GiB). It makes the keys with the witness
   program itself, registers the client and the directory connection as a second staff administrator (`secondAdmin`:
-  KyIdentity limits one account's password confirmations), and turns the app on for orgs A and B. It writes their first
+  KyIdentity limits one account's password confirmations) through `lateApp`, which `startVault` shares, and turns the app on for orgs A and B. It writes their first
   payment, eight days old, into KyDrive's database, since KyDrive allows public links from a week after it. It then waits for KyDrive's first storage grant for each org (KyDrive, like KyNotes, refuses writes until the pool answers), so S5's upload doesn't race the cold pool. S7's first KyNotes write after S6's resume doesn't wait: one 503 with
   `Retry-After` is retried once, and a 413 fails (`afterResume`). S6 saves a page from the moment of the resume (`savesFromResume`): 200 or that 503, never 413. KyDrive and the witness run as the user who runs
   the suite: they accept only key files and folders that are that user's alone.
@@ -100,7 +100,8 @@ repository as a copy.
   suite's (`TestNewcomer`, only with `E2E_NEWCOMER`; not part of `run.sh`). `E2E_HOLD=<file>` keeps the install
   while that file exists, and touching `<file>.go` runs the script again with two new people. `E2E_BILLING_COMPOSE` names a
   compose file from outside this public repository that adds a billing service (profile `billing`, `startBilling`); without
-  it the trial and members pages are NOT RUN. `E2E_BROWSER_MEMORY` sets the browser's memory.
+  it the trial and members pages are NOT RUN. `E2E_VAULT_COMPOSE` does the same for KyVault (profile `vault`, `startVault`);
+  without it the Vault steps are NOT RUN. `E2E_BROWSER_MEMORY` sets the browser's memory.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all

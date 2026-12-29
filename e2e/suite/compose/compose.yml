@@ -256,7 +256,7 @@ services:
     networks:
       default:
         ipv4_address: ${E2E_NET:-10.213.77}.250
-        aliases: [id.e2e.test, cal-x.e2e.test, cal-y.e2e.test, messages.e2e.test, post.e2e.test, notes.e2e.test, drive.e2e.test, billing.e2e.test, s3.e2e.test]
+        aliases: [id.e2e.test, cal-x.e2e.test, cal-y.e2e.test, messages.e2e.test, post.e2e.test, notes.e2e.test, drive.e2e.test, vault.e2e.test, billing.e2e.test, s3.e2e.test]
 
   # The mail sink KyIdentity's invitations go to (STARTTLS, the run's certificate). Its API is
   # how the driver reads activation links and proves that no mail went out.
@@ -527,6 +527,13 @@ configs:
       https://drive.e2e.test {
         import cert
         reverse_proxy kydrive:8080
+      }
+      # Only with E2E_VAULT_COMPOSE is there a service behind this name. Its worker takes KyIdentity's messages.
+      https://vault.e2e.test {
+        import cert
+        @directory path /api/sync/events /api/oidc/backchannel-logout
+        reverse_proxy @directory kyvault-worker:8085
+        reverse_proxy kyvault:8080
       }
       # Only with E2E_BILLING_COMPOSE is there a service behind this name.
       https://billing.e2e.test {

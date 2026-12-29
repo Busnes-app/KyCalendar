@@ -52,40 +52,9 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, orgs .
 	}
 	s.bucket("kydrive")
 	s.setenv("E2E_DRIVE_KEYS="+keys, "E2E_UID="+uid,
-		"E2E_PUBLISHER_PUBLIC="+newKey("publisher"), "E2E_WITNESS_PUBLIC="+newKey("witness"), "E2E_WITNESS_PIN="+s.spki,
-		"E2E_KYDRIVE_CLIENT_SECRET="+registerClient(staff, admin.password, "kydrive", drive+"/api/sso/kysignon/backchannel-logout", drive+"/api/sso/kysignon/callback"))
-	// KyIdentity gives this client refresh tokens from the start, and links it to a directory
-	// connection only while their settings are the same: off before the link, on again after it.
-	type record struct {
-		ID, ClientID   string
-		Revision       int
-		Authentication map[string]any
-	}
-	app := func() record {
-		var registry struct{ Records []record }
-		if err := json.Unmarshal(staff.must(200, "GET", issuer+"/api/admin/app-registry", nil, staff.staffOrg()), &registry); err != nil {
-			t.Fatal(err)
-		}
-		i := slices.IndexFunc(registry.Records, func(r record) bool { return r.ClientID == "kydrive" })
-		if i < 0 || registry.Records[i].Authentication["refreshIdle"] == nil {
-			t.Fatal("KyIdentity's app registry doesn't show kydrive and its sign-in policy")
-		}
-		return registry.Records[i]
-	}
-	set := func(what string, body map[string]any) {
-		r := app()
-		body["revision"] = r.Revision
-		staff.admin(admin.password, 200, "PUT", issuer+"/api/admin/app-registry/"+r.ID+"/"+what, body)
-	}
-	hosted := app().Authentication
-	off := maps.Clone(hosted)
-	off["refreshIdle"], off["refreshLifetime"] = 0, 0
-	set("authentication-policy", map[string]any{"policy": off})
-	system, secret := registerSystem(staff, admin.password, "kydrive", drive+"/api/sso/kysignon/sync")
-	s.setenv("E2E_KYDRIVE_HMAC=" + secret)
-	set("authentication-policy", map[string]any{"policy": hosted})
-	// The orgs' people exist already, and KyIdentity gives an app added later to nobody by itself.
-	set("access-policy", map[string]any{"mode": "all_active_users", "enabled": true})
+		"E2E_PUBLISHER_PUBLIC="+newKey("publisher"), "E2E_WITNESS_PUBLIC="+newKey("witness"), "E2E_WITNESS_PIN="+s.spki)
+	client, system, hmac := lateApp(t, admin, "kydrive", drive+"/api/sso/kysignon/backchannel-logout", drive+"/api/sso/kysignon/callback", drive+"/api/sso/kysignon/sync")
+	s.setenv("E2E_KYDRIVE_CLIENT_SECRET="+client, "E2E_KYDRIVE_HMAC="+hmac)
 	for _, o := range orgs {
 		o.revision++
 		billing.must(200, "PATCH", "/orgs/"+o.id, map[string]any{"revision": o.revision, "apps": appsOn(append(suiteApps, "portal", "kydrive")...)})
@@ -113,6 +82,45 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, orgs .
 	}
 	notRun(t, "an org's first payment reaching KyDrive: the driver writes its date")
 	s.driveUp = true
+}
+
+// lateApp registers an app whose client KyIdentity gives refresh tokens from the start (KyDrive and KyVault)
+// and opens it to everybody whose org has it. KyIdentity links such a client to a directory connection
+// only while their settings are the same: the tokens are off before the link, and on again after it.
+func lateApp(t *testing.T, admin *person, id, logout, callback, sync string) (client, system, hmac string) {
+	t.Helper()
+	staff := admin.browser
+	client = registerClient(staff, admin.password, id, logout, callback)
+	type record struct {
+		ID, ClientID   string
+		Revision       int
+		Authentication map[string]any
+	}
+	app := func() record {
+		var registry struct{ Records []record }
+		if err := json.Unmarshal(staff.must(200, "GET", issuer+"/api/admin/app-registry", nil, staff.staffOrg()), &registry); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(registry.Records, func(r record) bool { return r.ClientID == id })
+		if i < 0 || registry.Records[i].Authentication["refreshIdle"] == nil {
+			t.Fatalf("KyIdentity's app registry doesn't show %s and its sign-in policy", id)
+		}
+		return registry.Records[i]
+	}
+	set := func(what string, body map[string]any) {
+		r := app()
+		body["revision"] = r.Revision
+		staff.admin(admin.password, 200, "PUT", issuer+"/api/admin/app-registry/"+r.ID+"/"+what, body)
+	}
+	hosted := app().Authentication
+	off := maps.Clone(hosted)
+	off["refreshIdle"], off["refreshLifetime"] = 0, 0
+	set("authentication-policy", map[string]any{"policy": off})
+	system, hmac = registerSystem(staff, admin.password, id, sync)
+	set("authentication-policy", map[string]any{"policy": hosted})
+	// The orgs' people exist already, and KyIdentity gives an app added later to nobody by itself.
+	set("access-policy", map[string]any{"mode": "all_active_users", "enabled": true})
+	return client, system, hmac
 }
 
 // secondAdmin invites another staff administrator, as an install should have. KyIdentity takes

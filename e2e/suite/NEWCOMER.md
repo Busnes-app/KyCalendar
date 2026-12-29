@@ -14,6 +14,8 @@ failed but some were not run. "Where a newcomer would get stuck" in the report l
 noticed by itself; look through the pictures as well.
 
 `newcomer.sh rehearse` runs the same script on a throwaway install of the commits in `apps.lock`.
+The trial, the invitation page and Vault come from services outside this repository: without
+`E2E_BILLING_COMPOSE` and `E2E_VAULT_COMPOSE` (see `AGENTS.md`) their steps are NOT RUN.
 
 ## Before it starts
 

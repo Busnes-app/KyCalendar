@@ -177,10 +177,12 @@ func start(t *testing.T) *suite {
 		// A one-off container that serves instead of refusing never exits on its own.
 		return s.composeFor(4*time.Minute, stdin, args...)
 	}
-	// A second compose file, from outside this repository, adds the billing service (profile billing).
+	// Compose files from outside this repository add the billing service and the Vault (profiles billing and vault).
 	var more []string
-	if file := os.Getenv("E2E_BILLING_COMPOSE"); file != "" {
-		more = []string{"-f", file}
+	for _, name := range []string{"E2E_BILLING_COMPOSE", "E2E_VAULT_COMPOSE"} {
+		if file := os.Getenv(name); file != "" {
+			more = append(more, "-f", file)
+		}
 	}
 	s.composeFor = func(limit time.Duration, stdin io.Reader, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
@@ -206,7 +208,7 @@ func start(t *testing.T) *suite {
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			out, _ := s.compose("--profile", "browser", "--profile", "drive", "--profile", "billing", "logs", "--no-color")
+			out, _ := s.compose("--profile", "browser", "--profile", "drive", "--profile", "billing", "--profile", "vault", "logs", "--no-color")
 			t.Log(out)
 		}
 		// The memory figures the spec's budget records.
@@ -463,7 +465,7 @@ func tlsFiles(t *testing.T) (ca, cert, key string) {
 		t.Fatal(err)
 	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "id.e2e.test"},
-		DNSNames: []string{"id.e2e.test", "cal-x.e2e.test", "cal-y.e2e.test", "messages.e2e.test", "post.e2e.test", "notes.e2e.test", "drive.e2e.test", "billing.e2e.test", "witness.e2e.test", "s3.e2e.test", "smtp.e2e.test", "postgres", "kypost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		DNSNames: []string{"id.e2e.test", "cal-x.e2e.test", "cal-y.e2e.test", "messages.e2e.test", "post.e2e.test", "notes.e2e.test", "drive.e2e.test", "vault.e2e.test", "billing.e2e.test", "witness.e2e.test", "s3.e2e.test", "smtp.e2e.test", "postgres", "kypost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, caTmpl, &leafKey.PublicKey, caKey)
 	if err != nil {
