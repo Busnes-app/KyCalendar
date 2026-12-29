@@ -264,6 +264,20 @@ func TestV2GroupKeyChainAfterARemoval(t *testing.T) {
 	back := makeRoster(t, alice, "a1", rosterSpec{seq: 4, parents: p(out), action: "add", member: bob})
 	create := makeChain(t, alice, "a1", chainSpec{scope: "group", seq: 1, version: 1, reason: "create", holders: []*person{alice}, head: hp(first)})
 	anew := makeChain(t, alice, "a1", chainSpec{scope: "group", seq: 2, version: 2, parents: p(create), reason: "rotate", key: 2, holders: []*person{alice, bob}, head: hp(back)})
+
+	// The same member again with a new account key, and with the key they had but compared.
+	oldBob := *bob
+	id := nameKey(t, "bob/id")
+	newKey := signed(t, mustRecord(t, TypeBundle, tOrg, s("bob"), s("bob@example.com"), u(2), prev(bob.bundle.Hash()), u(1),
+		id.Public().Bytes(), u(2), kemPub(t, 0x42), u(1), kemPub(t, 0x51), nil, nil, cutoffs()), idRef("bob", 1), id)
+	bc := VerifyBundles(tOrg, "bob", []Record{bob.bundle, newKey})
+	accepted(t, bc.Refused, bob.bundle, newKey)
+	bob.bundle, bob.acc = newKey, &Account{Bundles: bc, Devices: bob.acc.Devices}
+	dir = directory(alice, bob)
+	cut := []Cutoff{cutAt("group", "G", hashOf("g"))}
+	replaced := makeRoster(t, bob, "b1", rosterSpec{seq: 3, parents: p(in), action: "add", member: bob, cutoffs: cut})
+	compared := makeRoster(t, alice, "a1", rosterSpec{seq: 3, parents: p(in), action: "add", member: &oldBob, compared: "yes", cutoffs: cut})
+	afterIt := makeChain(t, alice, "a1", chainSpec{scope: "group", seq: 2, version: 2, parents: p(create), reason: "rotate", key: 2, holders: []*person{alice, bob}, head: hp(replaced)})
 	for name, c := range map[string]struct {
 		roster, recs []Record
 		due          bool
@@ -272,6 +286,9 @@ func TestV2GroupKeyChainAfterARemoval(t *testing.T) {
 		"added and removed":              {[]Record{first, in, out}, []Record{create}, true},
 		"added, removed and added":       {[]Record{first, in, out, back}, []Record{create}, true},
 		"a new key after they came back": {[]Record{first, in, out, back}, []Record{create, anew}, false},
+		"added again with new keys":      {[]Record{first, in, replaced}, []Record{create}, true},
+		"a new key after that":           {[]Record{first, in, replaced}, []Record{create, afterIt}, false},
+		"compared, with the same keys":   {[]Record{first, in, compared}, []Record{create}, false},
 	} {
 		roster := VerifyRoster(tOrg, "G", dir, nil, c.roster)
 		accepted(t, roster.Refused, c.roster...)

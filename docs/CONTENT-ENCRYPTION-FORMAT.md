@@ -153,9 +153,9 @@ handover and the next grant (EE6). A personal calendar never hands over: its own
 holder; on a group any member at the named roster head. A record an ended or void-added authority made is
 kept readable under Rule 2: its version is `Untrusted`, and the chain is `Due` while its head's
 version is untrusted or its holders no longer match the authority's head. A chain is `Due` too
-when a grant or roster record took somebody out who was let in before, unless the record that made the newest
-version names that record or a later one; letting them in again doesn't change this. A member checks of the
-holders' own keys only the owner's, whose bundles they know.
+when a grant or roster record took somebody out who was let in before, or a roster record gave a member another
+bundle, unless the record that made the newest version names that record or a later one; letting them in again
+doesn't change this. A member checks of the holders' own keys only the owner's, whose bundles they know.
 
 **Wraps** (EE4(2), EE9(1)): a calendar or group key wrap (`VerifyWrap`) is valid while an
 accepted key-chain record binds its ciphertext hash to the wrap's own version and target, and is

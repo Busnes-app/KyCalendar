@@ -492,10 +492,11 @@ func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]b
 	return false
 }
 
-// removedSince reports whether a grant or roster record took somebody out that isn't at or before the
-// head made names, made being the record that made a key version. They may hold that version although no record
-// served here says so: a share can be missing from what was served. Letting them in again changes
-// nothing about that, since they may have replaced the account key it was sealed to meanwhile.
+// removedSince reports whether a grant or roster record that isn't at or before the head made names
+// took somebody out, or gave a group's member another bundle, made being the record that made a key version.
+// They may hold that version although no record served here says so: a share can be missing from what was
+// served. Letting them in again changes nothing about that, since they may have replaced the account key it
+// was sealed to meanwhile, as a member with another bundle may have.
 func (in KeyChainIn) removedSince(made Record) bool {
 	c := in.Authority
 	if c == nil {
@@ -511,8 +512,9 @@ func (in KeyChainIn) removedSince(made Record) bool {
 		}
 		for _, parent := range c.g.nodes[h].parents {
 			for _, p := range c.acceptedAncestors(parent) {
-				for k := range c.states[p].m {
-					if _, ok := c.states[h].m[k]; !ok {
+				for k, old := range c.states[p].m {
+					now, ok := c.states[h].m[k]
+					if !ok || in.Scope == "group" && fields(now, 2)[0] != fields(old, 2)[0] {
 						return true
 					}
 				}
