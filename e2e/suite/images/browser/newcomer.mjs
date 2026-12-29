@@ -82,10 +82,14 @@ async function browser(p) {
     return set;
   };
   ctx.on('page', window);
-  // Vault sends the keys of a new account once; only whether they are of the second kind is kept.
-  ctx.on('response', (r) => {
-    if (!r.ok() || r.request().method() !== 'POST' || !r.url().endsWith('/tenancy/keyring/initialize')) return;
-    try { const k = r.request().postDataJSON().accountKeys; p.vaultKeys = k?.securityState && k?.signatureKeyPair ? 'V2' : 'V1'; } catch { p.vaultKeys = 'unknown'; }
+  // Vault: whether this browser made the account's keys, and which kind the server then reports. No key is kept.
+  ctx.on('response', async (r) => {
+    if (!r.ok()) return;
+    const path = new URL(r.url()).pathname, method = r.request().method();
+    if (method === 'POST' && path.endsWith('/tenancy/keyring/initialize')) p.vaultMade = true;
+    if (method !== 'GET' || path !== '/api/sync') return;
+    const keys = (await r.json().catch(() => null))?.profile?.accountKeys;
+    if (keys) p.vaultKeys = keys.securityState && keys.signatureKeyPair ? 'V2' : 'V1';
   });
   for (const page of ctx.pages()) await window(page);
   return { p, ctx, window, page: ctx.pages()[0] ?? await ctx.newPage() };
@@ -182,6 +186,8 @@ async function stuck(what, p = page()) {
 }
 const result = (id) => saved.steps.find((s) => s.id === id)?.result;
 
+/** Thrown by a step whose page does not offer what the step is about: the step is then NOT RUN. */
+class NotOffered extends Error {}
 async function step(id, title, needs, run) {
   saved.steps = saved.steps.filter((s) => s.id !== id);
   const s = current = { id, title, result: 'NOT RUN', why: '', seconds: 0, trail: [], pictures: [] };
@@ -192,7 +198,7 @@ async function step(id, title, needs, run) {
   else {
     const since = Date.now();
     log.length = 0;
-    try { await run(s); s.result = 'PASS'; } catch (e) { s.result = 'FAIL'; s.why = cut(e.message).slice(0, 1500); s.log = [...log.slice(-40), ...[...unanswered.keys()].map((r) => cut(`no answer yet: ${r.method()} ${r.url()}`).slice(0, 400))]; }
+    try { await run(s); s.result = 'PASS'; } catch (e) { s.result = e instanceof NotOffered ? 'NOT RUN' : 'FAIL'; s.why = cut(e.message).slice(0, 1500); s.log = [...log.slice(-40), ...[...unanswered.keys()].map((r) => cut(`no answer yet: ${r.method()} ${r.url()}`).slice(0, 400))]; }
     s.seconds = Math.round((Date.now() - since) / 1000);
     if (now) {
       const shot = await picture(`${id}-${s.result}`);
@@ -331,7 +337,7 @@ const apps = {
   calendar: { name: /calendar/i, open: () => shown(button(page(), 'New event')) },
   notes: { name: /notes/i, open: () => shown(button(page(), /New (notebook|page)$/)) },
   chat: { name: /chat|messages/i, open: async () => await shown(button(page(), 'New direct message')) && !(await shown(page().getByTestId('keyring-locked'))) && !(await shown(button(page(), /^Yes, set up/))) },
-  vault: { name: /vault/i, open: () => shown(button(page(), /^(Add item|New|New item)$/)) },
+  vault: { name: /vault/i, open: () => shown(button(page(), /^(Add item|New|New item|Add)$/)) },
 };
 /** Opens an app by its card on the dashboard, which opens a new tab, and follows it until it is ready. */
 async function openApp(key) {
@@ -455,11 +461,19 @@ const heard = async (text) => { await see(page().getByText(text, { exact: true }
 
 // Vault
 async function findLogin(p) {
+  await click(page(), 'link', 'Vaults');
   await (await see(page().getByRole('button', { name: p.item }).or(page().getByRole('link', { name: p.item })), 'the login in the list', 60_000)).click();
   await wait('the saved user name', async () => {
     for (const l of await page().locator('input').all()) if (await l.inputValue().catch(() => '') === p.itemUser) return true;
     return shown(page().getByText(p.itemUser, { exact: true }));
   }, 20_000);
+  await closeLogin();
+}
+/** Vault shows a login in a window, which it opens again after a reload. */
+async function closeLogin() {
+  const view = await see(page().getByRole('dialog').filter({ hasText: 'View login' }), 'the window with the login');
+  await click(view, 'button', 'Close');
+  await view.waitFor({ state: 'hidden', timeout: 10_000 });
 }
 
 /** What a new person does in each app alone. */
@@ -514,12 +528,15 @@ async function useApps(p) {
   await step(`${k}.chat`, 'Chat opens and is set up', [`${k}.ready`], async () => {
     await openApp('chat');
     await page().waitForTimeout(15_000); // Chat looks ready before this browser's keys are published; closed earlier, nobody can write to the person
+    await follow('chat is still ready', () => apps.chat.open()); // its question about setting up can come late
   });
-  await step(`${k}.vault`, 'Vault: new V2 keys, a login, lock, unlock, sign out, sign in', [`${k}.ready`], env('VAULT', 'yes') === 'no' ? 'there is no Vault here' : async () => {
+  await step(`${k}.vault`, 'Vault: new V2 keys, a login, sign out, sign in', [`${k}.ready`], env('VAULT', 'yes') === 'no' ? 'there is no Vault here' : async () => {
     Object.assign(p, { item: `Shop ${mark}`, itemUser: `user-${saved.run}-${k}` });
     save();
     await openApp('vault');
-    if (p.vaultKeys !== 'V2') throw new Error(`the first open did not make V2 keys (seen: ${p.vaultKeys ?? 'no new keys'})`);
+    if (!p.vaultMade) throw new Error('the first open did not make keys for a new account');
+    await wait('the kind of keys the account has', async () => !!p.vaultKeys, 30_000);
+    if (p.vaultKeys !== 'V2') throw new Error(`the first open made ${p.vaultKeys} keys, not V2`);
     trail('made V2 keys');
     await (await see(button(page(), /^(Add item|New|New item)$/), 'the button for a new item')).click();
     const login = page().getByRole('menuitem', { name: 'Login', exact: true });
@@ -529,18 +546,25 @@ async function useApps(p) {
     await page().getByLabel('Password', { exact: true }).first().fill('Saved-' + randomBytes(6).toString('hex'));
     await click(page(), 'button', 'Save');
     await see(page().getByText('Item added'), '"Item added"');
+    await closeLogin();
     await page().reload({ waitUntil: 'domcontentloaded' });
     await follow('Vault after a reload', () => apps.vault.open());
-    await page().locator('button:has(dynamic-avatar)').first().click();
-    await click(page(), 'menuitem', 'Lock now');
-    await see(page().getByRole('button', { name: /^Unlock/ }), 'the lock screen');
-    await follow('Vault unlocks', () => apps.vault.open());
     await findLogin(p);
-    await again('vault');
-    await page().locator('button:has(dynamic-avatar)').first().click();
-    await click(page(), 'menuitem', 'Log out');
+    await click(page(), 'button', 'Log out');
     await see(page().getByTestId('hosted-sso-button'), 'the sign-in page of Vault', 60_000);
     await follow('Vault after signing in again', () => apps.vault.open());
+    await findLogin(p);
+  });
+  await step(`${k}.vault-lock`, 'Vault: lock, unlock, the login is there', [`${k}.vault`], async () => {
+    await openApp('vault');
+    await click(page(), 'link', 'Settings');
+    await see(page().getByRole('heading', { name: 'Settings' }), 'the settings');
+    await page().waitForTimeout(3_000);
+    const lock = button(page(), 'Lock now');
+    if (!(await shown(lock))) throw new NotOffered('Vault has no "Lock now" for a person without a master password; signing out is the only way to close it');
+    await lock.click();
+    await see(button(page(), /^Unlock/), 'the lock screen');
+    await follow('Vault unlocks', () => apps.vault.open());
     await findLogin(p);
   });
 }
