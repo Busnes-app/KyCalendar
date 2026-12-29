@@ -5,5 +5,5 @@ Fixed
 - Hosted web app and sync clients: a client's write of an entry can no longer add or change the parts only the
   server makes (a subscription's entries, a meeting's link, a booking); it may keep them as they are or leave
   them out. Another write is answered 400 `invalid_parts` and nothing is saved. No migration.
-- A personal calendar's key is changed before the next write when somebody was let in and removed since the
-  newest key record, also if no key record names them. No migration.
+- A calendar's or group's key is changed before the next write when somebody was removed since that key was
+  made, also if no key record names them or they were let in again. No migration.

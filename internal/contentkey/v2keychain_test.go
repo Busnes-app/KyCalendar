@@ -80,6 +80,8 @@ func TestV2CalendarKeyChain(t *testing.T) {
 		again := makeGrant(t, alice, "a1", grantSpec{seq: 3, parents: p(noBob), action: "grant", account: bob, role: "reader"})
 		after := makeChain(t, alice, "a1", chainSpec{seq: 3, version: 3, parents: p(early), reason: "rotate", key: 3, holders: []*person{alice}, head: hp(noBob)})
 		pending := makeChain(t, alice, "a1", chainSpec{seq: 3, version: 3, parents: p(early), reason: "rotate", key: 3, holders: []*person{alice, bob}, pending: []*person{bob}, head: hp(toBob)})
+		shared := makeChain(t, alice, "a1", chainSpec{seq: 3, version: 2, parents: p(early), reason: "share", key: 2, holders: []*person{alice, bob}, head: hp(again)})
+		anew := makeChain(t, alice, "a1", chainSpec{seq: 3, version: 3, parents: p(early), reason: "rotate", key: 3, holders: []*person{alice, bob}, head: hp(again)})
 		for name, c := range map[string]struct {
 			grants, recs []Record
 			due          bool
@@ -87,7 +89,9 @@ func TestV2CalendarKeyChain(t *testing.T) {
 			"record #1, let in and removed since":        {[]Record{toBob, noBob}, []Record{create}, true},
 			"a new key, let in and removed since":        {[]Record{toBob, noBob}, []Record{create, early}, true},
 			"let in and not removed":                     {[]Record{toBob}, []Record{create, early}, false},
-			"let in again":                               {[]Record{toBob, noBob, again}, []Record{create, early}, false},
+			"let in, removed and let in again":           {[]Record{toBob, noBob, again}, []Record{create, early}, true},
+			"let in again and given the same key":        {[]Record{toBob, noBob, again}, []Record{create, early, shared}, true},
+			"let in again and given a new key":           {[]Record{toBob, noBob, again}, []Record{create, early, anew}, false},
 			"a new key after the removal":                {[]Record{toBob, noBob}, []Record{create, early, after}, false},
 			"the next member let in after it":            {[]Record{toBob, noBob, toCarol}, []Record{create, early, after}, false},
 			"the next member let in and removed as well": {[]Record{toBob, noBob, toCarol, noCarol}, []Record{create, early, after}, true},
@@ -246,6 +250,36 @@ func TestV2GroupKeyChainRule2(t *testing.T) {
 	}
 	if err := VerifyKeyChain(tOrg, in, []Record{g1, never}).Refused[never.Hash()]; !errors.Is(err, ErrGap) {
 		t.Fatalf("unserved head: %v", err)
+	}
+}
+
+// A share missing from what was served leaves no holder to compare: the roster alone says that a member
+// left since the group's key was made, also once they are back.
+func TestV2GroupKeyChainAfterARemoval(t *testing.T) {
+	alice, bob := newPerson(t, "alice", "a1"), newPerson(t, "bob", "b1")
+	dir := directory(alice, bob)
+	first := makeRoster(t, bob, "b1", rosterSpec{seq: 1, action: "add", member: alice})
+	in := makeRoster(t, alice, "a1", rosterSpec{seq: 2, parents: p(first), action: "add", member: bob})
+	out := makeRoster(t, alice, "a1", rosterSpec{seq: 3, parents: p(in), action: "remove", member: bob, cutoffs: []Cutoff{cutAt("group", "G", hashOf("g"))}})
+	back := makeRoster(t, alice, "a1", rosterSpec{seq: 4, parents: p(out), action: "add", member: bob})
+	create := makeChain(t, alice, "a1", chainSpec{scope: "group", seq: 1, version: 1, reason: "create", holders: []*person{alice}, head: hp(first)})
+	anew := makeChain(t, alice, "a1", chainSpec{scope: "group", seq: 2, version: 2, parents: p(create), reason: "rotate", key: 2, holders: []*person{alice, bob}, head: hp(back)})
+	for name, c := range map[string]struct {
+		roster, recs []Record
+		due          bool
+	}{
+		"added":                          {[]Record{first, in}, []Record{create}, false},
+		"added and removed":              {[]Record{first, in, out}, []Record{create}, true},
+		"added, removed and added":       {[]Record{first, in, out, back}, []Record{create}, true},
+		"a new key after they came back": {[]Record{first, in, out, back}, []Record{create, anew}, false},
+	} {
+		roster := VerifyRoster(tOrg, "G", dir, nil, c.roster)
+		accepted(t, roster.Refused, c.roster...)
+		kc := VerifyKeyChain(tOrg, KeyChainIn{Scope: "group", ID: "G", Dir: dir, Authority: roster}, c.recs)
+		accepted(t, kc.Refused, c.recs...)
+		if kc.Due != c.due {
+			t.Errorf("%s: due %v, want %v", name, kc.Due, c.due)
+		}
 	}
 }
 
