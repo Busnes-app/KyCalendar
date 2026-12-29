@@ -72,11 +72,25 @@ func TestAndroidLibraryWrites(t *testing.T) {
 		w.s.ServeHTTP(rec, r)
 		return rec
 	}
+	partsOf := func(target string) int64 {
+		t.Helper()
+		var stored struct {
+			Parts int64 `json:"parts_version"`
+		}
+		if err := json.Unmarshal(send("GET", target, nil, nil).Body.Bytes(), &stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored.Parts
+	}
 	write := func(want int, method, target string, e *mobile.SealedEntry, headers map[string]string) string {
 		t.Helper()
 		var body []byte
 		if e != nil {
-			body = toJSON(t, map[string]any{"skeleton": string(e.Skeleton()), "sealed": e.Sealed()})
+			parts := int64(0) // a new entry
+			if headers["If-Match"] != "" {
+				parts = partsOf(target)
+			}
+			body = toJSON(t, map[string]any{"skeleton": string(e.Skeleton()), "sealed": e.Sealed(), "expect_parts_version": parts})
 		}
 		path, query, _ := strings.Cut(target, "?")
 		request := toJSON(t, map[string]string{"org": "org-a", "account": u.ID, "binding": binding, "method": method, "path": path, "query": query,
@@ -197,13 +211,7 @@ func TestAndroidLibraryWrites(t *testing.T) {
 		t.Fatalf("title %v", got)
 	}
 	etag = write(200, "PUT", target, sealed(calendars[calID].SealDeleteOccurrence(served(target), "20261215T090000Z", at)), map[string]string{"If-Match": etag})
-	var stored struct {
-		Parts int64 `json:"parts_version"`
-	}
-	if err := json.Unmarshal(served(target), &stored); err != nil {
-		t.Fatal(err)
-	}
-	write(204, "DELETE", fmt.Sprintf("%s?expect_parts_version=%d", target, stored.Parts), nil, map[string]string{"If-Match": etag})
+	write(204, "DELETE", fmt.Sprintf("%s?expect_parts_version=%d", target, partsOf(target)), nil, map[string]string{"If-Match": etag})
 
 	task := mobile.NewUID()
 	etag = write(201, "PUT", object(listID, task), sealed(calendars[listID].SealNewTask(task, []byte(`{"title":"Pay rent"}`), at)), map[string]string{"If-None-Match": "*"})
