@@ -209,7 +209,11 @@ func apply(cal *ical.Calendar, o Op) {
 
 // bindB is EE20's bind: each field as a big-endian u32 length and its bytes (as contentkey's).
 func bindB(fields ...[]byte) []byte {
-	var b []byte
+	size := 0
+	for _, f := range fields {
+		size += 4 + len(f)
+	}
+	b := slices.Grow([]byte(nil), size) // grown once, so no part of it stays behind in a smaller buffer
 	for _, f := range fields {
 		b = binary.BigEndian.AppendUint32(b, uint32(len(f)))
 		b = append(b, f...)

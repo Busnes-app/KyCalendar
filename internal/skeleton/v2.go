@@ -266,10 +266,12 @@ func EncodeBase(b Base, limit int) ([]byte, error) {
 	if state == nil {
 		state = emptyList
 	}
-	header := bindB(tl, cl, state)
+	fields := [][]byte{tl, cl, state}
 	if len(b.Guests) > 0 {
-		header = bindB(tl, cl, state, b.Guests)
+		fields = append(fields, b.Guests)
 	}
+	header := bindB(fields...)
+	defer clear(header) // a copy of the guests and state; the base returned has its own
 	size := 8 + len(header) + len(b.ICal)
 	if size > limit { // before b.ICal is copied: the caller can't clear a copy it never gets
 		return nil, ErrTooLarge
