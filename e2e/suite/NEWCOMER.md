@@ -5,6 +5,7 @@ pages say: sign up, recovery address, passkey, Emergency Kit, one real thing in 
 invitation, mail and chat between the two, sign out, and everything again in a fresh browser.
 
     NEWCOMER_ID=https://id.example.test NEWCOMER_MAIL_DOMAIN=example.test \
+    NEWCOMER_FIRST_CONTACT=… NEWCOMER_SECOND_CONTACT=… \
     NEWCOMER_TRIAL=https://billing.example.test/trial NEWCOMER_MEMBERS=https://billing.example.test/billing/members \
     e2e/suite/newcomer.sh
 
@@ -26,11 +27,14 @@ The trial, the invitation page and Vault come from services outside this reposit
   6-digit code, `NEWCOMER_SECOND_CONTACT` the invitation link. The run asks for each on the terminal;
   with `NEWCOMER_MAILPIT` it reads them from a test mail sink instead.
   Vault lets in only people whose sign-in address is confirmed: opening the mailed invitation link does
-  that, a link somebody handed over does not. So take real inboxes, never invented addresses.
+  that, a link somebody handed over does not. So take real inboxes, never invented addresses; without
+  a test mail sink the run does not start before both are given.
 - The two names before the @ are free. They are `try-<random>-first` and `-second`, unless
   `NEWCOMER_FIRST_LOCAL` and `NEWCOMER_SECOND_LOCAL` say otherwise.
 - Every app is on for new organizations, and nobody deploys during the run.
 - For a service without Vault, `NEWCOMER_VAULT=no`; its steps are then NOT RUN.
+- Vault offers no lock to people without a master password, and these two have none. The steps
+  `first.vault-lock` and `second.vault-lock` are then NOT RUN, so the best exit code is 2 until it does.
 - Give addresses and passwords (`NEWCOMER_FIRST_PASSWORD`, …; random when left out) in the environment,
   never in a file of this repository.
 

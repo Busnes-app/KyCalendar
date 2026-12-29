@@ -20,6 +20,7 @@ const state = env('STATE', '/profile'); // browser profiles, passkeys, passwords
 const parts = env('PARTS', 'first,second,together,again').split(',');
 const mailpit = env('MAILPIT'); // a test mail sink's address; without it the run asks for codes and links on the terminal
 const domain = must('MAIL_DOMAIN');
+if (!mailpit) for (const who of ['FIRST', 'SECOND']) must(`${who}_CONTACT`); // real mail goes only to inboxes somebody can read
 mkdirSync(out, { recursive: true });
 mkdirSync(state, { recursive: true, mode: 0o700 });
 
@@ -560,6 +561,18 @@ async function useApps(p) {
     await click(page(), 'link', 'Settings');
     await see(page().getByRole('heading', { name: 'Settings' }), 'the settings');
     await page().waitForTimeout(3_000);
+    const kit = page().getByRole('link', { name: 'Set up your Personal Recovery Kit' });
+    if (await shown(kit)) {
+      await kit.click();
+      await click(page(), 'button', 'Create recovery kit');
+      await page().waitForTimeout(3_000);
+      if (!(await shown(page().getByLabel('New recovery secret')))) await stuck(`"Set up your Personal Recovery Kit" in the settings does not lead to a kit: ${await onPage()}`);
+      await page().goto(new URL('/', page().url()).href, { waitUntil: 'domcontentloaded' });
+      await follow('Vault after the recovery kit', () => apps.vault.open());
+      await click(page(), 'link', 'Settings');
+      await see(page().getByRole('heading', { name: 'Settings' }), 'the settings');
+      await page().waitForTimeout(3_000);
+    }
     const lock = button(page(), 'Lock now');
     if (!(await shown(lock))) throw new NotOffered('Vault has no "Lock now" for a person without a master password; signing out is the only way to close it');
     await lock.click();
