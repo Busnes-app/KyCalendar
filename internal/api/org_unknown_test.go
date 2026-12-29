@@ -301,7 +301,7 @@ func TestABookingLinkWaitsWhileTheOrgIsUnknown(t *testing.T) {
 	c := newCustomerOrg(t)
 	slug := c.bookingPage(t, true)
 	v := newVisitor()
-	start := v.page(t, c.w, slug).Slots[0].Start
+	start := lasting(t, v.page(t, c.w, slug).Slots)[0].Start
 	if r := v.do(t, c.w.srv, "POST", "/api/book/"+slug+"/hold", holdBody(start, "carol@example.net")); r.Code != 202 {
 		t.Fatalf("hold: %d %s", r.Code, r.Body.String())
 	}
@@ -372,7 +372,7 @@ func TestABookingLinkWaitsWhileTheOrgIsUnknown(t *testing.T) {
 	}
 
 	// A confirmed stop is final for a link, also when the answer is old.
-	start = newVisitor().page(t, c.w, slug).Slots[0].Start
+	start = lasting(t, newVisitor().page(t, c.w, slug).Slots)[0].Start
 	if r := v.do(t, c.w.srv, "POST", "/api/book/"+slug+"/hold", holdBody(start, "carol@example.net")); r.Code != 202 {
 		t.Fatalf("second hold: %d %s", r.Code, r.Body.String())
 	}

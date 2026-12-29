@@ -214,7 +214,7 @@ func TestE2EEHostRemovesABooking(t *testing.T) {
 	for i, forgotten := range []bool{false, true} {
 		v := newVisitor()
 		p := b.page(v)
-		_, sec, id, confirm := b.hold(v, p, p.Slots[i].Start)
+		_, sec, id, confirm := b.hold(v, p, lasting(t, p.Slots)[i].Start)
 		if rec := b.visit(v, "POST", "/api/book/confirm", map[string]string{"id": id, "token": confirm}); rec.Code != http.StatusOK {
 			t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
 		}
@@ -254,12 +254,12 @@ func TestE2EEP6BookingSealedInBrowser(t *testing.T) {
 	}
 
 	// A plaintext hold is refused in hosted mode, before anything is stored.
-	if rec := b.visit(v, "POST", "/api/book/"+b.slug+"/hold", map[string]string{"start": p.Slots[0].Start, "name": p6Name,
+	if rec := b.visit(v, "POST", "/api/book/"+b.slug+"/hold", map[string]string{"start": lasting(t, p.Slots)[0].Start, "name": p6Name,
 		"email": "carol@example.net", "note": p6Note}); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("plaintext hold: %d %s", rec.Code, rec.Body.String())
 	}
 
-	h, sec, id, confirm := b.hold(v, p, p.Slots[0].Start)
+	h, sec, id, confirm := b.hold(v, p, lasting(t, p.Slots)[0].Start)
 	held := b.booking(id)
 	if held.UID != sec.UID || held.Name != "" || held.Note != "" || held.KeyVersion != 1 || held.ManageHash != clientbooking.AccessHash(sec.Token) {
 		t.Fatalf("hold row %+v", held)
@@ -316,7 +316,7 @@ func TestE2EEP6BookingSealedInBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	to2 := p.Slots[2].Start
+	to2 := lasting(t, p.Slots)[1].Start
 	if rec := b.visit(v, "POST", "/api/book/manage/reschedule", map[string]any{"id": sec.UID, "token": sec.Token, "start": to2}); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("reschedule without a sealed payload: %d %s", rec.Code, rec.Body.String())
 	}
@@ -367,7 +367,7 @@ func TestE2EEP6BookingConfirmAfterRotationKeepsHoldVersion(t *testing.T) {
 	}
 	v := newVisitor()
 	p := b.page(v)
-	h, sec, id, confirm := b.hold(v, p, p.Slots[0].Start)
+	h, sec, id, confirm := b.hold(v, p, lasting(t, p.Slots)[0].Start)
 
 	root := b.alice.fetchOrgRoot(b.dir)
 	gc := b.alice.fetchGrants(b.calID, b.alice.user.ID, root, nil, b.dir)
@@ -382,7 +382,7 @@ func TestE2EEP6BookingConfirmAfterRotationKeepsHoldVersion(t *testing.T) {
 	}
 
 	// A hold sealed to the old version after the rotation is refused: the page must reload.
-	late, _, err := clientbooking.Prepare(p.Seal, b.mailKey(), mustTime(t, p.Slots[1].Start), time.Hour, "dan@example.net", "Dan", "", time.Now())
+	late, _, err := clientbooking.Prepare(p.Seal, b.mailKey(), mustTime(t, lasting(t, p.Slots)[1].Start), time.Hour, "dan@example.net", "Dan", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
