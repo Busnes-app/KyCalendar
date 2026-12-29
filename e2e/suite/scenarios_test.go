@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -64,8 +64,8 @@ func TestScenarios(t *testing.T) {
 	for _, key := range []string{"A", "B", "C"} {
 		o, h := orgs[key], people[strings.ToLower(key)+"1"]
 		ans := billing.must(201, "POST", "/orgs", map[string]any{"name": "Org " + key, "home_region": o.cell, "plan": "e2e",
-			"max_seats": 5, "storage_bytes": 10 << 30, "storage_per_seat_bytes": 0, "holder_email": h.email, "holder_name": h.name,
-			"holder_mailbox_address": h.mailbox(), "billing_ref": "e2e-" + key + "-" + random(4), "revision": 1})
+			"max_seats": 20, "storage_bytes": 10 << 30, "storage_per_seat_bytes": 0, "holder_email": h.email, "holder_name": h.name,
+			"holder_mailbox_address": h.mailbox(), "apps": appsOn(append(suiteApps, "portal")...), "billing_ref": "e2e-" + key + "-" + random(4), "revision": 1})
 		o.id, o.revision, h.userID = str(t, ans, "id"), 1, str(t, ans, "account_holder_user_id")
 		if ans["home_region"] != o.cell || ans["status"] != "active" {
 			t.Fatalf("org %s: %v", key, ans)
@@ -79,8 +79,8 @@ func TestScenarios(t *testing.T) {
 		b.signIn(p.email, p.password)
 		p.browser = b
 	}
-	// A holder adds a member while signed in to the billing portal, which must be on for the org.
-	enableApps(billing, map[string]*org{"A": orgs["A"]}, "portal")
+	// KyIdentity gives the holder the apps the org is created with, and each new member too: the
+	// driver assigns nobody anything. A holder adds a member while signed in to the billing portal.
 	activate(people["a1"])
 	portal.holder = s.portalToken(people["a1"].browser)
 	a2 := people["a2"]
@@ -97,12 +97,12 @@ func TestScenarios(t *testing.T) {
 		}
 	}
 
-	// Before any app is enabled for them, KyIdentity lets no member into an app.
-	if _, r := people["a1"].signInToApp(t, calX); r.signedIn || r.idpError != "access_denied" {
-		t.Errorf("a1 at X before app enablement: %+v", r)
+	// KyIdentity lets nobody into an app their org doesn't have.
+	staff := &person{name: "staff", email: firstAdminName, password: s.adminPass, browser: s.staff}
+	if _, r := staff.signInToApp(t, calX); r.signedIn || r.idpError != "access_denied" {
+		t.Errorf("staff at X, which their org doesn't have: %+v", r)
 	}
 
-	enableApps(billing, orgs, suiteApps...)
 	// KyMessages polls every five minutes and KyPost every minute; restarting both runs their
 	// startup full org sync immediately so S1 can proceed without waiting for a poll tick.
 	s.restartServices("kymessages", "kypost", "kynotes")
@@ -119,7 +119,10 @@ func TestScenarios(t *testing.T) {
 	// KyPost creates accounts in multi mode only from signed directory webhooks, never from OIDC
 	// tokens. Trigger a full resync now that KyPost holds orgs A, B, and C. KyIdentity asks for a
 	// second factor before one since its 64764fec; earlier versions accept it too.
-	s.staff.admin(s.adminPass, 200, "POST", issuer+"/api/admin/systems/"+s.kypostSystemID+"/resync", nil)
+	// The other apps get one too, so that none waits with an event it had refused.
+	for _, system := range s.systems {
+		s.staff.admin(s.adminPass, 200, "POST", issuer+"/api/admin/systems/"+system+"/resync", nil)
+	}
 	waitUntil(t, 45*time.Second, "KyPost provisioned a1, a2, b1, c1 via directory webhook", func() bool {
 		q := fmt.Sprintf("SELECT count(*) FROM kypost_tenancy.user_orgs WHERE org_id IN ('%s','%s','%s')",
 			orgs["A"].id, orgs["B"].id, orgs["C"].id)
@@ -127,6 +130,7 @@ func TestScenarios(t *testing.T) {
 	})
 
 	t.Run("S1 two orgs", func(t *testing.T) {
+		defer s.delivered(t)
 		for _, c := range []struct {
 			app string
 			who []string
@@ -152,10 +156,11 @@ func TestScenarios(t *testing.T) {
 			t.Errorf("KyNotes (cell e2e-1) reported usage %s for org C (e2e-2)", r)
 		}
 		notRun(t, "the other apps' first storage report reaching KyIdentity: checked for KyNotes only")
-		notRun(t, "KyPost native mailbox allocation: requires CoreDNS TXT/MX verification for the suite mail domain")
+		notRun(t, "mail to and from KyPost's mailboxes: native receiving and SMTP are off in this run")
 	})
 
 	t.Run("S2 cells", func(t *testing.T) {
+		defer s.delivered(t)
 		// Refused as an org the deployment does not serve: KyCalendar's org gate answer.
 		for _, c := range []struct{ app, who string }{{calX, "c1"}, {calY, "a1"}, {calY, "b1"}, {notes, "c1"}} {
 			_, r := people[c.who].signInToApp(t, c.app)
@@ -163,53 +168,170 @@ func TestScenarios(t *testing.T) {
 				t.Errorf("%s at %s: want 403 org_not_active, got %+v", c.who, c.app, r)
 			}
 		}
-		notRun(t, "KyPost cell isolation and booking page of a slug made on Y: KyPost runs as one deployment serving both cells (e2e-1,e2e-2) with native mail off")
+		notRun(t, "KyPost cell isolation and booking page of a slug made on Y: KyPost runs as one deployment serving both cells (e2e-1,e2e-2)")
 		notRun(t, "backup and attachment keys under cells/<cell>/: only KyNotes uses the run's S3, under orgs/<org>/ or, from KyNotes-server #213, cells/<cell>/orgs/<org>/, and KyRecovery is not in the run")
 	})
 
-	t.Run("S3 invitation within one org, delivered directly", func(t *testing.T) {
-		a1b, a2b := people["a1"].signedIn(t, calX), people["a2"].signedIn(t, calX)
-		_, a2 := a1b.me(calX), a2b.me(calX)
-		var cals []struct {
-			ID string `json:"id"`
-		}
-		json.Unmarshal(a1b.must(200, "GET", calX+"/api/calendars", nil, nil), &cals)
-		if len(cals) == 0 {
-			t.Fatal("a1 has no calendars")
-		}
+	t.Run("S3 encrypted event in the shipped web app", func(t *testing.T) {
+		defer s.delivered(t)
+		s.buildBrowser(t)
+		s.startCalendarWeb(t)
 		start := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Hour)
-		a1b.must(201, "POST", calX+"/api/calendars/"+cals[0].ID+"/events", map[string]any{
-			"title":     "S3",
-			"start":     start.Format(time.RFC3339),
-			"end":       start.Add(time.Hour).Format(time.RFC3339),
-			"zone":      "UTC",
-			"attendees": []string{a2.Email},
-		}, nil)
-		// a2's calendar holds it without mail: a1's free/busy lookup of a2 shows the hour busy.
-		q := url.Values{"users": {a2.Email}, "start": {start.Format(time.RFC3339)}, "end": {start.Add(time.Hour).Format(time.RFC3339)}}
-		busy := false
-		for deadline := time.Now().Add(time.Minute); !busy && time.Now().Before(deadline); time.Sleep(2 * time.Second) {
+		title := "S3 " + random(8)
+		// busy is whether who sees a1 busy in the event's hour.
+		a1Mail := people["a1"].signedIn(t, calX).me(calX).Email
+		busy := func(who string) bool {
+			q := url.Values{"users": {a1Mail}, "start": {start.Format(time.RFC3339)}, "end": {start.Add(time.Hour).Format(time.RFC3339)}}
+			raw := people[who].signedIn(t, calX).must(200, "GET", calX+"/api/freebusy?"+q.Encode(), nil, nil)
 			var fb struct {
 				People []struct {
-					Busy []any `json:"busy"`
+					Unknown bool  `json:"unknown"`
+					Busy    []any `json:"busy"`
 				} `json:"people"`
 			}
-			json.Unmarshal(a1b.must(200, "GET", calX+"/api/freebusy?"+q.Encode(), nil, nil), &fb)
-			busy = len(fb.People) == 1 && len(fb.People[0].Busy) > 0
+			if err := json.Unmarshal(raw, &fb); err != nil || len(fb.People) != 1 {
+				t.Fatalf("%s's free/busy of a1: %s", who, raw)
+			}
+			if known := !fb.People[0].Unknown; known != (people[who].org == "A") {
+				t.Errorf("%s (org %s) knows a1 at KyCalendar: %t", who, people[who].org, known)
+			}
+			return len(fb.People[0].Busy) > 0
 		}
-		if !busy {
-			t.Error("a2's free/busy does not show a1's invitation")
+		if busy("a2") {
+			t.Error("a1 is busy before the event is made")
 		}
-		if n := sink.count(a2.Email) + sink.count(people["a2"].mailbox()); n != 1 { // the activation mail only
-			t.Errorf("%d mails reached a2, want only the activation mail", n)
+
+		const local = "2006-01-02T15:04" // the browser's time zone is UTC
+		s.visit(t, people["a1"], calX,
+			visitStep{Do: "create", Title: title, Start: start.Format(local), End: start.Add(time.Hour).Format(local)}, visitStep{Do: "see", Title: title})
+		if !busy("a2") {
+			t.Error("a2 does not see a1 busy in the event's hour")
 		}
-		meeting(t, a1b, people, start.Add(2*time.Hour))
-		notRun(t, "KyPost's outbound send log: native mail/SMTP outbound requires CoreDNS")
+		if busy("b1") {
+			t.Error("b1, in another org, sees a1 busy")
+		}
+		s.visit(t, people["a2"], calX, visitStep{Do: "miss", Title: title})
+
+		// Nothing the server stores holds the title, as text or in a bytea column's hex. a1's address,
+		// which the server does keep, shows that the dump holds this cell's rows.
+		dump, err := s.compose("exec", "-T", "postgres", "pg_dump", "-U", "postgres", "--data-only", "kycal_x")
+		if err != nil || !strings.Contains(dump, a1Mail) {
+			t.Fatalf("no usable dump of kycal_x: %v", err)
+		}
+		if strings.Contains(dump, title) || strings.Contains(dump, hex.EncodeToString([]byte(title))) {
+			t.Error("the event's title is readable in KyCalendar's database")
+		}
+
+		s.visit(t, people["a1"], calX, visitStep{Do: "delete", Title: title})
+		if busy("a2") {
+			t.Error("a2 still sees a1 busy after the event was deleted")
+		}
+		notRun(t, "inviting a2, the meeting room at KyMessages, and a cancellation freeing a2's hour: the pinned hosted web app refuses people and meetings (web/src/sealedCalendarData.tsx, eventFields)")
+		notRun(t, "invitations by mail to and from people outside: native receiving and SMTP are off")
 	})
 
-	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, links and device.
+	t.Run("S4 encrypted mail between two members", func(t *testing.T) {
+		defer s.delivered(t)
+		s.buildBrowser(t)
+		a1, a2, b1 := people["a1"], people["a2"], people["b1"]
+		title, text, early, draft := "S4 "+random(8), "words "+random(8), "S4 early "+random(8), "S4 draft "+random(8)
+
+		// a2 has not set up encryption yet: a message must not go out readable.
+		said := s.visit(t, a1, post, visitStep{Do: "attempt", To: a2.mailbox(), Title: early, Text: text})
+		if !strings.Contains(said, "REFUSED") {
+			t.Errorf("a1's message to a2, who can't receive encrypted mail yet, was not refused (expected until KyPost #1042 and #1043)")
+		}
+
+		s.visit(t, a2, post, visitStep{Do: "none", Title: title, Folder: "Inbox"}) // sets up a2's encryption
+		s.visit(t, a1, post, visitStep{Do: "write", To: a2.mailbox(), Title: title, Text: text})
+		sent := time.Now()
+		s.visit(t, a2, post, visitStep{Do: "read", Title: title, Text: text, Folder: "Inbox"})
+		t.Logf("sent, delivered, found, opened and opened again after a reload within %s", time.Since(sent).Round(time.Second))
+		s.visit(t, a1, post, visitStep{Do: "read", Title: title, Text: text, Folder: "Sent"},
+			visitStep{Do: "draft", To: a2.mailbox(), Title: draft, Text: text})
+		s.visit(t, b1, post, visitStep{Do: "none", Title: title, Folder: "Inbox"})
+
+		// Neither the message nor a1's copy nor the draft is readable in the database or the files.
+		dump, err := s.compose("exec", "-T", "postgres", "pg_dump", "-U", "postgres", "--data-only", "kypost")
+		if err != nil || !strings.Contains(dump, a1.mailbox()) {
+			t.Fatalf("no usable dump of kypost: %v", err)
+		}
+		// First that they are there, as OpenPGP: a1's Sent copy and the draft in the database. a2's copy,
+		// which a1's browser encrypted, is an object under the org's key, so a2 asks KyPost for what it holds.
+		if n := strings.Count(dump, hex.EncodeToString([]byte("multipart/encrypted"))); n < 2 {
+			t.Errorf("KyPost's database holds %d encrypted messages, want a1's Sent copy and the draft", n)
+		}
+		inbox := a2.signedIn(t, post)
+		var list struct {
+			ByTab map[string][]struct {
+				MessageID string `json:"messageId"`
+			} `json:"byTab"`
+		}
+		if err := json.Unmarshal(inbox.must(200, "GET", post+"/api/inbox?mailbox=INBOX&bodies=0", nil, nil), &list); err != nil {
+			t.Fatalf("a2's inbox: %v", err)
+		}
+		received := 0
+		for _, tab := range list.ByTab {
+			for _, m := range tab {
+				received++
+				var held struct {
+					Encrypted string `json:"encryptedPayload"`
+				}
+				raw := inbox.must(200, "GET", post+"/api/mail/pgp-payload?mailbox=INBOX&messageId="+url.QueryEscape(m.MessageID), nil, nil)
+				if err := json.Unmarshal(raw, &held); err != nil || !strings.HasPrefix(held.Encrypted, "-----BEGIN PGP MESSAGE-----") {
+					t.Errorf("KyPost holds a message in a2's inbox that is not OpenPGP: %v", err)
+				}
+			}
+		}
+		if received == 0 {
+			t.Error("KyPost lists no message in a2's inbox")
+		}
+		for what, secret := range map[string]string{"text": text, "subject": title, "draft's subject": draft} {
+			for _, form := range []string{secret, hex.EncodeToString([]byte(secret)), strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(secret)), "=")} {
+				if strings.Contains(dump, form) {
+					t.Errorf("the %s is readable in KyPost's database", what)
+					break
+				}
+			}
+			if out, _ := s.compose("exec", "-T", "s3", "grep", "-rlF", secret, "/data"); strings.Contains(out, "/data") {
+				t.Errorf("the %s is readable in KyPost's files: %s", what, out)
+			}
+		}
+	})
+
+	var admin2, admin3 *person
+	t.Run("S5 encrypted files in Drive", func(t *testing.T) {
+		defer s.delivered(t)
+		admin2 = s.driveFiles(t, billing, sink, orgs, people)
+	})
+	t.Run("Staff administrators by role", func(t *testing.T) {
+		defer s.delivered(t)
+		if admin2 == nil {
+			t.Fatal("S5 left no second staff administrator")
+		}
+		// KyIdentity limits one account's password confirmations, so each app's come from another one.
+		admin3 = s.staffPerson(t, sink, admin2, "admin3", "admin")
+		operator := s.staffPerson(t, sink, admin2, "operator", "user")
+		for i, a := range staffApps {
+			t.Run(a.client, func(t *testing.T) {
+				s.staffByRole(t, a, []*person{admin2, admin3}[i], operator, people["a2"], orgs["A"].id)
+			})
+		}
+	})
+	var orgD *org
+	var d1 *person
+	t.Run("A new organization while Drive runs", func(t *testing.T) {
+		if !s.driveUp {
+			t.Fatal("S5 did not start KyDrive")
+		}
+		defer s.delivered(t)
+		orgD, d1 = s.newOrgWhileRunning(t, billing, portal, sink)
+	})
+
+	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, sealed link and device.
 	var aNotes, bNotes notesData
 	t.Run("KyNotes cross-org isolation on every credential", func(t *testing.T) {
+		defer s.delivered(t)
 		a1n, b1n := people["a1"].signedIn(t, notes), people["b1"].signedIn(t, notes)
 		waitUntil(t, 90*time.Second, "KyNotes holds pool grants for A and B", func() bool {
 			return s.sql("kynotes", fmt.Sprintf("SELECT count(*) FROM org_pool WHERE org_id IN ('%s','%s')", orgs["A"].id, orgs["B"].id)) == "2"
@@ -219,8 +341,16 @@ func TestScenarios(t *testing.T) {
 			t.Errorf("no KyNotes object under orgs/%s/ in S3", orgs["B"].id)
 		}
 		// Each credential works for its own org.
-		if got := s.notesAnswers(b1n, bNotes); got != [4]int{200, 200, 200, 200} {
-			t.Errorf("b1's KyNotes credentials (session, device, sealed link, page link): %v", got)
+		if got := s.notesAnswers(b1n, bNotes); got != (notesAnswer{"200", "200", "200"}) {
+			t.Errorf("b1's KyNotes credentials: %+v", got)
+		}
+		// KyNotes dropped the readable link to one page (3db4f3de); its route stays refused, for the
+		// page's owner and for another org.
+		for who, b := range map[string]*browser{"a1, its owner": a1n, "b1, of another org": b1n} {
+			if code, body := b.do("POST", notes+"/api/v1/objects/"+aNotes.oid+"/share-links", map[string]any{"version": 1,
+				"expiresAt": time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}, notesHdr); code != http.StatusMethodNotAllowed {
+				t.Errorf("a page link made by %s: %d, want 405: %s", who, code, body)
+			}
 		}
 		a1n.must(200, "GET", notes+"/api/v1/objects/"+aNotes.oid, nil, notesHdr)
 		// And none reaches the other org's notebook: session, device, or the org's links.
@@ -233,7 +363,7 @@ func TestScenarios(t *testing.T) {
 				c, _ := b1n.do("GET", notes+"/api/v1/containers/"+aNotes.cid+"/changes", nil, notesHdr)
 				return c
 			}()},
-			{"b1 device", s.notesDevice(bNotes, "/api/v1/objects/"+aNotes.oid)},
+			{"b1 device", func() int { c, _ := s.notesDevice(bNotes, "/api/v1/objects/"+aNotes.oid); return c }()},
 			{"a1 session", func() int { c, _ := a1n.do("GET", notes+"/api/v1/objects/"+bNotes.oid, nil, notesHdr); return c }()},
 		} {
 			if c.code == http.StatusOK || c.code/100 == 5 {
@@ -259,35 +389,211 @@ func TestScenarios(t *testing.T) {
 		})
 	})
 
-	t.Run("S6 org suspension and resume", func(t *testing.T) {
-		a1Cal, a1Msg, a1Post := people["a1"].signedIn(t, calX), people["a1"].signedIn(t, messages), people["a1"].signedIn(t, post)
-		b1Old := people["b1"].browser
-		b1Cal, b1Msg, b1Post := people["b1"].signedIn(t, calX), people["b1"].signedIn(t, messages), people["b1"].signedIn(t, post)
-		b1Notes := people["b1"].signedIn(t, notes)
-		a1Notes := people["a1"].signedIn(t, notes)
-		var state string // the last state a wait saw, for a timeout
-		defer func() {
-			if t.Failed() {
-				t.Logf("last state: %s", state)
+	t.Run("S8 a member is disabled and enabled again", func(t *testing.T) {
+		defer s.delivered(t)
+		a1Has := s.credentials(t, people["a1"], aNotes)
+		a2 := people["a2"]
+		// Phones that a2 lost and signs out from another browser while they are off. They stay off, too,
+		// until a2 is enabled again.
+		lost := map[string]phone{}
+		for app := range phoneApps {
+			lost[app] = s.phone(t, a2, app)
+		}
+		a2.browser = s.browser()
+		a2.browser.signIn(a2.email, a2.password)
+		a2.browser.must(200, "POST", issuer+"/api/user/sessions/revoke-others", nil, nil)
+		within(t, "KyIdentity's sign-outs for a2", 30*time.Second, func() []string {
+			if n := s.sql("kyidentity", fmt.Sprintf("SELECT count(*) FROM logout_deliveries WHERE user_id = '%s' AND status <> 'delivered'", a2.userID)); n != "0" {
+				return []string{n + " not delivered"}
 			}
-		}()
-		b1Cal.must(200, "GET", calX+"/api/calendars", nil, nil)
+			return nil
+		})
+		a2Notes := s.notesWrite(t, a2.signedIn(t, notes), orgs["A"].id, a2.userID)
+		a2Has := s.credentials(t, a2, a2Notes)
+		apps := []string{calX, messages, post, notes}
+		if s.driveUp {
+			apps = append(apps, drive)
+			a1Has.browsers[drive], a2Has.browsers[drive] = people["a1"].signedIn(t, drive), a2.signedIn(t, drive)
+			a2Has.drive = s.linkDrive(t, a2, a2Has.browsers[drive])
+		}
+		// Phones that are switched off until a2 is enabled again.
+		offline := map[string]phone{}
+		for app := range phoneApps {
+			offline[app] = s.phone(t, a2, app)
+		}
+		member := "/orgs/" + orgs["A"].id + "/members/" + a2.userID
+		portal.holder = s.portalToken(people["a1"].browser)
+		working := func(when string, c credentials) {
+			for who, a := range s.answers(t, c) {
+				if a != "200" {
+					t.Errorf("%s, %s: %s, want 200", when, who, a)
+				}
+			}
+		}
+		working("a2 before", a2Has)
+
+		portal.must(200, "POST", member+"/disable", nil)
+		since := time.Now()
+		within(t, "a2, disabled", 30*time.Second, func() []string {
+			var in []string
+			for who, a := range s.answers(t, a2Has) {
+				if a == "200" && who != "notes sealed link" { // a link belongs to its reader, not to a2's sign-in
+					in = append(in, who+" still works")
+				}
+			}
+			return in
+		})
+		t.Logf("every app refused a2 after %s", time.Since(since).Round(time.Second))
+		within(t, "a2's phones, disabled", 30*time.Second, func() []string {
+			var bad []string
+			for app, both := range s.asked(t, a2Has.phones) {
+				if !goneOn(app, both[0]) || !goneOn(app, both[1]) {
+					bad = append(bad, fmt.Sprintf("%s phone hears %v, want %v on both", app, both, erases[app][0]))
+				}
+			}
+			return bad
+		})
+		if a2Has.drive != nil {
+			if got := s.driveAnswer(t, a2Has.drive); got != "401 device_revoked wipe" {
+				t.Errorf("a2's Drive phone while a2 is disabled: %s, want 401 device_revoked wipe", got)
+			}
+		}
+		t.Logf("a2 while disabled: %v; phones %v", s.answers(t, a2Has), s.asked(t, a2Has.phones))
+		b := s.browser()
+		b.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
+		if code, body := b.login(a2.email, a2.password, ""); code == http.StatusOK {
+			t.Errorf("a2 signed in at KyIdentity while disabled: %s", body)
+		}
+		working("a1 while a2 is disabled", a1Has)
+
+		portal.must(200, "POST", member+"/enable", nil)
+		since = time.Now()
+		a2.browser = s.browser()
+		a2.browser.signIn(a2.email, a2.password)
+		locked := map[string]bool{}
+		within(t, "a2, enabled again", 30*time.Second, func() []string {
+			clear(locked)
+			var out []string
+			for _, app := range apps {
+				if _, r := a2.signInToApp(t, app); !r.signedIn {
+					locked[app] = true
+					out = append(out, fmt.Sprintf("%s: %+v%s", app, r, enableChange[appName(app)]))
+				}
+			}
+			return out
+		})
+		t.Logf("a2 enabled again, %s later, locked out of %v; what KyIdentity told the apps about a2:\n%s", time.Since(since).Round(time.Second), locked,
+			s.sql("kyidentity", fmt.Sprintf(`SELECT p.name, e.event_type, e.revision, e.payload_json::json->>'active', e.status, e.attempts, COALESCE(e.last_http_status, 0), left(e.last_error_body, 120), e.created_at, e.updated_at
+FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.user_id = '%s' ORDER BY 1, e.created_at`, a2.userID)))
+		for app := range phoneApps {
+			if !locked[app] {
+				s.phone(t, a2, app)
+			}
+		}
+		// The old sign-ins stay ended: a2 signed in anew.
+		old := s.answers(t, a2Has)
+		t.Logf("a2's old sign-ins after being enabled again: %v", old)
+		for who, a := range old {
+			if a == "200" && who != "notes sealed link" {
+				t.Errorf("%s: a2's sign-in from before works again", who)
+			}
+		}
+		// More important than the one below: a phone a2 signed out must erase, whatever came later.
+		away := s.asked(t, lost)
+		t.Logf("phones a2 signed out before all this: %v", away)
+		for app, both := range away {
+			want, note := erases[app][0], ""
+			if app == "cal-x" {
+				want, note = "device_revoked", " (expected until KyCalendar's server change)"
+			}
+			if !strings.Contains(both[0], want) || !strings.Contains(both[1], want) {
+				t.Errorf("%s phone that a2 signed out hears %v, want %s on both: a lost phone keeps its data%s", app, both, want, note)
+			}
+		}
+		back := s.asked(t, offline)
+		t.Logf("phones that were off while a2 was disabled: %v", back)
+		for app, both := range back {
+			if erasesOn(app, both[0]) || erasesOn(app, both[1]) {
+				say := t.Errorf
+				if offlineLimit[app] {
+					say = t.Logf
+				}
+				say("%s phone that was off meanwhile hears %v and erases, though a2 is enabled again%s", app, both, offlineChange[app])
+			}
+		}
+	})
+
+	t.Run("Second factors are reset", func(t *testing.T) {
+		if admin3 == nil || orgD == nil {
+			t.Fatal("the steps before left no third staff administrator or no organization D")
+		}
+		t.Run("and the member is disabled and enabled", func(t *testing.T) {
+			defer s.delivered(t)
+			a2, member := people["a2"], "/orgs/"+orgs["A"].id+"/members/"+people["a2"].userID
+			s.factorsReset(t, admin2, admin3, a2, orgs["A"].id, func() {
+				portal.holder = s.portalToken(people["a1"].browser)
+				portal.must(200, "POST", member+"/disable", nil)
+				time.Sleep(10 * time.Second) // KyIdentity tells the apps within a few seconds
+				portal.must(200, "POST", member+"/enable", nil)
+			})
+		})
+		t.Run("and the organization is suspended and resumed", func(t *testing.T) {
+			defer s.delivered(t)
+			s.factorsReset(t, admin2, admin3, d1, orgD.id, func() {
+				for _, c := range []struct {
+					path, status string
+					body         map[string]any
+				}{{"/suspend", "suspended", map[string]any{"reason": "payment"}}, {"/resume", "active", map[string]any{}}} {
+					orgD.revision++
+					c.body["revision"] = orgD.revision
+					billing.must(200, "POST", "/orgs/"+orgD.id+c.path, c.body)
+					s.restartServices("kymessages")
+					s.awaitOrg(t, orgD.id, c.status, c.status)
+				}
+			})
+		})
+	})
+
+	var resumedAt time.Time // org B's resume in S6; S7 writes after it
+	t.Run("S6 org suspension and resume", func(t *testing.T) {
+		defer s.delivered(t)
+		b1Old := people["b1"].browser
+		a1Has, b1Has := s.credentials(t, people["a1"], aNotes), s.credentials(t, people["b1"], bNotes)
+		// serves checks that every credential works.
+		serves := func(when string, got map[string]string) {
+			for who, a := range got {
+				if a != "200" {
+					t.Errorf("%s, %s: %s, want 200", when, who, a)
+				}
+			}
+		}
+		serves("b1 before the suspension", s.answers(t, b1Has))
+		// orgB waits until all four apps hold org B's status.
+		orgB := func(status string) { s.awaitOrg(t, orgs["B"].id, status, status) }
 
 		// Suspend org B through the platform API.
 		orgs["B"].revision++
 		billing.must(200, "POST", "/orgs/"+orgs["B"].id+"/suspend", map[string]any{"reason": "payment", "revision": orgs["B"].revision})
-		// KyMessages polls every five minutes; restart it for an immediate sync while letting
-		// KyCalendar and KyPost pick up the suspension on their live 1-minute pollers.
+		// KyMessages polls every five minutes; restart it for an immediate sync while letting the
+		// others pick up the suspension on their live 1-minute pollers.
 		s.restartServices("kymessages")
-		waitUntil(t, 90*time.Second, "KyCalendar X and KyPost observe org B suspended", func() bool {
-			calCode, _ := b1Cal.do("GET", calX+"/api/calendars", nil, nil)
-			calDown := calCode == http.StatusUnauthorized || calCode == http.StatusForbidden
-			code, body := b1Post.do("GET", post+"/api/auth/me", nil, nil)
-			postDown := code != http.StatusOK || strings.Contains(string(body), `"authenticated":false`)
-			got := s.notesAnswers(b1Notes, bNotes)
-			state = fmt.Sprintf("kycal_x down %t (%d), kypost down %t, kynotes %v", calDown, calCode, postDown, got)
-			return calDown && postDown && got == [4]int{401, 401, 404, 404}
-		})
+		orgB("suspended")
+		// The logouts KyIdentity sends for the suspension, if any, have been answered.
+		for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
+			if s.sql("kyidentity", fmt.Sprintf("SELECT count(*) FROM logout_deliveries WHERE user_id = '%s' AND status = 'queued'", people["b1"].userID)) == "0" {
+				break
+			}
+		}
+		t.Logf("KyIdentity's logouts for b1:\n%s", s.sql("kyidentity", fmt.Sprintf(
+			"SELECT client_id, status, count(*), max(last_error) FROM logout_deliveries WHERE user_id = '%s' GROUP BY 1, 2 ORDER BY 1, 2", people["b1"].userID)))
+		stopped := s.answers(t, b1Has)
+		t.Logf("b1 while org B is suspended: %v", stopped)
+		if link := stopped["notes sealed link"]; !strings.HasPrefix(link, "404") {
+			t.Errorf("b1's sealed link while org B is suspended: %s, want 404", link)
+		}
+		delete(stopped, "notes sealed link")
+		paused(t, "b1 while org B is suspended", stopped, "403 org_not_active")
+		s.kept(t, "while org B is suspended", b1Has.phones)
 
 		// Every credential of org B is refused across all four apps.
 		if code, _ := b1Old.do("GET", issuer+"/api/auth/me", nil, nil); code == http.StatusOK {
@@ -295,54 +601,29 @@ func TestScenarios(t *testing.T) {
 		}
 		freshB1 := s.browser()
 		freshB1.must(200, "GET", issuer+"/api/auth/csrf", nil, nil)
-		if code, body := freshB1.login(people["b1"].email, people["b1"].password, ""); code == http.StatusOK {
-			t.Errorf("b1 signed into KyIdentity while org B suspended: %d %s", code, body)
+		// b1 is org B's holder and proved their password: while a payment is open, KyIdentity lets them
+		// in to export and to pay, and to nothing else (the apps refused every credential above).
+		if code, body := freshB1.login(people["b1"].email, people["b1"].password, ""); code != http.StatusOK ||
+			!strings.Contains(string(body), `"exportOnly":true`) || !strings.Contains(string(body), `"paymentPaused":true`) {
+			t.Errorf("b1's sign-in at KyIdentity while org B is suspended: %d, want 200 for export only, paused for payment: %s", code, body)
 		}
-		if code, _ := b1Cal.do("GET", calX+"/api/calendars", nil, nil); code != http.StatusUnauthorized && code != http.StatusForbidden {
-			t.Errorf("b1 old KyCalendar session while org B suspended: want 401/403, got %d", code)
-		}
-		if code, body := b1Msg.do("GET", messages+"/api/v1/rooms", nil, nil); code != http.StatusUnauthorized && code != http.StatusForbidden {
-			t.Errorf("b1 old KyMessages session while org B suspended: want 401/403, got %d %s", code, body)
-		}
-		if code, body := b1Post.do("GET", post+"/api/auth/me", nil, nil); code == http.StatusOK && !strings.Contains(string(body), `"authenticated":false`) {
-			t.Errorf("b1 old KyPost session while org B suspended: %d %s", code, body)
-		}
-
 		// Org A stays working across every app.
 		people["a1"].browser.must(200, "GET", issuer+"/api/auth/me", nil, nil)
-		a1Cal.must(200, "GET", calX+"/api/calendars", nil, nil)
-		a1Msg.must(200, "GET", messages+"/api/auth/me", nil, nil)
-		if code, body := a1Post.do("GET", post+"/api/auth/me", nil, nil); code != http.StatusOK || !strings.Contains(string(body), `"authenticated":true`) {
-			t.Errorf("a1 KyPost session affected by org B suspension: %d %s", code, body)
-		}
-		if got := s.notesAnswers(a1Notes, aNotes); got != [4]int{200, 200, 200, 200} {
-			t.Errorf("a1's KyNotes credentials during org B's suspension: %v", got)
-		}
+		serves("a1 while org B is suspended", s.answers(t, a1Has))
 
 		// Resume org B through the platform API.
 		orgs["B"].revision++
 		billing.must(200, "POST", "/orgs/"+orgs["B"].id+"/resume", map[string]any{"revision": orgs["B"].revision})
+		resumedAt = time.Now()
+		s.savesFromResume(t, b1Has.browsers[notes], orgs["B"].id, bNotes, resumedAt) // first: the window is seconds long
 		s.restartServices("kymessages")
-		waitUntil(t, 90*time.Second, "KyCalendar X and KyPost observe org B resumed", func() bool {
-			calUp := s.sql("kycal_x", fmt.Sprintf("SELECT status FROM orgs WHERE id = '%s'", orgs["B"].id)) == "active"
-			postUp := s.sql("kypost", fmt.Sprintf("SELECT status FROM kypost_tenancy.orgs WHERE id = '%s'", orgs["B"].id)) == "active"
-			notesStatus := s.sql("kynotes", fmt.Sprintf("SELECT status FROM orgs WHERE id = '%s'", orgs["B"].id))
-			state = fmt.Sprintf("kycal_x up %t, kypost up %t, kynotes %s", calUp, postUp, notesStatus)
-			return calUp && postUp && notesStatus == "active"
-		})
-		// KyNotes: the links serve again with no re-linking; the session and the device paired
-		// from it ended with the suspension (an SSO-derived device must be linked again).
-		if got := s.notesAnswers(b1Notes, bNotes); got != [4]int{401, 401, 200, 200} {
-			t.Errorf("b1's KyNotes credentials after resume (session, device, sealed link, page link): %v, want [401 401 200 200]", got)
+		orgB("active")
+		resumed := s.answers(t, b1Has)
+		t.Logf("b1 after the resume: %v", resumed)
+		if _, hasPhone := resumed["post phone"]; !hasPhone {
+			delete(resumed, "post browser") // a KyPost from before the pause existed ended it
 		}
-
-		// Old revoked browser sessions stay dead after resume.
-		if code, _ := b1Cal.do("GET", calX+"/api/calendars", nil, nil); code != http.StatusUnauthorized {
-			t.Errorf("b1 old KyCalendar session came back after resume: %d", code)
-		}
-		if code, body := b1Post.do("GET", post+"/api/auth/me", nil, nil); code == http.StatusOK && !strings.Contains(string(body), `"authenticated":false`) {
-			t.Errorf("b1 old KyPost session came back after resume: %d %s", code, body)
-		}
+		paused(t, "b1 after the resume", resumed, "200")
 		// Fresh sign-in succeeds across all four apps.
 		people["b1"].browser = s.browser()
 		people["b1"].browser.signIn(people["b1"].email, people["b1"].password)
@@ -351,16 +632,37 @@ func TestScenarios(t *testing.T) {
 				t.Errorf("b1 fresh sign-in at %s after resume failed: %+v", app, r)
 			}
 		}
+		for app := range phoneApps {
+			s.phone(t, people["b1"], app)
+		}
 		notRun(t, "KyCalendar booking page 404 on suspension: booking pages require KyCalendar-KyPost mail pairing")
-		notRun(t, "KyPost IMAP/SMTP app passwords on suspension: native mail is disabled without CoreDNS")
+		notRun(t, "KyPost IMAP/SMTP app passwords on suspension: IMAP and SMTP are off in this run")
 	})
 
 	t.Run("S7 org deletion and purge", func(t *testing.T) {
+		defer s.delivered(t)
+		notRun(t, "KyIdentity stopped longer than a grant, each app still saves up to its last ceiling (owner's 24-hour rule): KyNotes has it since #319; the step isn't written yet")
+		// Org B holds real data and live credentials when it is deleted.
+		b1n := people["b1"].signedIn(t, notes)
+		last := s.notesWriteBy(t, s.afterResume(t, b1n, orgs["B"].id, resumedAt), orgs["B"].id, people["b1"].userID)
+		b1Has := s.credentials(t, people["b1"], last)
+		held := s.notesHeld(orgs["B"].id, last)
+		t.Logf("KyNotes holds of org B before its deletion: %v", held)
+		for what, n := range held {
+			if n == 0 {
+				t.Errorf("KyNotes holds no %s of org B before its deletion, so the purge proves nothing about it", what)
+			}
+		}
 		orgs["B"].revision++
 		sched := billing.must(200, "POST", "/orgs/"+orgs["B"].id+"/schedule-deletion", map[string]any{"grace_days": 7, "revision": orgs["B"].revision})
 		if sched["status"] != "deletion_scheduled" || sched["delete_after"] == nil {
 			t.Fatalf("schedule-deletion org B: %v", sched)
 		}
+		// A scheduled deletion can still be called off, so no phone erases anything yet.
+		s.restartServices("kymessages")
+		s.awaitOrg(t, orgs["B"].id, "deletion_scheduled", "suspended")
+		s.kept(t, "while org B's deletion is scheduled", b1Has.phones)
+
 		// Documented E2E shortcut (spec S7): advance delete_after into the past on KyIdentity's DB
 		// instead of waiting seven real days before calling DELETE /platform/v1/orgs/{id}.
 		s.sql("kyidentity", fmt.Sprintf("UPDATE orgs SET delete_after = extract(epoch from now())::bigint - 60 WHERE id = '%s'", orgs["B"].id))
@@ -424,11 +726,23 @@ func TestScenarios(t *testing.T) {
 		if r := s.notesReported(orgs["B"].id); r != "" && r != "0" {
 			t.Errorf("KyIdentity still holds %s bytes reported by KyNotes for deleted org B, want none or 0", r)
 		}
-		if n := s.sql("kynotes", fmt.Sprintf("SELECT count(*) FROM users WHERE id = '%s'", bNotes.user)); n != "0" {
-			t.Errorf("kynotes still holds b1's account")
+		held = s.notesHeld(orgs["B"].id, last)
+		t.Logf("KyNotes holds of org B after the purge: %v", held)
+		for what, n := range held {
+			if n != 0 {
+				t.Errorf("KyNotes still holds org B's %s after the purge: %d", what, n)
+			}
 		}
-		if got := s.notesAnswers(s.browser(), bNotes); got != [4]int{401, 401, 404, 404} {
-			t.Errorf("deleted org B's KyNotes credentials: %v, want [401 401 404 404]", got)
+		gone := s.answers(t, b1Has)
+		t.Logf("b1 after org B's deletion: %v", gone)
+		for who, a := range gone {
+			if a == "200" {
+				t.Errorf("%s still answers after org B's deletion", who)
+			}
+		}
+		s.erased(t, b1Has.phones)
+		if !strings.HasPrefix(gone["notes browser"], "401") || !strings.HasPrefix(gone["notes linked device"], "401") || !strings.HasPrefix(gone["notes sealed link"], "404") {
+			t.Errorf("deleted org B's KyNotes credentials: want 401 for the session and the device, 404 for the link: %v", gone)
 		}
 		if a1n, r := people["a1"].signInToApp(t, notes); !r.signedIn {
 			t.Errorf("a1 at KyNotes after org B deletion: %+v", r)
@@ -460,90 +774,54 @@ func TestScenarios(t *testing.T) {
 			}
 		}
 		notRun(t, "KyMessages MarkTenantPurged and S3 attachment prefix deletion: S3/SeaweedFS is not in the run")
-		notRun(t, "KyPost address_tombstones for deleted native mailboxes: native mail is disabled without CoreDNS")
+		notRun(t, "KyPost address_tombstones for deleted native mailboxes: not checked yet")
 		notRun(t, "KyRecovery backup deletion: KyRecovery is not in the run")
 	})
 }
 
-// meeting is S3's meeting link (contract B, KyMessages #58): a1 asks KyCalendar X for a video
-// meeting with a2; KyCalendar's meeting worker PUTs it to KyMessages under the explicit pair
-// secret, and the room holds exactly the organizer and the attendee. b1, in another org, cannot
-// open it.
-func meeting(t *testing.T, a1b *browser, people map[string]*person, at time.Time) {
-	t.Helper()
-	var cals []struct {
-		ID   string `json:"id"`
-		Role string `json:"role"`
-	}
-	json.Unmarshal(a1b.must(200, "GET", calX+"/api/calendars", nil, nil), &cals)
-	cal := ""
-	for _, c := range cals {
-		if c.Role == "owner" {
-			cal = c.ID
-			break
-		}
-	}
-	if cal == "" {
-		t.Fatalf("a1 owns no calendar at X: %+v", cals)
-	}
-	a2x := people["a2"].signedIn(t, calX).me(calX)
-	var made struct {
-		UID string `json:"uid"`
-	}
-	json.Unmarshal(a1b.must(201, "POST", calX+"/api/calendars/"+cal+"/events", map[string]any{"title": "S3 meeting",
-		"start": at.Format(time.RFC3339), "end": at.Add(time.Hour).Format(time.RFC3339), "zone": "UTC",
-		"attendees": []string{a2x.Email}, "meeting": true}, nil), &made)
-	// KyCalendar's meetings job runs every 5 s; the link appears once KyMessages answered.
-	q := url.Values{"start": {at.Add(-time.Hour).Format(time.RFC3339)}, "end": {at.Add(2 * time.Hour).Format(time.RFC3339)}, "calendar": {cal}}
-	link := ""
-	for deadline := time.Now().Add(time.Minute); link == "" && time.Now().Before(deadline); time.Sleep(2 * time.Second) {
-		var events []struct {
-			UID        string `json:"uid"`
-			MeetingURL string `json:"meeting_url"`
-		}
-		json.Unmarshal(a1b.must(200, "GET", calX+"/api/events?"+q.Encode(), nil, nil), &events)
-		for _, e := range events {
-			if e.UID == made.UID {
-				link = e.MeetingURL
-			}
-		}
-	}
-	room, ok := strings.CutPrefix(link, messages+"/chat/")
-	if !ok || room == "" || strings.Contains(room, "/") {
-		t.Fatalf("the S3 meeting got no KyMessages room link: %q", link)
-	}
-	a1m, a2m := people["a1"].signedIn(t, messages), people["a2"].signedIn(t, messages)
-	want := map[string]bool{a1m.me(messages).ID: true, a2m.me(messages).ID: true}
-	var got struct {
-		Members []struct {
-			UserID string `json:"user_id"`
-		} `json:"members"`
-	}
-	json.Unmarshal(a2m.must(200, "GET", messages+"/api/v1/rooms/"+room, nil, nil), &got)
-	ids := map[string]bool{}
-	for _, m := range got.Members {
-		ids[m.UserID] = true
-	}
-	if !maps.Equal(ids, want) {
-		t.Errorf("meeting room %s members %v, want a1 and a2 %v", room, ids, want)
-	}
-	t.Logf("meeting room %s: %d members, a1 and a2", room, len(got.Members))
-	if code, _ := people["b1"].signedIn(t, messages).do("GET", messages+"/api/v1/rooms/"+room, nil, nil); code == http.StatusOK {
-		t.Errorf("b1 (org B) opened org A's meeting room %s", room)
-	}
-}
-
 var suiteApps = []string{"kycalendar", "kymessages", "kypost", "kynotes"}
 
-// enableApps enables these apps for every org through the platform API.
-func enableApps(billing platform, orgs map[string]*org, apps ...string) {
+// appsOn is these apps as an org is created with them.
+func appsOn(apps ...string) map[string]any {
 	on := map[string]any{}
 	for _, a := range apps {
 		on[a] = map[string]any{"enabled": true, "quotas": map[string]any{}}
 	}
-	for _, o := range orgs {
-		billing.must(http.StatusOK, "PATCH", "/orgs/"+o.id, map[string]any{"revision": o.revision + 1, "apps": on})
-		o.revision++
+	return on
+}
+
+// awaitOrg waits until all four apps hold the org's status; KyMessages has fewer, so chat is its name
+// for it there.
+func (s *suite) awaitOrg(t *testing.T, id, status, chat string) {
+	t.Helper()
+	var state map[string]string
+	defer func() {
+		if t.Failed() {
+			t.Logf("org %s in each app: %v", id, state)
+		}
+	}()
+	waitUntil(t, 90*time.Second, "all four apps know the org is "+status, func() bool {
+		is := " WHERE id = '" + id + "'"
+		state = map[string]string{"kycal_x": s.sql("kycal_x", "SELECT status FROM orgs"+is),
+			"kypost":     s.sql("kypost", "SELECT status FROM kypost_tenancy.orgs"+is),
+			"kynotes":    s.sql("kynotes", "SELECT status FROM orgs"+is),
+			"kymessages": s.sql("kymessages", "SELECT status FROM tenants"+is)}
+		return state["kycal_x"] == status && state["kypost"] == status && state["kynotes"] == status && state["kymessages"] == chat
+	})
+}
+
+// within polls bad until it finds nothing or the time is over, and then reports what is left.
+func within(t *testing.T, what string, limit time.Duration, bad func() []string) {
+	t.Helper()
+	var left []string
+	for deadline := time.Now().Add(limit); ; time.Sleep(time.Second) {
+		if left = bad(); len(left) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("%s, after %s: %s", what, limit, strings.Join(left, "; "))
+			return
+		}
 	}
 }
 
@@ -616,7 +894,10 @@ func (s *suite) portalToken(b *browser) string {
 		"response_type": {"code"}, "scope": {"openid profile email"}, "state": {state}, "nonce": {random(16)},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}.Encode(), nil, nil)
 	at, err := url.Parse(res.Header.Get("Location"))
-	if err != nil || at.Host != "portal.e2e.test" || at.Query().Get("state") != state || at.Query().Get("code") == "" {
+	if err != nil {
+		b.t.Fatalf("portal sign-in: %d, and its Location is no URL: %v", res.StatusCode, err)
+	}
+	if at.Host != "portal.e2e.test" || at.Query().Get("state") != state || at.Query().Get("code") == "" {
 		b.t.Fatalf("portal sign-in: %d, sent to %s%s with error %q: %.300s", res.StatusCode, at.Host, at.Path, at.Query().Get("error"), body)
 	}
 	code, raw := b.do("POST", issuer+"/oauth/token", []byte(url.Values{"grant_type": {"authorization_code"}, "code": {at.Query().Get("code")},
@@ -646,15 +927,19 @@ func (p *person) signInToApp(t *testing.T, app string) (*browser, signIn) {
 	return &b, b.appSignIn(app, p)
 }
 
+// signInPaths is where each app starts a browser sign-in.
+var signInPaths = map[string]string{
+	calX:     "/api/sso/kysignon/login",
+	calY:     "/api/sso/kysignon/login",
+	messages: "/api/sso/kyidentity/login",
+	post:     "/api/auth/oidc/login",
+	notes:    "/api/v1/auth/oidc/login",
+	drive:    "/api/sso/kysignon/login",
+}
+
 func (b *browser) appSignIn(app string, p *person) signIn {
 	b.t.Helper()
-	start := map[string]string{
-		calX:     "/api/sso/kysignon/login",
-		calY:     "/api/sso/kysignon/login",
-		messages: "/api/sso/kyidentity/login",
-		post:     "/api/auth/oidc/login",
-		notes:    "/api/v1/auth/oidc/login",
-	}[app]
+	start := signInPaths[app]
 	next, r := app+start, signIn{}
 	for hop := 0; hop < 12; hop++ {
 		res, body := b.send("GET", next, nil, nil)

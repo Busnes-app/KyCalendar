@@ -46,6 +46,9 @@ type browser struct {
 	// user is the last name to sign in at KyIdentity; passkeys are the run's, by that name.
 	user     string
 	passkeys map[string]*passkey
+	// org, when set, is the org a staff administrator has selected: KyIdentity asks for it on every
+	// admin call that touches one org, and on the step-up for it.
+	org string
 }
 
 func (s *suite) browser() *browser {
@@ -94,6 +97,9 @@ func (b *browser) send(method, rawURL string, body any, hdr map[string]string) (
 				}
 			}
 		}
+	}
+	if b.org != "" && req.URL.Host == "id.e2e.test" {
+		req.Header.Set("X-Ky-Org", b.org)
 	}
 	for k, v := range hdr {
 		req.Header.Set(k, v)

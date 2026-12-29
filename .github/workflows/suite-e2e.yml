@@ -19,7 +19,7 @@ jobs:
   suite:
     name: Suite end-to-end (smoke, S1-S3)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,3 +49,11 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       - run: e2e/suite/run.sh
+      # Screenshots of a failed browser visit: test people only, no typed text or key in them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: suite-browser
+          path: e2e/suite/artifacts
+          if-no-files-found: ignore
+          retention-days: 7

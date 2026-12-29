@@ -3,7 +3,7 @@
 # The release image keeps its entrypoint and supervisord config. Only kypost-server is replaced
 # with a -tags kye2e build of the same pinned commit. Never pushed.
 ARG RELEASE_SHA256
-FROM golang:1.27.4@sha256:08bcb99a38f85a265f9a93d1d3323e2440eec333380f3ea26ee0dec9264bb41c AS build
+FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 ARG REPO
 ARG SHA
 ADD ${REPO}#${SHA} /src
