@@ -155,7 +155,8 @@ func (s *suite) newcomerScript(t *testing.T, first, second string, more ...strin
 		said, err := s.composeFor(30*time.Minute, nil, append(args, "browser", "/suite/newcomer.mjs")...)
 		t.Logf("newcomer, %s:\n%s", parts, said)
 		if code, ok := err.(*exec.ExitError); ok && code.ExitCode() == 2 {
-			return // nothing failed; what was not run is in the report
+			t.Logf("newcomer, %s: nothing failed, but something was not run; see the report", parts)
+			return
 		} else if err != nil {
 			t.Errorf("newcomer, %s: %v", parts, err)
 		}

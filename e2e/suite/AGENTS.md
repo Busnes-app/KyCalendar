@@ -93,8 +93,9 @@ repository as a copy.
   disable and enable, and after a suspension. `linkDrive` (`drive_test.go`) links a Drive phone, which S8 expects to be wiped.
 - `newcomer.sh`, `NEWCOMER.md`, `images/browser/newcomer.mjs`, `newcomer_test.go`: the run as two brand-new people,
   from the first page to a second sign-in in a fresh browser. The script does only what a page tells the person, writes
-  PASS, FAIL or NOT RUN per step with a screenshot, and notes every place where nothing on the page helped (`stuck`).
-  A step that was not run is never a pass: exit 0 only when all passed, 1 on a failure, 2 when something was not run.
+  PASS, FAIL, NOT RUN or SKIPPED per step with a screenshot, and notes every place where nothing on the page helped (`stuck`).
+  A step that was not run is never a pass: exit 1 on a failure, 2 when something was not run, else 0. SKIPPED (`Expected`)
+  is only for what the service is known not to offer; the step must check that reason itself, or fail.
   Addresses and accounts come from `NEWCOMER_*`, never from the repository; passwords, passkeys and recovery codes stay in the
   state volume and out of the report. `newcomer.sh` runs it against a real install, `newcomer.sh rehearse` against this
   suite's (`TestNewcomer`, only with `E2E_NEWCOMER`; not part of `run.sh`). `E2E_HOLD=<file>` keeps the install

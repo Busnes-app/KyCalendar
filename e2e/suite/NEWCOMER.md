@@ -9,8 +9,9 @@ invitation, mail and chat between the two, sign out, and everything again in a f
     NEWCOMER_TRIAL=https://billing.example.test/trial NEWCOMER_MEMBERS=https://billing.example.test/billing/members \
     e2e/suite/newcomer.sh
 
-It prints PASS, FAIL or NOT RUN for each step and writes `report.md`, `report.json` and a picture of
-each step to `artifacts/newcomer-<time>/`. Exit code: 0 every step passed, 1 a step failed, 2 none
+It prints PASS, FAIL, NOT RUN or SKIPPED for each step and writes `report.md`, `report.json` and a picture of
+each step to `artifacts/newcomer-<time>/`. SKIPPED, with its reason, is only for what the service is
+known not to offer; it is not a pass. Exit code: 0 every other step passed, 1 a step failed, 2 none
 failed but some were not run. "Where a newcomer would get stuck" in the report lists what the run
 noticed by itself; look through the pictures as well.
 
@@ -26,17 +27,15 @@ The trial, the invitation page and Vault come from services outside this reposit
 - Two inboxes **outside** the service that the person can read now: `NEWCOMER_FIRST_CONTACT` gets a
   6-digit code, `NEWCOMER_SECOND_CONTACT` the invitation link. The run asks for each on the terminal;
   with `NEWCOMER_MAILPIT` it reads them from a test mail sink instead.
-  Vault lets in only people whose sign-in address is confirmed: opening the mailed invitation link does
-  that, a link somebody handed over does not. So take real inboxes, never invented addresses; without
-  a test mail sink the run does not start before both are given.
+  Take real inboxes and open the mailed invitation link itself: that confirms the address. Without a
+  test mail sink the run does not start before both are given.
 - The two names before the @ are free. They are `try-<random>-first` and `-second`, unless
   `NEWCOMER_FIRST_LOCAL` and `NEWCOMER_SECOND_LOCAL` say otherwise.
-- The run opens Mail first and waits there until the mailbox exists. Mail and Vault hear of a new
-  organization up to about two minutes after the sign-up; opened earlier, Vault only says "SSO validation failed".
+- The run opens Mail first and waits there until the mailbox exists.
 - Every app is on for new organizations, and nobody deploys during the run.
 - For a service without Vault, `NEWCOMER_VAULT=no`; its steps are then NOT RUN.
-- Vault offers no lock to people without a master password, and these two have none. The steps
-  `first.vault-lock` and `second.vault-lock` are then NOT RUN, so the best exit code is 2 until it does.
+- Vault offers a lock only to people with a master password, and these two have none:
+  `first.vault-lock` and `second.vault-lock` are then SKIPPED. A lock that is offered must work.
 - Give addresses and passwords (`NEWCOMER_FIRST_PASSWORD`, …; random when left out) in the environment,
   never in a file of this repository.
 

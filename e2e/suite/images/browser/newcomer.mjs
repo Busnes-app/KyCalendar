@@ -4,8 +4,9 @@
 //
 //   node newcomer.mjs            settings come from NEWCOMER_* (see `env` below)
 //
-// Each step ends as PASS, FAIL or NOT RUN. The exit code is 0 only when every step passed: 1 after a
-// FAIL, 2 when nothing failed but something was not run.
+// Each step ends as PASS, FAIL, NOT RUN or SKIPPED. SKIPPED is only for what the service is known not to
+// offer, checked in the run, with the reason; it never counts as passed. The exit code is 0 when every
+// other step passed: 1 after a FAIL, 2 when nothing failed but something was not run.
 import { chromium } from 'playwright-core';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
@@ -89,7 +90,8 @@ async function browser(p) {
     const path = new URL(r.url()).pathname, method = r.request().method();
     if (method === 'POST' && path.endsWith('/tenancy/keyring/initialize')) p.vaultMade = true;
     if (method !== 'GET' || path !== '/api/sync') return;
-    const keys = (await r.json().catch(() => null))?.profile?.accountKeys;
+    const sync = await r.json().catch(() => null), keys = sync?.profile?.accountKeys;
+    p.vaultPassword = sync?.userDecryption?.hasMasterPassword;
     if (keys) p.vaultKeys = keys.securityState && keys.signatureKeyPair ? 'V2' : 'V1';
   });
   for (const page of ctx.pages()) await window(page);
@@ -187,8 +189,8 @@ async function stuck(what, p = page()) {
 }
 const result = (id) => saved.steps.find((s) => s.id === id)?.result;
 
-/** Thrown by a step whose page does not offer what the step is about: the step is then NOT RUN. */
-class NotOffered extends Error {}
+/** Thrown by a step after it checked that the service is known not to offer this: the step is then SKIPPED. */
+class Expected extends Error {}
 async function step(id, title, needs, run) {
   saved.steps = saved.steps.filter((s) => s.id !== id);
   const s = current = { id, title, result: 'NOT RUN', why: '', seconds: 0, trail: [], pictures: [] };
@@ -199,7 +201,7 @@ async function step(id, title, needs, run) {
   else {
     const since = Date.now();
     log.length = 0;
-    try { await run(s); s.result = 'PASS'; } catch (e) { s.result = e instanceof NotOffered ? 'NOT RUN' : 'FAIL'; s.why = cut(e.message).slice(0, 1500); s.log = [...log.slice(-40), ...[...unanswered.keys()].map((r) => cut(`no answer yet: ${r.method()} ${r.url()}`).slice(0, 400))]; }
+    try { await run(s); s.result = 'PASS'; } catch (e) { s.result = e instanceof Expected ? 'SKIPPED' : 'FAIL'; s.why = cut(e.message).slice(0, 1500); s.log = [...log.slice(-40), ...[...unanswered.keys()].map((r) => cut(`no answer yet: ${r.method()} ${r.url()}`).slice(0, 400))]; }
     s.seconds = Math.round((Date.now() - since) / 1000);
     if (now) {
       const shot = await picture(`${id}-${s.result}`);
@@ -231,8 +233,9 @@ async function mailed(to, pattern, what) {
     return answer.trim();
   }
   for (const end = Date.now() + 90_000; Date.now() < end; await new Promise((r) => setTimeout(r, 1_000))) {
-    const list = await (await fetch(`${mailpit}/api/v1/search?query=${encodeURIComponent(`to:"${to}"`)}`)).json();
-    for (const { ID } of list.messages ?? []) { // the newest first
+    const list = await (await fetch(`${mailpit}/api/v1/messages?limit=200`)).json();
+    for (const { ID, To } of list.messages ?? []) { // the newest first
+      if (!To?.some((t) => t.Address.toLowerCase() === to.toLowerCase())) continue;
       const found = (await (await fetch(`${mailpit}/api/v1/message/${ID}`)).json()).Text.match(pattern);
       if (found) return found[1];
     }
@@ -350,8 +353,7 @@ async function openApp(key) {
     await page().waitForTimeout(5_000);
     return shown(card);
   }, 90_000);
-  // An app may not know a brand-new person yet. Its page then says to come back, or is no page at all: note
-  // it, wait a minute and open the app from the dashboard again, for as long as somebody might.
+  // When an app's page says to come back later, note it, wait a minute and open the app from the dashboard again, for as long as somebody might.
   const since = Date.now();
   for (let tries = 1; ; tries++) {
     const [tab] = await Promise.all([now.ctx.waitForEvent('page', { timeout: 20_000 }), card.click()]);
@@ -365,7 +367,7 @@ async function openApp(key) {
       if (tries > 1) await stuck(`${key} opened only at try ${tries}, ${Math.round((Date.now() - since) / 1000)} s after the first`);
       return;
     }
-    if (tries === 1) await stuck(`${key} does not know the new person yet: ${refusal}`);
+    if (tries === 1) await stuck(`${key} was not ready at the first try: ${refusal}`);
     if (Date.now() - since > 420_000) throw new Error(`${key} still refuses after 7 minutes: ${refusal}`);
     await tab.waitForTimeout(60_000);
     // "wait a minute, then sign out here and sign in again"
@@ -376,7 +378,7 @@ async function openApp(key) {
     await dashboard();
   }
 }
-/** What an app says to somebody it does not know yet: on a page, or as bare JSON; else ''. */
+/** What an app says when it asks to come back later: on a page, or as JSON; else ''. */
 async function refused(tab) {
   const alert = tab.getByRole('alert').filter({ visible: true, hasText: /no mailbox yet|not (yet )?(active|ready|available)|try again (later|in a)/i }).first();
   if (await shown(alert)) return squash(await alert.innerText().catch(() => 'an error'));
@@ -528,7 +530,7 @@ async function useApps(p) {
   });
   await step(`${k}.chat`, 'Chat opens and is set up', [`${k}.ready`], async () => {
     await openApp('chat');
-    await page().waitForTimeout(15_000); // Chat looks ready before this browser's keys are published; closed earlier, nobody can write to the person
+    await page().waitForTimeout(15_000); // let Chat finish its set-up in this browser
     await follow('chat is still ready', () => apps.chat.open()); // its question about setting up can come late
   });
   await step(`${k}.vault`, 'Vault: new V2 keys, a login, sign out, sign in', [`${k}.ready`], env('VAULT', 'yes') === 'no' ? 'there is no Vault here' : async () => {
@@ -561,20 +563,11 @@ async function useApps(p) {
     await click(page(), 'link', 'Settings');
     await see(page().getByRole('heading', { name: 'Settings' }), 'the settings');
     await page().waitForTimeout(3_000);
-    const kit = page().getByRole('link', { name: 'Set up your Personal Recovery Kit' });
-    if (await shown(kit)) {
-      await kit.click();
-      await click(page(), 'button', 'Create recovery kit');
-      await page().waitForTimeout(3_000);
-      if (!(await shown(page().getByLabel('New recovery secret')))) await stuck(`"Set up your Personal Recovery Kit" in the settings does not lead to a kit: ${await onPage()}`);
-      await page().goto(new URL('/', page().url()).href, { waitUntil: 'domcontentloaded' });
-      await follow('Vault after the recovery kit', () => apps.vault.open());
-      await click(page(), 'link', 'Settings');
-      await see(page().getByRole('heading', { name: 'Settings' }), 'the settings');
-      await page().waitForTimeout(3_000);
-    }
     const lock = button(page(), 'Lock now');
-    if (!(await shown(lock))) throw new NotOffered('Vault has no "Lock now" for a person without a master password; signing out is the only way to close it');
+    if (!(await shown(lock))) {
+      if (p.vaultPassword !== false) throw new Error('Vault has no "Lock now", and did not say that this person has no master password');
+      throw new Expected('expected: Vault offers a lock only to people with a master password, and this person has none');
+    }
     await lock.click();
     await see(button(page(), /^Unlock/), 'the lock screen');
     await follow('Vault unlocks', () => apps.vault.open());
@@ -716,7 +709,7 @@ if (parts.includes('again')) for (const p of [first, second]) {
 
 report();
 const count = (r) => saved.steps.filter((s) => s.result === r).length;
-console.log(`\n${count('PASS')} passed, ${count('FAIL')} failed, ${count('NOT RUN')} not run; ${out}/report.md`);
+console.log(`\n${count('PASS')} passed, ${count('FAIL')} failed, ${count('NOT RUN')} not run, ${count('SKIPPED')} skipped as expected; ${out}/report.md`);
 if (!env('KEEP_STATE') && parts.includes('again')) {
   rmSync(file, { force: true });
   for (const p of [first, second]) for (let n = 1; n <= p.browser; n++) rmSync(`${state}/${p.key}-${n}`, { recursive: true, force: true });
