@@ -54,6 +54,7 @@ const cut = (s) => {
 
 const log = [];
 const note = (line) => { log.push(cut(line).slice(0, 400)); if (log.length > 150) log.shift(); };
+const unanswered = new Map(); // requests still open, by window
 const squash = (s) => s.replace(/\s+/g, ' ').trim();
 
 // ---- browsers ----
@@ -71,7 +72,10 @@ async function browser(p) {
     page.on('console', (m) => { if (m.type() === 'error') note(`console: ${m.text()}`); });
     page.on('pageerror', (e) => note(`page error: ${e.message}`));
     page.on('requestfailed', (r) => note(`request failed: ${r.method()} ${r.url()} ${r.failure()?.errorText}`));
-    page.on('response', (r) => { if (r.status() >= 400) note(`answer ${r.status()}: ${r.request().method()} ${r.url()}`); });
+    page.on('response', (r) => { if (r.status() >= 400 || ['fetch', 'xhr'].includes(r.request().resourceType())) note(`answer ${r.status()}: ${r.request().method()} ${r.url()}`); });
+    page.on('request', (r) => unanswered.set(r, page));
+    for (const end of ['requestfinished', 'requestfailed']) page.on(end, (r) => unanswered.delete(r));
+    page.on('close', () => { for (const [r, of] of unanswered) if (of === page) unanswered.delete(r); });
     page.on('dialog', (d) => { note(`dialog: ${d.message()}`); void (d.type() === 'prompt' ? d.accept(p.prompt || d.defaultValue()) : d.accept()); });
     const set = passkeys(ctx, page, p).catch((e) => note(`no passkey in a window: ${e.message}`));
     ready.set(page, set);
@@ -188,7 +192,7 @@ async function step(id, title, needs, run) {
   else {
     const since = Date.now();
     log.length = 0;
-    try { await run(s); s.result = 'PASS'; } catch (e) { s.result = 'FAIL'; s.why = cut(e.message).slice(0, 1500); s.log = log.slice(-40); }
+    try { await run(s); s.result = 'PASS'; } catch (e) { s.result = 'FAIL'; s.why = cut(e.message).slice(0, 1500); s.log = [...log.slice(-40), ...[...unanswered.keys()].map((r) => cut(`no answer yet: ${r.method()} ${r.url()}`).slice(0, 400))]; }
     s.seconds = Math.round((Date.now() - since) / 1000);
     if (now) {
       const shot = await picture(`${id}-${s.result}`);
@@ -425,8 +429,8 @@ async function findNote(p) {
   const row = page().locator('button.note-row').filter({ visible: true });
   await see(row, 'the page in the list of notes', 60_000);
   await wait('the text of the page', async () => {
-    if ((await page().locator('.bn-editor').first().innerText().catch(() => '')).includes(p.note)) return true;
-    for (const r of await row.all()) { await r.click().catch(() => {}); await page().waitForTimeout(1_500); if ((await page().locator('.bn-editor').first().innerText().catch(() => '')).includes(p.note)) return true; }
+    if ((await page().locator('.bn-editor').first().innerText({ timeout: 1_000 }).catch(() => '')).includes(p.note)) return true;
+    for (const r of await row.all()) { await r.click({ timeout: 3_000 }).catch(() => {}); await page().waitForTimeout(1_500); if ((await page().locator('.bn-editor').first().innerText({ timeout: 1_000 }).catch(() => '')).includes(p.note)) return true; }
     return false;
   }, 60_000);
 }
@@ -441,7 +445,11 @@ async function chatWith(other) {
 async function say(text) {
   await (await see(page().getByLabel('Message input'), 'the field for a message')).fill(text);
   await click(page(), 'button', 'Send message');
-  await see(page().getByText(text, { exact: true }), 'the message after it was sent');
+  const row = page().locator('.chat-msg').filter({ hasText: text });
+  await see(row, 'the message in the conversation');
+  // The app itself gives up after two minutes and then says why.
+  await wait('the message without "Sending…"', async () => !(await shown(row.getByText('Sending…'))), 130_000);
+  if (await shown(row.getByRole('button', { name: /retry/i }))) throw new Error(`the message was not sent: ${squash(await row.first().innerText())}`);
 }
 const heard = async (text) => { await see(page().getByText(text, { exact: true }), 'the message of the other person', 60_000); };
 
@@ -503,7 +511,10 @@ async function useApps(p) {
     await again('notes');
     await findNote(p);
   });
-  await step(`${k}.chat`, 'Chat opens and is set up', [`${k}.ready`], () => openApp('chat'));
+  await step(`${k}.chat`, 'Chat opens and is set up', [`${k}.ready`], async () => {
+    await openApp('chat');
+    await page().waitForTimeout(15_000); // Chat looks ready before this browser's keys are published; closed earlier, nobody can write to the person
+  });
   await step(`${k}.vault`, 'Vault: new V2 keys, a login, lock, unlock, sign out, sign in', [`${k}.ready`], env('VAULT', 'yes') === 'no' ? 'there is no Vault here' : async () => {
     Object.assign(p, { item: `Shop ${mark}`, itemUser: `user-${saved.run}-${k}` });
     save();

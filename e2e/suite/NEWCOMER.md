@@ -25,6 +25,8 @@ The trial, the invitation page and Vault come from services outside this reposit
 - Two inboxes **outside** the service that the person can read now: `NEWCOMER_FIRST_CONTACT` gets a
   6-digit code, `NEWCOMER_SECOND_CONTACT` the invitation link. The run asks for each on the terminal;
   with `NEWCOMER_MAILPIT` it reads them from a test mail sink instead.
+  Vault lets in only people whose sign-in address is confirmed: opening the mailed invitation link does
+  that, a link somebody handed over does not. So take real inboxes, never invented addresses.
 - The two names before the @ are free. They are `try-<random>-first` and `-second`, unless
   `NEWCOMER_FIRST_LOCAL` and `NEWCOMER_SECOND_LOCAL` say otherwise.
 - Every app is on for new organizations, and nobody deploys during the run.
@@ -38,7 +40,7 @@ After a FAIL, `NEWCOMER_PARTS=second,together,again` goes on with the same two p
 ## What it leaves behind
 
 - On the service: one organization with two people, their mailboxes and keys, two mails, two chat
-  messages, and for each person a file of 200 KB, an event, a notebook with a page and a login; the
+  messages, and for each person a file of 200 KB, an event, a notebook with a page and a login (with the first keys of their Vault); the
   trial sign-up; rows in the audit logs.
 - In the two outside inboxes: the code, the invitation and any notices about the trial.
 - Here: `artifacts/newcomer-<time>/` without addresses, passwords or keys, and the Docker image
