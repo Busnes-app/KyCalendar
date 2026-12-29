@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
@@ -189,8 +191,28 @@ func TestHostedStopSharing(t *testing.T) {
 	if res := alice.postCalPlan(calID, plan, sealName(keys[2], "Garden")...); res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("a name beside a share: %d", res.StatusCode)
 	}
+	withKey := *plan
+	withKey.CalendarKey = keys[2]
+	if res := alice.postCalPlan(calID, &withKey, sealName(keys[2], "Garden")...); res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a name beside a share that names the key: %d", res.StatusCode)
+	}
 	must("share again", alice.postCalPlan(calID, plan), nil)
 	if got := carol.openMyCalKeysDirect(calID, carol.fetchCalChain(calID, owner, gc, nil, dir), dir); len(got) != 2 {
 		t.Fatalf("back again, the member opens %d keys, want 2", len(got))
+	}
+
+	// An administrator's approval carries no calendar's name.
+	api.SetOrgAdminClaimForTest(srv, env.org, owner, crypto.SHA256Hex([]byte(alice.sess.token)))
+	const root = "/api/e2ee/v1/org/root"
+	for what, c := range map[string]struct {
+		body map[string]any
+		want int
+	}{
+		"with a name": {map[string]any{"sealed_metadata": sealName(keys[2], "Garden")}, http.StatusForbidden},
+		"empty":       {map[string]any{}, http.StatusBadRequest},
+	} {
+		if w := e2eeReq(t, srv, alice.sess, "POST", root, c.body, alice.proof("POST", root)); w.Code != c.want {
+			t.Fatalf("an approval %s: %d %s, want %d", what, w.Code, w.Body, c.want)
+		}
 	}
 }

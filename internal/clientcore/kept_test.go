@@ -396,6 +396,36 @@ func TestKeptFloorHoldsTheAccount(t *testing.T) {
 	}
 }
 
+// A name and a subscription's mark count only under the newest key, although the older one still opens;
+// the calendar opens without them, and its owner names it again.
+func TestNameUnderAReplacedKey(t *testing.T) {
+	p := newPerson(t)
+	a := p.unlock()
+	c := must(a.OpenCollection(p.calendar))(t)
+	old := must(c.Key.SealCalendarMeta(p.org, "Old", FeedMarker))(t)
+	p.calendar.Metadata = old
+	if c = must(a.OpenCollection(p.calendar))(t); must(c.Name())(t) != "Old" || !c.Feed() {
+		t.Fatal("the name and mark don't count under the newest key")
+	}
+	before := p.entry(p.calendar)
+	row := p.rotated(p.calendar, nil)
+	if c = must(a.OpenCollection(row))(t); must(c.Name())(t) != "Old" || !c.Feed() {
+		t.Fatal("a key change lost the name or the mark")
+	}
+	row.Metadata = old
+	c = must(a.OpenCollection(row))(t)
+	if _, _, err := c.Metadata(); !errors.Is(err, ErrDoubted) || must(c.Name())(t) != "" || c.Feed() {
+		t.Fatalf("under a replaced key: %v, feed %v", err, c.Feed())
+	}
+	if _, err := c.ReadItem(before); err != nil {
+		t.Fatalf("an entry under it: %v", err)
+	}
+	row.Metadata = must(c.Rename("New"))(t)
+	if c = must(a.OpenCollection(row))(t); must(c.Name())(t) != "New" || c.Feed() {
+		t.Fatal("the calendar can't be named again")
+	}
+}
+
 // A kept key opens only the calendar and version it was made for.
 func TestKeptKeysMustMatchTheChain(t *testing.T) {
 	p := newPerson(t)
