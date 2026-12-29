@@ -209,8 +209,11 @@ func (in KeyChainIn) judge(g *graph, n *cnode, ps [][32]byte, states map[[32]byt
 		if !in.Authority.served(st.named) {
 			return kState{}, false, fmt.Errorf("%w: named authority head never served", ErrGap)
 		}
-	} else if in.Scope == "group" || (reason != "create" && in.Authority != nil && len(in.Authority.Accepted) > 0) {
-		// Only a calendar with no grant record yet (an unshared personal calendar) names none.
+	} else if in.Scope == "group" || ((reason == "share" || reason == "handover") && in.Authority != nil && len(in.Authority.Accepted) > 0) {
+		// Before its first grant a personal calendar's records name none: record #1, and a new key its
+		// owner made meanwhile. The chains don't say which came first, so such a record stays valid once
+		// there are grants. It gives nobody anything: authority takes it from the owner alone, covers
+		// with nobody but the owner as holder, and none follows a record that names a head (ErrForward).
 		return kState{}, false, fmt.Errorf("%w: a key-version record names its authority head", ErrChain)
 	}
 	for _, p := range ps {

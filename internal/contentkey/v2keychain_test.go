@@ -39,10 +39,36 @@ func TestV2CalendarKeyChain(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	// Once the calendar has grants, every record but record #1 names a grant head, even when
-	// its parent names none.
+	// Once the calendar has grants, a share names a grant head even when its parent names none.
 	noHead := makeChain(t, alice, "a1", chainSpec{seq: 2, version: 1, parents: p(c1), reason: "share", holders: []*person{alice, bob}})
 	refusedWith(t, calChain(in, c1, noHead).Refused, noHead)
+	t.Run("the owner changed the key before the first grant", func(t *testing.T) {
+		r2 := makeChain(t, alice, "a1", chainSpec{seq: 2, version: 2, parents: p(c1), reason: "rotate", key: 2, holders: []*person{alice}})
+		r3 := makeChain(t, alice, "a1", chainSpec{seq: 3, version: 2, parents: p(r2), reason: "share", key: 2, holders: []*person{alice, bob, carol}, head: hp(gr2)})
+		for _, recs := range [][]Record{{c1, r2}, {c1, r2, r3}} {
+			kc := calChain(in, recs...)
+			accepted(t, kc.Refused, recs...)
+			if len(kc.Heads) != 1 || kc.Due || len(kc.Untrusted) != 0 || len(kc.Versions) != 2 {
+				t.Fatalf("%d records: heads %d due %v untrusted %v versions %d", len(recs), len(kc.Heads), kc.Due, kc.Untrusted, len(kc.Versions))
+			}
+		}
+		rotate := func(by *person, dev string, parent Record, seq uint64, holders ...*person) Record {
+			return makeChain(t, by, dev, chainSpec{seq: seq, version: 2, parents: p(parent), reason: "rotate", key: 3, holders: holders})
+		}
+		for name, c := range map[string]struct {
+			before []Record
+			r      Record
+		}{
+			"by somebody else":              {[]Record{c1}, rotate(bob, "b1", c1, 2, alice)},
+			"with somebody else as holder":  {[]Record{c1}, rotate(alice, "a1", c1, 2, alice, bob)},
+			"after a record with a head":    {[]Record{c1, c2}, rotate(alice, "a1", c2, 3, alice)},
+			"without the owner as a holder": {[]Record{c1}, rotate(alice, "a1", c1, 2, bob)},
+		} {
+			if calChain(in, append(c.before, c.r)...).Refused[c.r.Hash()] == nil {
+				t.Errorf("a new key that names no grant head, %s: accepted", name)
+			}
+		}
+	})
 	t.Run("web enrollment: record #1 by the owner's identity key", func(t *testing.T) {
 		c1id := makeChain(t, alice, "", chainSpec{seq: 1, version: 1, reason: "create", holders: []*person{alice}})
 		accepted(t, calChain(in, c1id).Refused, c1id)

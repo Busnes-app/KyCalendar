@@ -1,0 +1,7 @@
+Fixed
+
+- A personal calendar whose key was changed before it was first shared opens again after it is shared. Clients
+  of an earlier version still refuse such a calendar. No migration.
+- Hosted web app and sync clients: a client's write of an entry can no longer add or change the parts only the
+  server makes (a subscription's entries, a meeting's link, a booking); it may keep them as they are or leave
+  them out. Another write is answered 400 `invalid_parts` and nothing is saved. No migration.

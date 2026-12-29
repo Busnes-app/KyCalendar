@@ -426,6 +426,7 @@ type putOpts struct {
 	exclusiveOrg       bool
 	countMessages      bool // the messages count against their sender's byte limit, as SubmitSealedOutbox's do
 	refuseGuests       bool // delete: ErrEventHasGuests for a meeting or its mark, a booking aside
+	serverParts        bool // the parts are the server's own, checked by the caller (storedOrOwnParts)
 }
 
 // sharedEvent reports whether data is a meeting or the mark of one. What doesn't decode is treated
@@ -646,7 +647,7 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 				return false, err
 			}
 		}
-		stored, err = c.sealV2ForWriteFromRow(ctx, tx, o, prev, rotReq, maxKeyVer)
+		stored, err = c.sealV2ForWriteFromRow(ctx, tx, o, prev, rotReq, maxKeyVer, opts.serverParts)
 	} else {
 		stored = sealedWrite{data: o.Data}
 	}
