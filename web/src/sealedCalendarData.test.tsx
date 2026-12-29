@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { eventView, sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
-import { confirmMember, createCollection, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { changeAccess, confirmMember, createCollection, finishAccess, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { deletePersonalObject, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
 import { secureFetch } from './api';
 import type { EventBody } from './calendarApi';
 import { calendarCrypto } from './calendarWasm';
 import type { CalendarSession } from './calendarSession';
 
-vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), listedCalendars: vi.fn(), otherCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn(),
+vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), listedCalendars: vi.fn(), otherCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn(), finishAccess: vi.fn(async () => {}), changeAccess: vi.fn(), calendarMembers: vi.fn(async () => []),
   closedName: (shared: boolean) => (shared ? 'Closed, shared' : 'Closed') }));
 vi.mock('./personalItems', () => ({
   syncPersonalItems: vi.fn(), putPersonalObject: vi.fn(), deletePersonalObject: vi.fn(), encodeBase64: () => 'TUVUQQ==',
@@ -185,6 +185,52 @@ it('offers sharing on an owned collection and the key-change review on a closed 
 });
 
 const theirs: PersonalCalendar = { ...work, id: 'theirs', name: 'Garden', shared: { owner: 'ann@example.test' } };
+
+it('finishes an interrupted stop once, without holding up the list, then has the page read again', async () => {
+  const due: PersonalCalendar = { ...work, readOnly: true, due: true, unfinished: true };
+  vi.mocked(personalCalendars).mockResolvedValue([due]);
+  let finish!: () => void;
+  vi.mocked(finishAccess).mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+  const s = session();
+  const data = sealedCalendarData(s);
+  const told = vi.fn();
+  data.onLate!(told);
+  // The list is there while the key change is still under way.
+  expect((await data.listCalendars()).map((r) => r.role)).toEqual(['reader']);
+  expect(finishAccess).toHaveBeenCalledExactlyOnceWith(s, due);
+  await data.listCalendars();
+  expect(finishAccess).toHaveBeenCalledOnce();
+  expect(told).not.toHaveBeenCalled();
+  vi.mocked(personalCalendars).mockResolvedValue([work]);
+  finish();
+  await waitFor(() => expect(told).toHaveBeenCalled());
+  expect((await data.listCalendars()).map((r) => r.role)).toEqual(['owner']);
+  // Opened again later, it is tried again; refused, it stays view only, says so, and is left alone.
+  vi.mocked(personalCalendars).mockResolvedValue([due]);
+  vi.mocked(finishAccess).mockRejectedValue(new Error('refused'));
+  await data.listCalendars();
+  const [row] = await data.listCalendars();
+  expect(finishAccess).toHaveBeenCalledTimes(2);
+  expect(row.role).toBe('reader');
+  const { RowNote } = data;
+  render(<>{RowNote && <RowNote calendar={row} onChanged={() => {}} />}</>);
+  expect(screen.getByRole('status').textContent).toMatch(/until its new key is saved/);
+});
+
+it('offers to stop sharing with a member whose key changed', async () => {
+  vi.stubGlobal('confirm', () => true);
+  const shut: PersonalCalendar = { ...work, unreadable: true, readOnly: true, changedMembers: [{ account: 'usr_bob', email: 'bob@example.test', safetyNumber: '1', head: 'a' }] };
+  vi.mocked(personalCalendars).mockResolvedValue([shut]);
+  const { RowNote, listCalendars } = sealedCalendarData(session());
+  const [row] = await listCalendars();
+  const changed = vi.fn();
+  render(<>{RowNote && <RowNote calendar={row} onChanged={changed} />}</>);
+  fireEvent.click(screen.getByRole('button', { name: 'Review key change' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Stop sharing with bob@example.test' }));
+  await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+  expect(changeAccess).toHaveBeenCalledExactlyOnceWith(expect.anything(), shut, 'usr_bob', '');
+  vi.unstubAllGlobals();
+});
 
 it('offers no sharing while sharing cannot be stopped', async () => {
   sharing.SHARING = false;
@@ -710,7 +756,7 @@ it('says why a calendar whose key must be replaced is view only, and offers no n
   expect(rows.map((r) => r.role)).toEqual(['reader', 'reader', 'reader']);
   const { RowNote } = data;
   render(<>{rows.map((r) => <div key={r.id} data-testid="note">{RowNote && <RowNote calendar={r} onChanged={() => {}} />}</div>)}</>);
-  const own = 'View only until its encryption key is replaced.';
+  const own = 'View only until its new key is saved. Reload the page to try again.';
   expect(screen.getAllByTestId('note').map((e) => e.textContent)).toEqual([own, own, 'From ann@example.test · view only until its encryption key is replaced']);
   for (const { id } of rows) await expect(data.patchCalendar!(id, { name: 'Job' })).rejects.toThrow(/read-only/);
   expect(calendarCrypto.sealPersonalMetadata).not.toHaveBeenCalled();

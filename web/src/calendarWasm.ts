@@ -106,6 +106,9 @@ export type ParsedImport = { rows: ImportRow[]; skipped: { row: number; reason: 
 
 /** `newEmail`: the address their new key claims, when it isn't the one accepted before (`email`). */
 export interface ChangedMember { account: string; email: string; newEmail?: string; safetyNumber: string; head: string }
+/** Somebody the user shares a calendar of their own with. `email` is the address accepted for them, '' while
+ * none is; `waiting`: they were not given its newest key yet. */
+export interface CalendarMember { account: string; email: string; role: string; waiting: boolean }
 export interface ShareStep { path: string; body: string; proof: string }
 type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true; safetyNumber?: string; head?: string; steps?: undefined };
 export type ShareResult = NoSteps | { blocked?: undefined; full?: undefined; downgrade?: undefined; mismatch?: undefined; safetyNumber: string; steps: ShareStep[] };
@@ -129,12 +132,14 @@ interface Exports extends GuestExports {
   newPersonalTask(snapshot: Uint8Array, item: Uint8Array, body: Uint8Array): Result<SealedWrite>;
   editPersonalTask(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
-  personalMetadata(snapshot: Uint8Array): Result<{ name: string; due: boolean; version: number }>;
+  personalMetadata(snapshot: Uint8Array): Result<{ name: string; due: boolean; unfinished: boolean; version: number }>;
   sharedMetadata(snapshot: Uint8Array): Result<SharedMetadata>;
   chainOwner(chain: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
+  changeAccess(request: Uint8Array): Result<{ steps: ShareStep[] }>;
+  calendarMembers(request: Uint8Array): Result<CalendarMember[]>;
   writeProof(request: Uint8Array): Result<string>;
-  grantTargets(grants: Uint8Array): Result<string>;
+  grantTargets(grants: Uint8Array, chain: Uint8Array): Result<string>;
   loadPins(pins: Uint8Array): Result<boolean>;
   contactStatus(contacts: Uint8Array): Result<ChangedMember[]>;
   newSharedOwner(snapshot: Uint8Array): Result<ChangedMember | null>;
@@ -260,11 +265,13 @@ export const calendarCrypto = {
   chainOwner: (chain: string[]) => invoke(wasm => wasm.chainOwner(json(chain))),
   confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),
+  changeAccess: (request: object) => invoke(wasm => wasm.changeAccess(json(request))),
+  calendarMembers: (request: object) => invoke(wasm => wasm.calendarMembers(json(request))),
   writeProof: (request: object) => invoke(wasm => wasm.writeProof(json(request))),
   loadPins: (pins: object[]) => invoke(wasm => wasm.loadPins(json(pins))),
   contactStatus: (contacts: object) => invoke(wasm => wasm.contactStatus(json(contacts))),
   newSharedOwner: (snapshot: object) => invoke(wasm => wasm.newSharedOwner(json(snapshot))),
-  grantTargets: (grants: string[]) => invoke(wasm => wasm.grantTargets(utf8.encode(JSON.stringify(grants))))
+  grantTargets: (grants: string[], chain: string[]) => invoke(wasm => wasm.grantTargets(json(grants), json(chain)))
     .then(ids => ids ? ids.split('\n') : []),
   enrollmentIdentity: (identity: Uint8Array) => invoke(wasm => wasm.enrollmentIdentity(identity)),
   enrollmentRequest: (scope: object, payload: Uint8Array, identity: Uint8Array, wrapped: Uint8Array, cap: Uint8Array) =>

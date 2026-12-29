@@ -65,6 +65,11 @@ button.kc-answer[aria-pressed='true'] { border-color: var(--accent); background:
   .kc-people li.kc-guest > .kc-guest-act:has(button + button) { grid-column: 1 / -1; grid-row: auto; justify-self: start; } /* two buttons go under the person */
 }
 .kc-guest [data-late] { font-weight: 600; color: var(--ink-strong); }
+/* Whom a calendar is shared with: the whole address on its own line, then what can be changed. */
+.kc-members { list-style: none; padding: 0; }
+.kc-members li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ky-space-2); padding: var(--ky-space-2) 0; border-bottom: 1px solid var(--line); }
+.kc-members li > span { flex-basis: 100%; overflow-wrap: anywhere; }
+.kc-members select { flex: 1 1 8rem; width: auto; }
 .kc-guests { display: grid; gap: var(--ky-space-2); }
 .kc-guests > label { margin-top: var(--ky-space-2); font-size: var(--ky-type-meta); font-weight: 600; color: var(--ink-strong); }
 .kc-late, .kc-compare { display: grid; gap: var(--ky-space-2); justify-items: start; padding: var(--ky-space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow-wrap: anywhere; }

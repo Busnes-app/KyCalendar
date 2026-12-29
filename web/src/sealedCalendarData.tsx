@@ -7,7 +7,7 @@ import type { TasksData } from './tasksData';
 import type { Status, Task, TaskBody } from './tasksApi';
 import { filterTasks } from './taskFilter';
 import type { CalendarData, Late } from './calendarData';
-import { closedName, createCollection, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { closedName, createCollection, finishAccess, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
@@ -17,6 +17,7 @@ import { wipe, type CalendarExport, type ExportedCalendar } from './calendarExpo
 import { Modal } from './components/ui';
 import { ShareCalendar } from './pages/ShareCalendar';
 import { ConfirmKeyChange } from './pages/ConfirmKeyChange';
+import { StopSharing } from './pages/SharedWith';
 import { AcceptOwner } from './pages/AcceptOwner';
 import { guestParts } from './components/Guests';
 import { guestsData } from './guestsData';
@@ -219,6 +220,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const missing = new Set<string>(), reading = new Set<string>(), crowded = new Set<string>();
   // Calendars with an entry that doesn't open, whose keys nobody could be asked for again.
   const unchecked = new Set<string>();
+  // The user's own whose unfinished key change was tried since it was last seen done.
+  const tried = new Set<string>();
 
   const listeners = new Set<(what: Late) => void>();
   const telling = new Set<Late>();
@@ -373,13 +376,13 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   const checks = setInterval(whenVisible, sharedCheck);
   signal.addEventListener('abort', () => {
     clearInterval(checks);
-    for (const kept of [good, syncs, waiting, missing, reading, crowded, unchecked, newest]) kept.clear();
+    for (const kept of [good, syncs, waiting, missing, reading, crowded, unchecked, newest, tried]) kept.clear();
     collections = [];
     unopened = 0;
     listed = othersListed = pendingCreate = pendingSubscribe = undefined;
   }, { once: true });
 
-  function RowActions({ calendar }: { calendar: CalendarInfo; onChanged: () => void }) {
+  function RowActions({ calendar, onChanged }: { calendar: CalendarInfo; onChanged: () => void }) {
     const [open, setOpen] = useState(false);
     const c = find(calendar.id);
     if (!SHARING || !c || c.unreadable || c.readOnly || c.shared) return null;
@@ -390,7 +393,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         </button>
         {open && createPortal(
           <Modal title={`Share ${calendar.name}`} closable onClose={() => setOpen(false)}>
-            <ShareCalendar calendar={c} session={session} />
+            <ShareCalendar calendar={c} session={session} onMembersChanged={onChanged} />
           </Modal>,
           document.body,
         )}
@@ -403,12 +406,13 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   // someone new stays closed until the user accepts them.
   function RowNote({ calendar, onChanged }: { calendar: CalendarInfo; onChanged: () => void }) {
     const [open, setOpen] = useState(false);
+    const [stopped, setStopped] = useState<string>();
     const c = find(calendar.id);
     if (c?.shared && !c.unreadable && reading.has(c.id) && !good.has(c.id)) return <div className="kc-sub"><span role="status">Still loading…</span></div>;
     if (c?.shared && crowded.has(c.id)) return <div className="kc-sub"><span role="status">Holds too much to show here. Choose a shorter range.</span></div>;
     if (c?.shared && missing.has(c.id)) return <div className="kc-sub"><span role="status">Can't be read right now.{good.has(c.id) ? ' This is how it was last read.' : ''}</span></div>;
     if (!c?.unreadable) return c?.shared ? <div className="kc-sub"><span>From <bdi>{c.shared.owner}</bdi>{c.due ? ' · view only until its encryption key is replaced' : c.readOnly ? ' · view only' : ''}</span></div>
-      : c?.due ? <div className="kc-sub"><span role="status">View only until its encryption key is replaced.</span></div> : null;
+      : c?.due ? <div className="kc-sub"><span role="status">View only until its new key is saved. Reload the page to try again.</span></div> : null;
     if (c.newOwner) {
       const owner = c.newOwner;
       return (
@@ -443,9 +447,15 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         {open && createPortal(
           <Modal title={c.shared ? "The owner's key changed" : "A member's key changed"} closable onClose={() => setOpen(false)}>
             {changed.map((m) => (
-              <ConfirmKeyChange key={m.account} session={session} member={m.account} head={m.head} name={shownText(m.email || m.account)}
-                newAddress={m.newEmail} safetyNumber={m.safetyNumber} onConfirmed={() => { setOpen(false); onChanged(); }} />
+              <div key={m.account} className="stack">
+                <ConfirmKeyChange session={session} member={m.account} head={m.head} name={shownText(m.email || m.account)}
+                  newAddress={m.newEmail} safetyNumber={m.safetyNumber} onConfirmed={() => { setOpen(false); onChanged(); }} />
+                {!c.shared && <div><p>Or stop sharing this calendar with them:</p>
+                  <StopSharing calendar={c} session={session} account={m.account} who={shownText(m.email || m.account)}
+                    onDone={(error) => { setStopped(error); if (!error) setOpen(false); onChanged(); }} /></div>}
+              </div>
             ))}
+            {stopped && <p role="alert">{stopped}</p>}
           </Modal>,
           document.body,
         )}
@@ -523,6 +533,16 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   function readAgain() {
     tell('calendars');
     tell('items');
+  }
+
+  /** Finishes what an interrupted stop or share left open in the user's own calendars, once each. Refused, one
+   * stays as it is: another tab may have finished it, which the next listing shows. */
+  async function finishOpen() {
+    for (const c of collections) if (!c.shared && !c.unreadable && !c.unfinished) tried.delete(c.id);
+    const open = collections.filter((c) => c.unfinished && !c.unreadable && !tried.has(c.id));
+    for (const c of open) tried.add(c.id);
+    for (const c of open) await finishAccess(session, c).catch(() => signal.throwIfAborted());
+    if (open.length > 0) readAgain();
   }
 
   // A create whose answer was lost is sent again under the same UID, so a retry never adds the
@@ -722,6 +742,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         arrange('theirs', n, rows.filter((c) => c.shared));
         if (JSON.stringify(collections, withoutHead) !== before) changed();
       })));
+      void finishOpen().catch(() => undefined); // only the end of the session throws
       const colors = savedColors();
       const subs = collections.some((c) => c.subscribed && !c.shared) ? await subscriptions() : new Map<string, SubscriptionInfo>();
       return collections.map((c) => toCalendarInfo(c, colors, subs.get(c.id)));

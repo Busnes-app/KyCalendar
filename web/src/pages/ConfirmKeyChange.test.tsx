@@ -4,7 +4,7 @@ import { ShareCalendar } from './ShareCalendar';
 import { confirmMember, shareCalendar, type PersonalCalendar } from '../calendarAccount';
 import type { CalendarSession } from '../calendarSession';
 
-vi.mock('../calendarAccount', () => ({ shareCalendar: vi.fn(), confirmMember: vi.fn() }));
+vi.mock('../calendarAccount', () => ({ shareCalendar: vi.fn(), confirmMember: vi.fn(), calendarMembers: vi.fn(async () => []) }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 const calendar = { id: 'cal-1', name: 'Work' } as PersonalCalendar;
 const session = { lifetime: new AbortController() } as unknown as CalendarSession;
@@ -28,7 +28,7 @@ it('a blocked share offers to confirm the new key, then shares', async () => {
   expect(screen.getByLabelText('Access').matches(':disabled')).toBe(true);
   finish();
   await waitFor(() => expect(screen.getByText(/^Shared\./)).toBeTruthy());
-  expect(changed).toHaveBeenCalledOnce();
+  expect(changed).toHaveBeenCalledTimes(2); // the confirmation, then the share
   expect(confirmMember).toHaveBeenCalledWith(session, 'usr_bob', 'ab12', { address: undefined });
   expect(shareCalendar).toHaveBeenCalledTimes(2);
 });
