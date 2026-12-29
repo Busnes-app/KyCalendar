@@ -38,6 +38,22 @@ type Grants struct {
 	Rosters map[string]*AuthChain // verified roster chains by group ID
 }
 
+// GrantTargets lists, sorted, the targets of one kind the single-headed grant chain covers now.
+func (c *AuthChain) GrantTargets(kind string) []string {
+	if c == nil {
+		return nil
+	}
+	st, _ := c.State()
+	var ids []string
+	for key := range st {
+		if k, id := splitGrantKey(key); k == kind {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 // emptiedBetween reports whether any accepted record strictly after from and at or before to
 // had an empty state (EE21, round 17 Opus M-3).
 func (c *AuthChain) emptiedBetween(from, to [32]byte) bool {
