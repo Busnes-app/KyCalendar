@@ -238,7 +238,7 @@ func TestBookingOpensForItsHost(t *testing.T) {
 	b := newP6Booking(t)
 	v := newVisitor()
 	p := b.page(v)
-	_, sec, id, confirm := b.hold(v, p, p.Slots[0].Start)
+	_, sec, id, confirm := b.hold(v, p, lasting(t, p.Slots)[0].Start)
 	b.rotate(b.alice, b.alice, b.calID)
 	if rec := b.visit(v, "POST", "/api/book/confirm", map[string]string{"id": id, "token": confirm}); rec.Code != http.StatusOK {
 		t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
@@ -256,7 +256,7 @@ func TestBookingOpensForItsHost(t *testing.T) {
 		Copy  []byte `json:"copy"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &mv)
-	to := p.Slots[2].Start
+	to := lasting(t, p.Slots)[1].Start
 	if rec := b.visit(v, "POST", "/api/book/manage/reschedule", map[string]any{"id": sec.UID, "token": sec.Token, "start": to,
 		"mail": must2(remail(b, mv.OrgID, sec.Link, mv.Copy)), "mail_key_version": 3}); rec.Code != http.StatusOK {
 		t.Fatalf("reschedule: %d %s", rec.Code, rec.Body.String())
