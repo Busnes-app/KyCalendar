@@ -567,7 +567,7 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 	}
 
 	if opts.phone != nil {
-		if err := c.checkPhoneWriter(ctx, tx, *opts.phone, o.CalendarID); err != nil {
+		if err := c.checkPhoneWriter(ctx, tx, calOrg, *opts.phone, o.CalendarID); err != nil {
 			return false, err
 		}
 	}
@@ -929,7 +929,7 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 		}
 	}
 	if opts.phone != nil {
-		if err := c.checkPhoneWriter(ctx, tx, *opts.phone, calendarID); err != nil {
+		if err := c.checkPhoneWriter(ctx, tx, calOrg, *opts.phone, calendarID); err != nil {
 			return err
 		}
 	}

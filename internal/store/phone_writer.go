@@ -38,6 +38,13 @@ type PhoneWriteAuth struct {
 	Verified                        AccountAuthState // only its chain heads are read
 }
 
+// PhoneBase is the one version of an entry a phone's write replaces or deletes. The zero value is none: the
+// write makes the entry.
+type PhoneBase struct {
+	ETag         string
+	PartsVersion int64
+}
+
 func (e *e2eeStore) PhoneWriterOf(ctx context.Context, sessionID string) (*PhoneWriter, error) {
 	var key string
 	var w PhoneWriter
@@ -62,13 +69,8 @@ func (e *e2eeStore) RegisterPhoneWriter(ctx context.Context, org OrgID, by Phone
 	if err := e.store.lockKeyShared(ctx, tx, orgLockKey(org)); err != nil {
 		return err
 	}
-	var live bool
-	if err := tx.QueryRowContext(ctx, e.q(`SELECT EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
-WHERE s.token_hash = ? AND s.native AND u.id = ? AND u.org_id = ?)`), by.SessionID, by.UserID, org).Scan(&live); err != nil {
+	if err := e.store.lockPhoneSession(ctx, tx, org, by); err != nil {
 		return err
-	}
-	if !live {
-		return ErrPhoneWriterInactive
 	}
 	if err := checkPhoneSigner(ctx, tx, e.q, by); err != nil {
 		return err
@@ -88,16 +90,42 @@ VALUES (?, ?, ?, ?) ON CONFLICT (session_id) DO NOTHING`), by.SessionID, key, by
 	return tx.Commit()
 }
 
-func (e *e2eeStore) PutPhoneObject(ctx context.Context, org OrgID, by PhoneWriteAuth, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (bool, error) {
+// lockPhoneSession is ErrPhoneWriterInactive unless by's person is active and their native session still
+// lives, and holds both until the commit: whatever ends one of them comes before the write or waits for it.
+// The person's row goes first, as wherever sign-ins are ended.
+func (s *SQLStore) lockPhoneSession(ctx context.Context, tx *sql.Tx, org OrgID, by PhoneWriteAuth) error {
+	lock := ""
+	if s.driver == "postgres" {
+		lock = " FOR SHARE"
+	}
+	now := time.Now().UTC()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`SELECT 1 FROM users WHERE id = ? AND org_id = ? AND status = 'active'`, []any{by.UserID, org}},
+		{`SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND native AND expires_at > ? AND hard_expires_at > ?`, []any{by.SessionID, by.UserID, now, now}},
+	} {
+		var one int
+		if err := tx.QueryRowContext(ctx, s.rebind(q.sql+lock), q.args...).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+			return ErrPhoneWriterInactive
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *e2eeStore) PutPhoneObject(ctx context.Context, org OrgID, by PhoneWriteAuth, o *CalendarObject, base PhoneBase, lim OwnerLimits) (bool, error) {
 	if o.Meeting != nil || o.FoldInboxID != "" || !ownParts(o.Sealed) {
 		return false, ErrPhoneWriterScope
 	}
 	o.RefuseGuests = true
-	return e.putSealedObject(ctx, org, o, ifMatch, ifNoneMatch, lim, putOpts{expectPartsVersion: expectPartsVersion, phone: &by})
+	return e.putSealedObject(ctx, org, o, base.ETag, base.ETag == "", lim, putOpts{expectPartsVersion: &base.PartsVersion, phone: &by})
 }
 
-func (e *e2eeStore) DeletePhoneObject(ctx context.Context, org OrgID, by PhoneWriteAuth, calendarID, name, ifMatch string, expectPartsVersion *int64) error {
-	return e.deleteSealedObject(ctx, org, calendarID, name, ifMatch, putOpts{expectPartsVersion: expectPartsVersion, phone: &by})
+func (e *e2eeStore) DeletePhoneObject(ctx context.Context, org OrgID, by PhoneWriteAuth, calendarID, name string, base PhoneBase) error {
+	return e.deleteSealedObject(ctx, org, calendarID, name, base.ETag, putOpts{expectPartsVersion: &base.PartsVersion, phone: &by})
 }
 
 // ownParts reports whether every part of sealed is one a client sealed under the calendar's own key: no
@@ -111,7 +139,7 @@ func ownParts(sealed []byte) bool {
 
 // checkPhoneSigner is ErrPhoneWriterInactive once by's web device is revoked, and ErrPhoneWriterMoved when
 // the account's chains are no longer those the proof was verified against. The caller holds the org lock,
-// which every chain append takes exclusively.
+// which every chain append and MarkDeviceRevoked take exclusively.
 func checkPhoneSigner(ctx context.Context, tx *sql.Tx, q func(string) string, by PhoneWriteAuth) error {
 	var revoked bool
 	var bundle, device []byte
@@ -132,10 +160,12 @@ func checkPhoneSigner(ctx context.Context, tx *sql.Tx, q func(string) string, by
 
 // checkPhoneWriter holds a phone's write to a calendar of its own person that nobody else ever could read,
 // under the org lock that a share, a stop of one and a device change take exclusively.
-func (c *calendarStore) checkPhoneWriter(ctx context.Context, tx *sql.Tx, by PhoneWriteAuth, calendarID string) error {
+func (c *calendarStore) checkPhoneWriter(ctx context.Context, tx *sql.Tx, org OrgID, by PhoneWriteAuth, calendarID string) error {
+	if err := c.store.lockPhoneSession(ctx, tx, org, by); err != nil {
+		return err
+	}
 	var registered bool
-	if err := tx.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM native_phone_writers w JOIN sessions s ON s.token_hash = w.session_id
-WHERE w.session_id = ? AND s.native AND s.user_id = ? AND w.signer_device = ?)`), by.SessionID, by.UserID, by.SignerDevice).Scan(&registered); err != nil {
+	if err := tx.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM native_phone_writers WHERE session_id = ? AND signer_device = ?)`), by.SessionID, by.SignerDevice).Scan(&registered); err != nil {
 		return err
 	}
 	if !registered {

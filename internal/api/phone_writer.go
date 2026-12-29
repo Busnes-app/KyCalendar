@@ -148,6 +148,24 @@ func webSignerActive(acct *cachedAcctChains, deviceID string) bool {
 	return acct != nil && acct.pubKeys[deviceID] != nil && acct.devices.Devices[deviceID].Kind == contentkey.ClientWebKeyring
 }
 
+// phoneBase reads which version of the entry a phone's write is for; false unless it names exactly one: a new
+// entry with If-None-Match: * and parts version 0, a stored one with its own ETag and parts version.
+func phoneBase(r *http.Request, partsVersion *int64) (store.PhoneBase, bool) {
+	match, none := r.Header.Values("If-Match"), r.Header.Values("If-None-Match")
+	switch {
+	case partsVersion == nil:
+	case len(match) == 0 && len(none) == 1 && none[0] == "*" && *partsVersion == 0:
+		return store.PhoneBase{}, true
+	case len(none) == 0 && len(match) == 1 && match[0] != "" && match[0] != "*" && *partsVersion > 0:
+		return store.PhoneBase{ETag: match[0], PartsVersion: *partsVersion}, true
+	}
+	return store.PhoneBase{}, false
+}
+
+func (s *Server) phoneBaseRequired(w http.ResponseWriter) {
+	s.writeJSON(w, http.StatusPreconditionRequired, map[string]string{"error": "The request must name the version it changes", "code": "precondition_required"})
+}
+
 // decodePhonePut reads what a phone may send with an entry, and nothing beside it: a field this server
 // gives a meaning to later isn't in what the phone's key was allowed.
 func decodePhonePut(r *http.Request, req *e2eePutObjectRequest) bool {

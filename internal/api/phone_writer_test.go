@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -150,14 +151,14 @@ func (p *phone) write(method, path, body string, headers map[string]string) *htt
 }
 
 // delete goes to the store past the handler, as the phone's verified write.
-func (p *phone) delete(calID, name, etag string) error {
+func (p *phone) delete(calID, name string, base store.PhoneBase) error {
 	p.w.t.Helper()
 	st, err := p.w.st.E2EE().AccountAuthState(p.w.ctx, p.w.env.org, p.c.user.ID, p.c.dev.DeviceID)
 	if err != nil {
 		p.w.t.Fatal(err)
 	}
 	by := store.PhoneWriteAuth{SessionID: p.hash, UserID: p.c.user.ID, SignerDevice: p.c.dev.DeviceID, Verified: st}
-	return p.w.st.E2EE().DeletePhoneObject(p.w.ctx, p.w.env.org, by, calID, name, etag, nil)
+	return p.w.st.E2EE().DeletePhoneObject(p.w.ctx, p.w.env.org, by, calID, name, base)
 }
 
 func wantCode(t *testing.T, what string, rec *httptest.ResponseRecorder, status int, code string) {
@@ -175,10 +176,28 @@ func objectPath(calID, name string) string {
 	return "/api/e2ee/v1/calendars/" + calID + "/objects/" + name
 }
 
-func (w *p6World) eventBody(key *contentkey.CalendarKey, uid, title string) string {
+// eventBody makes an entry, or changes one that has partsVersion.
+func (w *p6World) eventBody(key *contentkey.CalendarKey, uid, title string, partsVersion int64) string {
 	w.t.Helper()
 	skel, sealed := sealEvent(w.t, string(w.env.org), key, uid, title)
-	return jsonOf(w.t, map[string]any{"skeleton": skel, "sealed": sealed})
+	return jsonOf(w.t, map[string]any{"skeleton": skel, "sealed": sealed, "expect_parts_version": partsVersion})
+}
+
+// baseOf is the version a write's answer names.
+func baseOf(t *testing.T, rec *httptest.ResponseRecorder) store.PhoneBase {
+	t.Helper()
+	var got struct {
+		ETag  string `json:"etag"`
+		Parts int64  `json:"parts_version"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.ETag == "" || got.Parts == 0 {
+		t.Fatalf("no version in %s: %v", rec.Body.String(), err)
+	}
+	return store.PhoneBase{ETag: got.ETag, PartsVersion: got.Parts}
+}
+
+func deletePath(path string, b store.PhoneBase) string {
+	return path + "?expect_parts_version=" + strconv.FormatInt(b.PartsVersion, 10)
 }
 
 var newEntry = map[string]string{"If-None-Match": "*"}
@@ -190,20 +209,27 @@ func TestPhoneWriterWritesItsOwnCalendar(t *testing.T) {
 	p := w.newPhone(w.alice, 0)
 	path := objectPath(calID, "e1.ics")
 
-	wantCode(t, "before the registration", p.write("PUT", path, w.eventBody(key, "e1", "one"), newEntry), http.StatusForbidden, "phone_writer_inactive")
+	wantCode(t, "before the registration", p.write("PUT", path, w.eventBody(key, "e1", "one", 0), newEntry), http.StatusForbidden, "phone_writer_inactive")
 	reg := p.registration(nil)
 	wantCode(t, "register", p.register(reg), http.StatusOK, "")
 	wantCode(t, "the same registration again", p.register(reg), http.StatusOK, "")
 
-	created := p.write("PUT", path, w.eventBody(key, "e1", "one"), newEntry)
+	created := p.write("PUT", path, w.eventBody(key, "e1", "one", 0), newEntry)
 	wantCode(t, "create", created, http.StatusCreated, "")
-	etag := created.Header().Get("ETag")
-	wantCode(t, "create it twice", p.write("PUT", path, w.eventBody(key, "e1", "one"), newEntry), http.StatusPreconditionFailed, "conflict")
-	changed := p.write("PUT", path, w.eventBody(key, "e1", "two"), map[string]string{"If-Match": etag})
+	first := baseOf(t, created)
+	if created.Header().Get("ETag") != first.ETag {
+		t.Fatalf("ETag %q, body %q", created.Header().Get("ETag"), first.ETag)
+	}
+	etag := first.ETag
+	wantCode(t, "create it twice", p.write("PUT", path, w.eventBody(key, "e1", "one", 0), newEntry), http.StatusPreconditionFailed, "conflict")
+	changed := p.write("PUT", path, w.eventBody(key, "e1", "two", first.PartsVersion), map[string]string{"If-Match": etag})
 	wantCode(t, "change", changed, http.StatusOK, "")
-	wantCode(t, "change an old copy", p.write("PUT", path, w.eventBody(key, "e1", "three"), map[string]string{"If-Match": etag}), http.StatusPreconditionFailed, "conflict")
-	wantCode(t, "delete an old copy", p.write("DELETE", path+"?expect_parts_version=0", "", map[string]string{"If-Match": etag}), http.StatusPreconditionFailed, "conflict")
-	wantCode(t, "delete", p.write("DELETE", path, "", map[string]string{"If-Match": changed.Header().Get("ETag")}), http.StatusNoContent, "")
+	now := baseOf(t, changed)
+	wantCode(t, "change an old copy", p.write("PUT", path, w.eventBody(key, "e1", "three", now.PartsVersion), map[string]string{"If-Match": etag}), http.StatusPreconditionFailed, "conflict")
+	wantCode(t, "change old parts", p.write("PUT", path, w.eventBody(key, "e1", "three", now.PartsVersion+1), map[string]string{"If-Match": now.ETag}), http.StatusPreconditionFailed, "conflict")
+	wantCode(t, "delete an old copy", p.write("DELETE", deletePath(path, now), "", map[string]string{"If-Match": etag}), http.StatusPreconditionFailed, "conflict")
+	wantCode(t, "delete old parts", p.write("DELETE", path+"?expect_parts_version=99", "", map[string]string{"If-Match": now.ETag}), http.StatusPreconditionFailed, "conflict")
+	wantCode(t, "delete", p.write("DELETE", deletePath(path, now), "", map[string]string{"If-Match": now.ETag}), http.StatusNoContent, "")
 	if n := len(w.objects(calID)); n != 0 {
 		t.Fatalf("%d entries left", n)
 	}
@@ -289,7 +315,7 @@ func TestPhoneWriteProofCoversTheRequest(t *testing.T) {
 	key := w.createFeedCalendar(w.alice, calID, "Mine", "")
 	p := w.newPhone(w.alice, 0)
 	p.mustRegister()
-	path, body := objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one")
+	path, body := objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one", 0)
 	for name, edit := range map[string]func(*contentkey.PhoneWrite){
 		"org":           func(m *contentkey.PhoneWrite) { m.Org = "org-b" },
 		"account":       func(m *contentkey.PhoneWrite) { m.Account = w.bob.user.ID },
@@ -346,7 +372,7 @@ func TestPhoneWriteProofOpensNothingElse(t *testing.T) {
 	if n < 20 {
 		t.Fatalf("only %d routes tried", n)
 	}
-	path, body := objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one")
+	path, body := objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one", 0)
 	proof := p.proof("PUT", path, body, newEntry, nil)
 	rec := e2eeReq(t, w.srv, w.alice.sess, "PUT", path, body, map[string]string{"If-None-Match": "*", api.HeaderPhoneWriterProof: proof})
 	wantCode(t, "a browser session", rec, http.StatusForbidden, "phone_writer_scope")
@@ -363,7 +389,7 @@ func TestPhoneWriterWritesTasks(t *testing.T) {
 	key := w.createFeedCalendar(w.alice, calID, "Mine", "")
 	p := w.newPhone(w.alice, 0)
 	p.mustRegister()
-	task := func(status string) string {
+	task := func(status string, partsVersion int64) string {
 		skel, base, err := skeleton.SplitV2([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VTODO\r\nUID:t1\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:Buy milk\r\nSTATUS:"+status+"\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"), skeleton.Holder)
 		if err != nil {
 			t.Fatal(err)
@@ -380,14 +406,16 @@ func TestPhoneWriterWritesTasks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return jsonOf(t, map[string]any{"skeleton": string(skel), "sealed": sealed})
+		return jsonOf(t, map[string]any{"skeleton": string(skel), "sealed": sealed, "expect_parts_version": partsVersion})
 	}
 	path := objectPath(calID, "t1.ics")
-	made := p.write("PUT", path, task("NEEDS-ACTION"), newEntry)
+	made := p.write("PUT", path, task("NEEDS-ACTION", 0), newEntry)
 	wantCode(t, "create", made, http.StatusCreated, "")
-	done := p.write("PUT", path, task("COMPLETED"), map[string]string{"If-Match": made.Header().Get("ETag")})
+	open := baseOf(t, made)
+	done := p.write("PUT", path, task("COMPLETED", open.PartsVersion), map[string]string{"If-Match": open.ETag})
 	wantCode(t, "complete", done, http.StatusOK, "")
-	wantCode(t, "delete", p.write("DELETE", path, "", map[string]string{"If-Match": done.Header().Get("ETag")}), http.StatusNoContent, "")
+	closed := baseOf(t, done)
+	wantCode(t, "delete", p.write("DELETE", deletePath(path, closed), "", map[string]string{"If-Match": closed.ETag}), http.StatusNoContent, "")
 }
 
 // What changed between the check of a proof and the write counts: the store looks again in its transaction.
@@ -397,9 +425,9 @@ func TestPhoneWriteIsCheckedAgainInItsTransaction(t *testing.T) {
 	key := w.createFeedCalendar(w.alice, calID, "Mine", "")
 	p, late := w.newPhone(w.alice, 0), w.newPhone(w.alice, 0)
 	p.mustRegister()
-	made := p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one"), newEntry)
+	made := p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one", 0), newEntry)
 	wantCode(t, "create", made, http.StatusCreated, "")
-	etag := made.Header().Get("ETag")
+	base := baseOf(t, made)
 	e := w.st.E2EE()
 	st, err := e.AccountAuthState(w.ctx, w.env.org, w.alice.user.ID, w.alice.dev.DeviceID)
 	if err != nil {
@@ -414,11 +442,11 @@ func TestPhoneWriteIsCheckedAgainInItsTransaction(t *testing.T) {
 	}
 	refused := func(what string, want error, p, unregistered *phone, edit func(*store.PhoneWriteAuth)) {
 		t.Helper()
-		if err := e.DeletePhoneObject(w.ctx, w.env.org, by(p, edit), calID, "e1.ics", etag, nil); !errors.Is(err, want) {
+		if err := e.DeletePhoneObject(w.ctx, w.env.org, by(p, edit), calID, "e1.ics", base); !errors.Is(err, want) {
 			t.Fatalf("%s, delete: %v, want %v", what, err, want)
 		}
 		o := *w.objects(calID)["e1.ics"]
-		if _, err := e.PutPhoneObject(w.ctx, w.env.org, by(p, edit), &o, etag, false, nil, store.OwnerLimits{}); !errors.Is(err, want) {
+		if _, err := e.PutPhoneObject(w.ctx, w.env.org, by(p, edit), &o, base, store.OwnerLimits{}); !errors.Is(err, want) {
 			t.Fatalf("%s, put: %v, want %v", what, err, want)
 		}
 		if unregistered == nil {
@@ -440,8 +468,12 @@ func TestPhoneWriteIsCheckedAgainInItsTransaction(t *testing.T) {
 	}
 	invited := *w.objects(calID)["e1.ics"]
 	invited.Data = bytes.Replace(invited.Data, []byte("END:VEVENT"), []byte("ORGANIZER:mailto:a@example.com\r\nATTENDEE:mailto:b@example.com\r\nEND:VEVENT"), 1)
-	if _, err := e.PutPhoneObject(w.ctx, w.env.org, by(p, nil), &invited, etag, false, nil, store.OwnerLimits{}); !errors.Is(err, store.ErrEventHasGuests) {
+	if _, err := e.PutPhoneObject(w.ctx, w.env.org, by(p, nil), &invited, base, store.OwnerLimits{}); !errors.Is(err, store.ErrEventHasGuests) {
 		t.Fatalf("guests: %v", err)
+	}
+	invited.Name, invited.UID, invited.Data = "e2.ics", "e2", bytes.ReplaceAll(invited.Data, []byte("UID:e1"), []byte("UID:e2"))
+	if _, err := e.PutPhoneObject(w.ctx, w.env.org, by(p, nil), &invited, store.PhoneBase{}, store.OwnerLimits{}); !errors.Is(err, store.ErrEventHasGuests) {
+		t.Fatalf("guests of a new entry: %v", err)
 	}
 
 	// The end of a session takes its writer with it.
@@ -455,11 +487,33 @@ func TestPhoneWriteIsCheckedAgainInItsTransaction(t *testing.T) {
 	}
 	refused("an ended session", store.ErrPhoneWriterInactive, gone, gone, nil)
 
+	// So does its last moment, before anything has cleaned it up, and the person's own end.
+	stale, unregistered := w.newPhone(w.alice, 0), w.newPhone(w.alice, 0)
+	stale.mustRegister()
+	ph := []string{"?", "?"}
+	if w.db.Driver != "sqlite" {
+		ph = []string{"$1", "$2"}
+	}
+	for _, x := range []*phone{stale, unregistered} {
+		if _, err := w.raw().ExecContext(w.ctx, `UPDATE sessions SET expires_at = `+ph[0]+` WHERE token_hash = `+ph[1], time.Now().Add(-time.Minute).UTC(), x.hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused("an expired session", store.ErrPhoneWriterInactive, stale, unregistered, nil)
+	for _, status := range []string{"inactive", "active"} {
+		if _, err := w.raw().ExecContext(w.ctx, `UPDATE users SET status = '`+status+`' WHERE id = '`+w.alice.user.ID+`'`); err != nil {
+			t.Fatal(err)
+		}
+		if status == "inactive" {
+			refused("a disabled person", store.ErrPhoneWriterInactive, p, late, nil)
+		}
+	}
+
 	if err := e.MarkDeviceRevoked(w.ctx, w.env.org, w.alice.user.ID, w.alice.dev.DeviceID); err != nil {
 		t.Fatal(err)
 	}
 	refused("a signer revoked meanwhile", store.ErrPhoneWriterInactive, p, late, nil)
-	if w.objects(calID)["e1.ics"].ETag != etag {
+	if w.objects(calID)["e1.ics"].ETag != base.ETag {
 		t.Fatal("the entry changed")
 	}
 }
@@ -473,10 +527,10 @@ func TestPhoneWriteBodyIsStrict(t *testing.T) {
 	skel, sealed := sealEvent(t, string(w.env.org), key, "e1", "one")
 	path := objectPath(calID, "e1.ics")
 	for name, extra := range map[string]any{"fold_inbox_id": "in1", "meeting": false, "later": 1} {
-		body := jsonOf(t, map[string]any{"skeleton": skel, "sealed": sealed, name: extra})
+		body := jsonOf(t, map[string]any{"skeleton": skel, "sealed": sealed, "expect_parts_version": 0, name: extra})
 		wantCode(t, name, p.write("PUT", path, body, newEntry), http.StatusForbidden, "phone_writer_scope")
 	}
-	wantCode(t, "a second value", p.write("PUT", path, w.eventBody(key, "e1", "one")+"{}", newEntry), http.StatusForbidden, "phone_writer_scope")
+	wantCode(t, "a second value", p.write("PUT", path, w.eventBody(key, "e1", "one", 0)+"{}", newEntry), http.StatusForbidden, "phone_writer_scope")
 	parts, err := contentkey.DecodePartsV2(sealed)
 	if err != nil {
 		t.Fatal(err)
@@ -485,7 +539,7 @@ func TestPhoneWriteBodyIsStrict(t *testing.T) {
 	if sealed, err = contentkey.EncodePartsV2(parts); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, "another's part", p.write("PUT", path, jsonOf(t, map[string]any{"skeleton": skel, "sealed": sealed}), newEntry), http.StatusForbidden, "phone_writer_scope")
+	wantCode(t, "another's part", p.write("PUT", path, jsonOf(t, map[string]any{"skeleton": skel, "sealed": sealed, "expect_parts_version": 0}), newEntry), http.StatusForbidden, "phone_writer_scope")
 }
 
 // Nobody else may ever have had the calendar: each trace of somebody is enough, a former one too.
@@ -520,15 +574,16 @@ func TestPhoneWriterNeedsACalendarNobodyElseHad(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			calID := api.CalendarIDForTest("phone-shared " + name)
 			key := w.createFeedCalendar(w.alice, calID, "Mine", "")
-			made := p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one"), newEntry)
+			made := p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one", 0), newEntry)
 			wantCode(t, "before", made, http.StatusCreated, "")
 			exec(t, strings.ReplaceAll(q, "CAL", calID))
-			match := map[string]string{"If-Match": made.Header().Get("ETag")}
-			wantCode(t, "create", p.write("PUT", objectPath(calID, "e2.ics"), w.eventBody(key, "e2", "two"), newEntry), http.StatusForbidden, "phone_writer_scope")
-			wantCode(t, "change", p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "two"), match), http.StatusForbidden, "phone_writer_scope")
-			wantCode(t, "delete", p.write("DELETE", objectPath(calID, "e1.ics"), "", match), http.StatusForbidden, "phone_writer_scope")
+			base := baseOf(t, made)
+			match := map[string]string{"If-Match": base.ETag}
+			wantCode(t, "create", p.write("PUT", objectPath(calID, "e2.ics"), w.eventBody(key, "e2", "two", 0), newEntry), http.StatusForbidden, "phone_writer_scope")
+			wantCode(t, "change", p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "two", base.PartsVersion), match), http.StatusForbidden, "phone_writer_scope")
+			wantCode(t, "delete", p.write("DELETE", deletePath(objectPath(calID, "e1.ics"), base), "", match), http.StatusForbidden, "phone_writer_scope")
 			// The store says so by itself, whatever the handler made of the person's role.
-			if err := p.delete(calID, "e1.ics", match["If-Match"]); !errors.Is(err, store.ErrPhoneWriterScope) {
+			if err := p.delete(calID, "e1.ics", base); !errors.Is(err, store.ErrPhoneWriterScope) {
 				t.Fatalf("the store: %v", err)
 			}
 		})
@@ -536,16 +591,16 @@ func TestPhoneWriterNeedsACalendarNobodyElseHad(t *testing.T) {
 
 	calID := api.CalendarIDForTest("phone-of-bob")
 	key := w.createFeedCalendar(w.bob, calID, "Theirs", "")
-	wantCode(t, "another's calendar", p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one"), newEntry), http.StatusNotFound, "not_found")
+	wantCode(t, "another's calendar", p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one", 0), newEntry), http.StatusNotFound, "not_found")
 	theirs := w.newPhone(w.bob, 0)
 	theirs.mustRegister()
-	made := theirs.write("PUT", objectPath(calID, "e0.ics"), w.eventBody(key, "e0", "zero"), newEntry)
+	made := theirs.write("PUT", objectPath(calID, "e0.ics"), w.eventBody(key, "e0", "zero", 0), newEntry)
 	wantCode(t, "their own phone", made, http.StatusCreated, "")
-	if err := p.delete(calID, "e0.ics", made.Header().Get("ETag")); !errors.Is(err, store.ErrPhoneWriterScope) {
+	if err := p.delete(calID, "e0.ics", baseOf(t, made)); !errors.Is(err, store.ErrPhoneWriterScope) {
 		t.Fatalf("the store, another's calendar: %v", err)
 	}
 	exec(t, `INSERT INTO calendar_account_grants (calendar_id, user_id, role, org_id) VALUES ('`+calID+`', '`+w.alice.user.ID+`', 'editor', 'org-a')`)
-	wantCode(t, "a calendar shared with them", p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one"), newEntry), http.StatusForbidden, "phone_writer_scope")
+	wantCode(t, "a calendar shared with them", p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one", 0), newEntry), http.StatusForbidden, "phone_writer_scope")
 }
 
 // An entry other people are part of, by what the server has stored, isn't the phone's to touch.
@@ -591,14 +646,15 @@ func TestPhoneWriterLeavesOthersEntries(t *testing.T) {
 			name := "e" + string(rune('a'+i)) + ".ics"
 			uid := strings.TrimSuffix(name, ".ics")
 			path := objectPath(calID, name)
-			made := p.write("PUT", path, w.eventBody(key, uid, "one"), newEntry)
+			made := p.write("PUT", path, w.eventBody(key, uid, "one", 0), newEntry)
 			wantCode(t, "before", made, http.StatusCreated, "")
 			if _, err := db.ExecContext(w.ctx, strings.ReplaceAll(tc.q, "NAME", name), tc.args...); err != nil {
 				t.Fatal(err)
 			}
-			match := map[string]string{"If-Match": w.objects(calID)[name].ETag}
-			wantCode(t, "change", p.write("PUT", path, w.eventBody(key, uid, "two"), match), tc.status, tc.code)
-			wantCode(t, "delete", p.write("DELETE", path, "", match), tc.status, tc.code)
+			o := w.objects(calID)[name]
+			base, match := store.PhoneBase{ETag: o.ETag, PartsVersion: o.PartsVersion}, map[string]string{"If-Match": o.ETag}
+			wantCode(t, "change", p.write("PUT", path, w.eventBody(key, uid, "two", base.PartsVersion), match), tc.status, tc.code)
+			wantCode(t, "delete", p.write("DELETE", deletePath(path, base), "", match), tc.status, tc.code)
 		})
 	}
 }
@@ -614,9 +670,141 @@ func TestPhoneWriterEndsWithItsSigner(t *testing.T) {
 	if err := w.st.E2EE().MarkDeviceRevoked(w.ctx, w.env.org, w.alice.user.ID, w.alice.dev.DeviceID); err != nil {
 		t.Fatal(err)
 	}
-	wantCode(t, "write", p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one"), newEntry), http.StatusForbidden, "phone_writer_inactive")
+	wantCode(t, "write", p.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one", 0), newEntry), http.StatusForbidden, "phone_writer_inactive")
 	wantCode(t, "register", late.register(late.registration(nil)), http.StatusForbidden, "phone_writer_inactive")
 	if rec := p.send("GET", "/api/e2ee/v1/calendars", "", nil); rec.Code != http.StatusOK {
 		t.Fatalf("reading: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A phone names the one version it changes: without it a write could take the place of one it never saw.
+func TestPhoneWriteNamesItsVersion(t *testing.T) {
+	w := newP6World(t)
+	calID := api.CalendarIDForTest("phone-version")
+	key := w.createFeedCalendar(w.alice, calID, "Mine", "")
+	p := w.newPhone(w.alice, 0)
+	p.mustRegister()
+	path := objectPath(calID, "e1.ics")
+	base := baseOf(t, p.write("PUT", path, w.eventBody(key, "e1", "one", 0), newEntry))
+	skel, sealed := sealEvent(t, string(w.env.org), key, "e1", "two")
+	noVersion := jsonOf(t, map[string]any{"skeleton": skel, "sealed": sealed})
+	at := func(v int64) string { return w.eventBody(key, "e1", "two", v) }
+	match := map[string]string{"If-Match": base.ETag}
+	for _, tc := range []struct {
+		name, method, path, body string
+		headers                  map[string]string
+	}{
+		{"no header", "PUT", path, at(base.PartsVersion), nil},
+		{"any version", "PUT", path, at(base.PartsVersion), map[string]string{"If-Match": "*"}},
+		{"no parts version", "PUT", path, noVersion, match},
+		{"parts version 0 of a stored entry", "PUT", path, at(0), match},
+		{"both headers", "PUT", path, at(base.PartsVersion), map[string]string{"If-Match": base.ETag, "If-None-Match": "*"}},
+		{"both headers for a new entry", "PUT", path, at(0), map[string]string{"If-Match": base.ETag, "If-None-Match": "*"}},
+		{"a new entry without a parts version", "PUT", objectPath(calID, "e2.ics"), noVersion, newEntry},
+		{"a new entry with a parts version", "PUT", objectPath(calID, "e2.ics"), at(1), newEntry},
+		{"a new entry unlike one version", "PUT", objectPath(calID, "e2.ics"), at(0), map[string]string{"If-None-Match": "x"}},
+		{"delete, no header", "DELETE", deletePath(path, base), "", nil},
+		{"delete, any version", "DELETE", deletePath(path, base), "", map[string]string{"If-Match": "*"}},
+		{"delete, no parts version", "DELETE", path, "", match},
+		{"delete, parts version 0", "DELETE", path + "?expect_parts_version=0", "", match},
+		{"delete a new entry", "DELETE", path + "?expect_parts_version=0", "", newEntry},
+	} {
+		wantCode(t, tc.name, p.write(tc.method, tc.path, tc.body, tc.headers), http.StatusPreconditionRequired, "precondition_required")
+	}
+	if all := w.objects(calID); len(all) != 1 || all["e1.ics"].ETag != base.ETag {
+		t.Fatalf("stored: %v", all)
+	}
+}
+
+// On PostgreSQL other replicas write at the same time: what ends a sign-in, a person or the web device
+// comes wholly before a phone's write or after it.
+func TestPhoneWriteWaitsForWhatEndsIt(t *testing.T) {
+	w := newP6World(t)
+	if w.db.Driver == "sqlite" {
+		t.Skip("PostgreSQL only: SQLite has one writer")
+	}
+	calID := api.CalendarIDForTest("phone-race")
+	key := w.createFeedCalendar(w.alice, calID, "Mine", "")
+	db := w.raw()
+	// meanwhile runs do while a transaction that ran q is open, and commits that once do waits for it.
+	meanwhile := func(t *testing.T, q string, do func() error) error {
+		t.Helper()
+		tx, err := db.BeginTx(w.ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(w.ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- do() }()
+		for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+			select {
+			case err := <-done:
+				t.Fatalf("didn't wait: %v", err)
+			default:
+			}
+			var waiting int
+			if err := db.QueryRowContext(w.ctx, `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting > 0 {
+				break
+			}
+			if time.Since(start) > 10*time.Second {
+				t.Fatal("neither done nor waiting")
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return <-done
+	}
+	for i, tc := range []struct{ name, q, undo string }{
+		{"a sign-out", `DELETE FROM sessions WHERE token_hash = 'HASH'`, ""},
+		{"a disabled person", `UPDATE users SET status = 'inactive' WHERE id = 'USER'`, `UPDATE users SET status = 'active' WHERE id = 'USER'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, late := w.newPhone(w.alice, 0), w.newPhone(w.alice, 0)
+			p.mustRegister()
+			name := "e" + strconv.Itoa(i) + ".ics"
+			base := baseOf(t, p.write("PUT", objectPath(calID, name), w.eventBody(key, "e"+strconv.Itoa(i), "one", 0), newEntry))
+			sql := func(p *phone) string {
+				return strings.NewReplacer("HASH", p.hash, "USER", w.alice.user.ID).Replace(tc.q)
+			}
+			if err := meanwhile(t, sql(p), func() error { return p.delete(calID, name, base) }); !errors.Is(err, store.ErrPhoneWriterInactive) {
+				t.Fatalf("delete: %v", err)
+			}
+			if w.objects(calID)[name] == nil {
+				t.Fatal("the entry is gone")
+			}
+			if tc.undo != "" {
+				if _, err := db.ExecContext(w.ctx, strings.ReplaceAll(tc.undo, "USER", w.alice.user.ID)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := w.st.E2EE().AccountAuthState(w.ctx, w.env.org, w.alice.user.ID, w.alice.dev.DeviceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			by := store.PhoneWriteAuth{SessionID: late.hash, UserID: w.alice.user.ID, SignerDevice: w.alice.dev.DeviceID, Verified: st}
+			pub := p256Public(t, late.key)
+			if err := meanwhile(t, sql(late), func() error { return w.st.E2EE().RegisterPhoneWriter(w.ctx, w.env.org, by, pub) }); !errors.Is(err, store.ErrPhoneWriterInactive) {
+				t.Fatalf("register: %v", err)
+			}
+			if tc.undo != "" {
+				if _, err := db.ExecContext(w.ctx, strings.ReplaceAll(tc.undo, "USER", w.alice.user.ID)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	// A phone's write under way holds the organisation's lock shared until its commit.
+	underWay := `SELECT pg_advisory_xact_lock_shared(hashtextextended('calendar-total:` + string(w.env.org) + `', 0))`
+	if err := meanwhile(t, underWay, func() error {
+		return w.st.E2EE().MarkDeviceRevoked(w.ctx, w.env.org, w.alice.user.ID, w.alice.dev.DeviceID)
+	}); err != nil {
+		t.Fatalf("revoke: %v", err)
 	}
 }
