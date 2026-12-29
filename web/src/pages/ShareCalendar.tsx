@@ -4,8 +4,10 @@ import type { CalendarSession } from '../calendarSession';
 import { ConfirmKeyChange } from './ConfirmKeyChange';
 import { SharedWith } from './SharedWith';
 
-export function ShareCalendar({ calendar, session, onMembersChanged }: {
-  calendar: PersonalCalendar; session: CalendarSession; onMembersChanged: () => void;
+/** Share a calendar of the user's own and see whom it is shared with. Without `canShare` nobody gets more
+ * access here; what was given can still be lowered or ended. */
+export function ShareCalendar({ calendar, session, canShare, onMembersChanged }: {
+  calendar: PersonalCalendar; session: CalendarSession; canShare: boolean; onMembersChanged: () => void;
 }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'reader' | 'editor'>('reader');
@@ -31,7 +33,7 @@ export function ShareCalendar({ calendar, session, onMembersChanged }: {
     }
   }
 
-  return <div className="stack"><form onSubmit={e => { e.preventDefault(); void submit(); }}>
+  return <div className="stack">{canShare && <form onSubmit={e => { e.preventDefault(); void submit(); }}>
     <fieldset className="card stack" disabled={busy || confirming}>
       <legend>Share “{calendar.name}”</legend>
       <label className="field">Member's email<input type="email" required maxLength={255} autoComplete="off" value={email} onChange={e => { setEmail(e.target.value); setOutcome(undefined); setError(undefined); }} /></label>
@@ -48,6 +50,6 @@ export function ShareCalendar({ calendar, session, onMembersChanged }: {
       </>}
       {error && <p role="alert">{error}</p>}
     </fieldset>
-  </form>
-  <SharedWith calendar={calendar} session={session} onChanged={onMembersChanged} /></div>;
+  </form>}
+  <SharedWith calendar={calendar} session={session} canShare={canShare} onChanged={onMembersChanged} /></div>;
 }

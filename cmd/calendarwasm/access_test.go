@@ -380,6 +380,25 @@ func TestLowerAccess(t *testing.T) {
 	if up := s.shareTo("bob", "editor"); ends(up) != "grant" {
 		t.Fatalf("raising again: %s", ends(up))
 	}
+
+	// A share that broke off before the keys went out: lowered, the member gets them as a reader.
+	s.shareTo("carol", "editor")
+	c := s.cals[cal]
+	c.snap.Chain, s.wraps["carol"] = c.snap.Chain[:len(c.snap.Chain)-1], nil
+	all = s.changed("carol", "reader")
+	if ends(all) != "grant calendar" {
+		t.Fatalf("lowering a waiting member: %s", ends(all))
+	}
+	s.commit(all)
+	for _, m := range s.members() {
+		if m["account"] == "carol" && (m["role"] != "reader" || m["waiting"] != false) {
+			t.Fatalf("lowered while waiting: %v", m)
+		}
+	}
+	s.as("carol")
+	if m, err := sharedMetadata([][]byte{mustJSON(t, s.snapshot("carol"))}); err != nil || m.(map[string]any)["writable"] != false {
+		t.Fatalf("carol afterwards: %v %v", m, err)
+	}
 }
 
 // A member's changed key closes the calendar until the owner confirms it. The owner can stop

@@ -16,7 +16,7 @@ it('a blocked share offers to confirm the new key, then shares', async () => {
   let finish!: () => void;
   vi.mocked(confirmMember).mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
   const changed = vi.fn();
-  render(<ShareCalendar calendar={calendar} session={session} onMembersChanged={changed} />);
+  render(<ShareCalendar calendar={calendar} session={session} canShare onMembersChanged={changed} />);
   fireEvent.change(screen.getByLabelText("Member's email"), { target: { value: 'bob@example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Share' }));
   const confirm = await screen.findByRole('button', { name: /confirm their new key/ });

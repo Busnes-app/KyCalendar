@@ -12,7 +12,7 @@ const session = { lifetime: new AbortController() } as unknown as CalendarSessio
 
 it('clears the previous member\'s result when the recipient or access changes', async () => {
   vi.mocked(shareCalendar).mockResolvedValue({ shared: true, safetyNumber: '11111 22222' });
-  render(<ShareCalendar calendar={calendar} session={session} onMembersChanged={changed} />);
+  render(<ShareCalendar calendar={calendar} session={session} canShare onMembersChanged={changed} />);
   const email = screen.getByLabelText("Member's email");
   fireEvent.change(email, { target: { value: 'alice@example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Share' }));

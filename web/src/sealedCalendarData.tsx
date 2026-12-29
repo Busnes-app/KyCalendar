@@ -389,15 +389,19 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   function RowActions({ calendar, onChanged }: { calendar: CalendarInfo; onChanged: () => void }) {
     const [open, setOpen] = useState(false);
     const c = find(calendar.id);
-    if (!SHARING || !c || c.unreadable || c.readOnly || c.shared) return null;
+    if (!c || c.unreadable || c.shared) return null;
+    // Whom it is shared with already can be seen and ended whether or not it can be shared with more people.
+    const canShare = SHARING && !c.readOnly;
+    if (!canShare && c.snapshot.Grants.length === 0) return null;
+    const title = canShare ? `Share ${calendar.name}` : `Sharing of ${calendar.name}`;
     return (
       <>
-        <button type="button" className="btn-ghost kc-icon" aria-label={`Share ${calendar.name}`} title="Share" onClick={() => setOpen(true)}>
+        <button type="button" className="btn-ghost kc-icon" aria-label={title} title={canShare ? 'Share' : 'Shared with'} onClick={() => setOpen(true)}>
           <Users size={14} aria-hidden="true" />
         </button>
         {open && createPortal(
-          <Modal title={`Share ${calendar.name}`} closable onClose={() => setOpen(false)}>
-            <ShareCalendar calendar={c} session={session} onMembersChanged={onChanged} />
+          <Modal title={title} closable onClose={() => setOpen(false)}>
+            <ShareCalendar calendar={c} session={session} canShare={canShare} onMembersChanged={onChanged} />
           </Modal>,
           document.body,
         )}

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { eventView, sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
-import { changeAccess, confirmMember, createCollection, finishAccess, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
+import { calendarMembers, changeAccess, confirmMember, createCollection, finishAccess, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { deletePersonalObject, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
 import { secureFetch } from './api';
 import type { EventBody } from './calendarApi';
@@ -265,13 +265,35 @@ it("offers the last name shown when a finished key change left a calendar withou
   expect(calendarCrypto.sealPersonalMetadata).toHaveBeenLastCalledWith(unnamed.snapshot, 'Work');
 });
 
-it('offers no sharing while sharing cannot be stopped', async () => {
+it('keeps an existing share manageable while no new one can be made, view only or not', async () => {
+  const given = { ...snapshot, Grants: ['AQ=='] };
+  const bob = { account: 'usr_bob', email: 'bob@example.test', role: 'editor' as const, waiting: false };
+  vi.mocked(calendarMembers).mockResolvedValue([bob]);
+  vi.stubGlobal('confirm', () => true);
+  const show = async (c: PersonalCalendar) => {
+    cleanup();
+    vi.mocked(personalCalendars).mockResolvedValue([c]);
+    const { RowActions, listCalendars } = sealedCalendarData(session());
+    const [row] = await listCalendars();
+    render(<>{RowActions && <RowActions calendar={row} onChanged={() => {}} />}</>);
+  };
+  for (const on of [false, true]) {
+    sharing.SHARING = on;
+    for (const c of [{ ...work, snapshot: given }, { ...work, snapshot: given, readOnly: true, due: true as const }]) {
+      const more = on && !c.readOnly;
+      await show(c);
+      fireEvent.click(screen.getByRole('button', { name: more ? 'Share Work' : 'Sharing of Work' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Stop sharing with bob@example.test' }));
+      await waitFor(() => expect(changeAccess).toHaveBeenLastCalledWith(expect.anything(), c, 'usr_bob', '', ''));
+      expect(!!screen.queryByLabelText("Member's email")).toBe(more);
+    }
+  }
+  expect(changeAccess).toHaveBeenCalledTimes(4);
+  // Never shared: nothing to manage, and nothing to start either.
   sharing.SHARING = false;
-  vi.mocked(personalCalendars).mockResolvedValue([work]);
-  const { RowActions, listCalendars } = sealedCalendarData(session());
-  const [open] = await listCalendars();
-  render(<>{RowActions && <RowActions calendar={open} onChanged={() => {}} />}</>);
+  await show(work);
   expect(screen.queryByRole('button')).toBeNull();
+  vi.unstubAllGlobals();
 });
 
 it('lists a calendar of somebody else last, never as the user\'s to manage, and says whose it is', async () => {

@@ -29,8 +29,11 @@ export function StopSharing({ calendar, session, account, who, disabled, onBusy,
   </button>;
 }
 
-/** Whom the user shares a calendar with: change what they may do, or stop. */
-export function SharedWith({ calendar, session, onChanged }: { calendar: PersonalCalendar; session: CalendarSession; onChanged: () => void }) {
+/** Whom the user shares a calendar with: change what they may do, or stop. Without `canShare` nobody's
+ * access can be raised, and an empty list says so, since nothing else is on the page. */
+export function SharedWith({ calendar, session, canShare, onChanged }: {
+  calendar: PersonalCalendar; session: CalendarSession; canShare: boolean; onChanged: () => void;
+}) {
   const [members, setMembers] = useState<CalendarMember[]>();
   const [unread, setUnread] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -56,7 +59,7 @@ export function SharedWith({ calendar, session, onChanged }: { calendar: Persona
     setBusy(true);
     let failed: string | undefined;
     try {
-      if (role === 'reader' && !m.waiting) await changeAccess(session, calendar, m.account, role);
+      if (role === 'reader' && m.role !== 'reader') await changeAccess(session, calendar, m.account, role);
       else if (!(await shareCalendar(session, calendar, m.email, role)).shared) {
         failed = `${shownText(m.email)}'s encryption key changed. Close this and review the change first.`;
       }
@@ -68,7 +71,8 @@ export function SharedWith({ calendar, session, onChanged }: { calendar: Persona
     done(failed);
   }
 
-  if (!error && !unread && !members?.length) return null;
+  const none = !canShare && !unread && members?.length === 0;
+  if (!error && !unread && !none && !members?.length) return null;
   return <section className="card stack" aria-label="Shared with">
     <h3>Shared with</h3>
     {!!members?.length && <ul className="kc-members">
@@ -78,7 +82,7 @@ export function SharedWith({ calendar, session, onChanged }: { calendar: Persona
         return <li key={m.account}>
           <span><bdi>{who}</bdi>{m.waiting && <small> · can't open all of it yet</small>}</span>
           {m.waiting && m.email && <button type="button" className="btn-secondary btn-sm" disabled={busy} aria-label={`Finish sharing with ${who}`} onClick={() => void allow(m, role)}>Finish</button>}
-          <select aria-label={`Access for ${who}`} value={role} disabled={busy || m.waiting || (role === 'reader' && !m.email)}
+          <select aria-label={`Access for ${who}`} value={role} disabled={busy || (role === 'reader' && (!canShare || m.waiting || !m.email))}
             onChange={(e) => void allow(m, e.target.value === 'editor' ? 'editor' : 'reader')}>
             <option value="reader">Can view</option><option value="editor">Can edit</option>
           </select>
@@ -86,6 +90,7 @@ export function SharedWith({ calendar, session, onChanged }: { calendar: Persona
         </li>;
       })}
     </ul>}
+    {none && <p>Not shared with any one person right now.</p>}
     {unread && <p role="alert">Calendar could not read who this is shared with. Close this and try again.</p>}
     {error && <p role="alert">{error}</p>}
   </section>;
