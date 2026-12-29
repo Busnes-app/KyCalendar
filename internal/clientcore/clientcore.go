@@ -253,9 +253,11 @@ func strictJSON(b []byte, v any) error {
 func encode(cal *ical.Calendar) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := ical.NewEncoder(&buf).Encode(cal); err != nil {
+		clear(buf.Bytes())
 		return nil, err
 	}
 	if buf.Len() > calendar.MaxObjectSize {
+		clear(buf.Bytes())
 		return nil, RefusedTooLarge
 	}
 	return buf.Bytes(), nil

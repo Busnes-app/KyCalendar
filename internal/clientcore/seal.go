@@ -83,6 +83,9 @@ func (c *Collection) SealEditTask(item PersonalItem, fields []byte, zone string,
 // sealEdit applies change to an entry the holder alone wrote: sealing another's text again would
 // make it the holder's. What the entry remembers about its messages and guests stays.
 func (c *Collection) sealEdit(item PersonalItem, component string, change func(raw []byte) ([]byte, error)) (*SealedEntry, error) {
+	if err := c.sealable(); err != nil { // before the change: ErrDeleteWhole tells the caller to write too
+		return nil, err
+	}
 	if item.Component != component {
 		return nil, RefusedInvalid
 	}
@@ -110,14 +113,22 @@ func (c *Collection) sealEdit(item PersonalItem, component string, change func(r
 	return c.SealBase(item.UID, opened.LastSeq+1, out, skeleton.Holder, opened.Merged.State, opened.Merged.Guests)
 }
 
+// sealable is why nothing may be written here, nil when it may.
+func (c *Collection) sealable() error {
+	if c.Role == "reader" {
+		return RefusedReadOnly
+	}
+	if !c.Writable() {
+		return RefusedDue
+	}
+	return nil
+}
+
 // SealBase splits raw, which came from src, and seals it as part seq of entry uid under the newest
 // key, with what the entry remembers about its messages (state) and guests. The caller clears raw.
 func (c *Collection) SealBase(uid string, seq uint64, raw []byte, src skeleton.Source, state, guests []byte) (*SealedEntry, error) {
-	if c.Role == "reader" {
-		return nil, RefusedReadOnly
-	}
-	if !c.Writable() {
-		return nil, RefusedDue
+	if err := c.sealable(); err != nil {
+		return nil, err
 	}
 	skel, b, err := skeleton.SplitV2(raw, src)
 	if err != nil {
@@ -126,6 +137,9 @@ func (c *Collection) SealBase(uid string, seq uint64, raw []byte, src skeleton.S
 	b.State, b.Guests = state, guests
 	plain, err := skeleton.EncodeBase(b, 0)
 	clear(b.ICal)
+	if errors.Is(err, skeleton.ErrTooLarge) {
+		return nil, RefusedTooLarge
+	}
 	if err != nil {
 		return nil, err
 	}

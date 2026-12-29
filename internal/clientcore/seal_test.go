@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/emersion/go-ical"
@@ -132,6 +133,41 @@ func TestSealDeleteOccurrenceOfTheLast(t *testing.T) {
 	}
 }
 
+// The word to delete an entry whole is a write too.
+func TestSealDeleteWholeNeedsAWritableCalendar(t *testing.T) {
+	s := newSealed(t)
+	raw := strings.Replace(visit, "SUMMARY", "RECURRENCE-ID:20261214T090000Z\r\nSUMMARY", 1)
+	alone := stored("visit", ical.CompEvent, must(s.c.SealBase("visit", 1, []byte(raw), skeleton.Holder, nil, nil))(t))
+	reader, due := *s.c, *s.c
+	reader.Role, due.Due = "reader", true
+	for want, c := range map[error]*Collection{RefusedReadOnly: &reader, RefusedDue: &due, ErrDeleteWhole: s.c} {
+		if e, err := c.SealDeleteOccurrence(alone, "20261214T090000Z", sealNow); err != want || e != nil {
+			t.Errorf("%v, want %v", err, want)
+		}
+	}
+}
+
+// An object within the limit can pass it as a base, which adds a header: that is too large as well.
+func TestSealingTooLarge(t *testing.T) {
+	s := newSealed(t)
+	of := func(size int) []byte {
+		raw := strings.Replace(visit, "SUMMARY:Visit\r\n", "SUMMARY:Visit\r\nDESCRIPTION:\r\n", 1)
+		return []byte(strings.Replace(raw, "DESCRIPTION:", "DESCRIPTION:"+strings.Repeat("x", size-len(raw)), 1))
+	}
+	if _, err := s.c.SealBase("visit", 1, of(calendar.MaxObjectSize*9/10), skeleton.Holder, nil, nil); err != nil {
+		t.Error("control:", err)
+	}
+	for _, size := range []int{calendar.MaxObjectSize - 1, calendar.MaxObjectSize} {
+		if e, err := s.c.SealBase("visit", 1, of(size), skeleton.Holder, nil, nil); err != RefusedTooLarge || e != nil {
+			t.Errorf("%d bytes: %v", size, err)
+		}
+	}
+	long, _ := json.Marshal(strings.Repeat("x", calendar.MaxObjectSize))
+	if e, err := s.c.SealNewEvent("n", []byte(strings.Replace(standup, `"MARKER notes"`, string(long), 1)), sealNow); err == nil || e != nil {
+		t.Errorf("a new event: %v", err)
+	}
+}
+
 // An edit keeps what the entry remembers about its messages and guests.
 func TestSealEditKeepsState(t *testing.T) {
 	s := newSealed(t)
@@ -201,11 +237,7 @@ func TestSealingNeedsAWritableCalendar(t *testing.T) {
 	if c.Writable() {
 		t.Error("a doubted calendar is writable")
 	}
-	for _, name := range []string{"new event", "new task"} {
-		if err := every(t, c, event, task)[name]; err != RefusedDue {
-			t.Errorf("doubted, %s: %v", name, err)
-		}
-	}
+	answers(t, "doubted", every(t, c, event, task), RefusedDue)
 
 	// Once shared it doesn't open from kept keys at all.
 	if c, err := p.restart(k).OpenCollection(p.shared(p.calendar)); err != RefusedShared || c != nil {
