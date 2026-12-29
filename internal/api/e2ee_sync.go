@@ -702,6 +702,14 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 	if obj == nil {
 		return
 	}
+	var base store.PhoneBase
+	if phone {
+		var exact bool
+		if base, exact = phoneBase(r, req.ExpectPartsVersion); !exact {
+			s.phoneBaseRequired(w)
+			return
+		}
+	}
 	obj.RefuseGuests = s.hosted()
 	if req.Meeting != nil {
 		if obj.Component != ical.CompEvent {
@@ -733,7 +741,7 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 	err = store.RetryStorageRefresh(r.Context(), func() error {
 		var perr error
 		if phone {
-			created, perr = s.store.E2EE().PutPhoneObject(r.Context(), org, by, obj, ifMatch, ifNoneMatch, req.ExpectPartsVersion, s.objectLimits())
+			created, perr = s.store.E2EE().PutPhoneObject(r.Context(), org, by, obj, base, s.objectLimits())
 			return perr
 		}
 		created, perr = s.store.E2EE().PutSealedObject(r.Context(), org, obj, ifMatch, ifNoneMatch, req.ExpectPartsVersion, s.objectLimits())
@@ -798,7 +806,12 @@ func (s *Server) handleE2EEDeleteObject(w http.ResponseWriter, r *http.Request) 
 		expectVer = &v
 	}
 	if phone {
-		err = s.store.E2EE().DeletePhoneObject(r.Context(), org, by, cal.ID, name, ifMatch, expectVer)
+		base, exact := phoneBase(r, expectVer)
+		if !exact {
+			s.phoneBaseRequired(w)
+			return
+		}
+		err = s.store.E2EE().DeletePhoneObject(r.Context(), org, by, cal.ID, name, base)
 	} else {
 		err = s.store.E2EE().DeleteSealedObject(r.Context(), org, cal.ID, name, ifMatch, expectVer)
 	}

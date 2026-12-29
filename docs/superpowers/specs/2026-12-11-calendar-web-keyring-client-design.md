@@ -354,7 +354,8 @@ authentication with only the binding, and the existing native-device proof forma
 `POST /api/e2ee/v1/accounts/me/phone-writer` (`public_key`, `signer_device`, `ts`, `nonce`,
 `signer_signature` by the `web-keyring` signer, `signature` by the key), within 10 minutes of its issue.
 The key signs over the same `proof_binding`. Its writes carry `X-Ky-Phone-Writer-Proof` (base64url JSON of
-`ts`, `nonce`, `sig`) instead of `X-Ky-Device-Proof`, and only object `PUT` and `DELETE` take it. Scope and
+`ts`, `nonce`, `sig`) instead of `X-Ky-Device-Proof`, and only object `PUT` and `DELETE` take it.
+Each write names the one version it changes, by ETag and parts version, or makes a new entry. Scope and
 the reason for the key type are in the client E2EE spec, EE20.
 
 ### 1.3a Org Admins and member enrollment
