@@ -4,6 +4,7 @@ package suite
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/ecdh"
 	"crypto/ecdsa"
@@ -542,9 +543,11 @@ func build(t *testing.T, tag string, args ...string) {
 	if b := os.Getenv("E2E_BUILDER"); b != "" {
 		cmd = append(cmd, "--builder", b)
 	}
+	since := time.Now()
 	if out, err := exec.Command("docker", append(cmd, args...)...).CombinedOutput(); err != nil {
 		t.Fatalf("build %s: %v\n%s", tag, err, out)
 	}
+	t.Logf("built %s in %s", cmp.Or(tag, "a release export"), time.Since(since).Round(time.Second))
 }
 
 // hasTag reports whether the image's binary bin was built with -tags kye2e.
