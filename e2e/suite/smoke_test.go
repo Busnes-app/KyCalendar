@@ -18,8 +18,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,12 +126,19 @@ type suite struct {
 	t              *testing.T
 	pins           map[string]app
 	compose        func(...string) (string, error)
-	web            *http.Transport // reaches every *.e2e.test name through front, trusting the run's CA
+	composeIn      func(stdin io.Reader, args ...string) (string, error)
+	composeFor     func(limit time.Duration, stdin io.Reader, args ...string) (string, error)
+	setenv         func(vars ...string) // for the compose calls that follow
+	spki           string               // the run certificate's key pin, for Chromium
+	web            *http.Transport      // reaches every *.e2e.test name through front, trusting the run's CA
 	adminPass      string
+	driveUp        bool            // S5 started KyDrive
+	held           map[string]bool // messages that `delivered` has reported
 	staff          *browser
 	kypostSecret   string
 	portalSecret   string
 	kypostSystemID string
+	systems        []string            // every app's directory connection at KyIdentity
 	passkeys       map[string]*passkey // by KyIdentity sign-in name
 }
 
@@ -139,7 +148,7 @@ func start(t *testing.T) *suite {
 	if !suiteEnabled {
 		t.Skip("run e2e/suite/run.sh to start the suite")
 	}
-	s := &suite{t: t, pins: lock(t), passkeys: map[string]*passkey{}}
+	s := &suite{t: t, pins: lock(t), passkeys: map[string]*passkey{}, held: map[string]bool{}}
 	ca, cert, key := tlsFiles(t)
 	env := append(os.Environ(), "E2E_CA="+ca, "E2E_TLS_CERT="+cert, "E2E_TLS_KEY="+key,
 		"E2E_PROJECT="+fmt.Sprintf("kye2e-%d-%s", os.Getpid(), strings.ToLower(t.Name())), "E2E_STAFF_ORG_ID="+staffOrgID,
@@ -158,12 +167,28 @@ func start(t *testing.T) *suite {
 		up := strings.ToUpper(a.name)
 		env = append(env, up+"_IMAGE=kye2e/"+a.name+":"+pin.sha, up+"_RELEASE_IMAGE=kye2e-release/"+a.name+":"+pin.sha)
 	}
-	s.compose = func(args ...string) (string, error) {
+	cal := s.pins["kycalendar"]
+	env = append(env, "CALENDAR_WEB_IMAGE=kye2e/calendar-web:"+cal.sha, "BROWSER_IMAGE=kye2e/browser:"+cal.sha,
+		"KYDRIVE_IMAGE=kye2e/kydrive:"+s.pins["kydrive"].sha, "VAULT_WITNESS_IMAGE=kye2e/vault-witness:"+s.pins["kydrive"].sha)
+	s.spki = spki(t, cert)
+	s.setenv = func(vars ...string) { env = append(env, vars...) }
+	s.compose = func(args ...string) (string, error) { return s.composeIn(nil, args...) }
+	s.composeIn = func(stdin io.Reader, args ...string) (string, error) {
 		// A one-off container that serves instead of refusing never exits on its own.
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		return s.composeFor(4*time.Minute, stdin, args...)
+	}
+	// Compose files from outside this repository add the billing service and the Vault (profiles billing and vault).
+	var more []string
+	for _, name := range []string{"E2E_BILLING_COMPOSE", "E2E_VAULT_COMPOSE"} {
+		if file := os.Getenv(name); file != "" {
+			more = append(more, "-f", file)
+		}
+	}
+	s.composeFor = func(limit time.Duration, stdin io.Reader, args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-f", composeFile, "--profile", "release"}, args...)...)
-		cmd.Env = env
+		cmd := exec.CommandContext(ctx, "docker", append(append([]string{"compose", "-f", composeFile}, more...), append([]string{"--profile", "release"}, args...)...)...)
+		cmd.Env, cmd.Stdin = env, stdin
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -183,7 +208,7 @@ func start(t *testing.T) *suite {
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			out, _ := s.compose("logs", "--no-color")
+			out, _ := s.compose("--profile", "browser", "--profile", "drive", "--profile", "billing", "--profile", "vault", "logs", "--no-color")
 			t.Log(out)
 		}
 		// The memory figures the spec's budget records.
@@ -192,7 +217,7 @@ func start(t *testing.T) *suite {
 			out, _ := exec.Command("docker", args...).CombinedOutput()
 			t.Logf("memory:\n%s", out)
 		}
-		if out, err := s.compose("down", "-v", "--remove-orphans"); err != nil {
+		if out, err := s.compose("--profile", "browser", "--profile", "drive", "--profile", "billing", "--profile", "vault", "down", "-v", "--remove-orphans"); err != nil {
 			t.Errorf("compose down: %v\n%s", err, out)
 		}
 	})
@@ -201,21 +226,38 @@ func start(t *testing.T) *suite {
 	if out, err := s.compose("up", "-d", "--wait", "--wait-timeout", "180", "kyidentity", "front", "mail", "s3"); err != nil {
 		t.Fatalf("kye2e KyIdentity did not start in multi mode: %v\n%s", err, out)
 	}
-	s.bucket("kynotes")
+	for _, name := range []string{"kycalendar", "kynotes", "kypost"} {
+		s.bucket(name)
+	}
 	s.web = frontTransport(t, ca, hostPort(t, s.compose, "front", "443"))
 	s.staff = s.browser()
 	s.adminPass = s.firstAdmin(s.staff)
-	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/callback")
+	// The apps start with the staff organization KyIdentity made, as a hosted cell configures them.
+	env = append(env, "E2E_STAFF_ORG_ID="+s.staff.staffOrg()["X-Ky-Org"])
+	s.kypostSecret = registerClient(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/auth/oidc/backchannel-logout",
+		"https://post.e2e.test/api/auth/oidc/callback", "https://post.e2e.test/auth/android/callback")
 	kypostSysID, kypostPairing := registerSystem(s.staff, s.adminPass, "kypost", "https://post.e2e.test/api/sync/webhook")
-	s.kypostSystemID = kypostSysID
+	s.kypostSystemID, s.systems = kypostSysID, []string{kypostSysID}
 	env = append(env,
-		"E2E_KYMESSAGES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kymessages", "https://messages.e2e.test/api/sso/kyidentity/callback"),
-		"E2E_KYCALENDAR_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kycalendar",
-			"https://cal-x.e2e.test/api/sso/kysignon/callback", "https://cal-y.e2e.test/api/sso/kysignon/callback"),
+		"E2E_KYMESSAGES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kymessages", "https://messages.e2e.test/api/sso/kyidentity/logout",
+			"https://messages.e2e.test/api/sso/kyidentity/callback", "https://messages.e2e.test/auth/android/callback"),
+		"E2E_KYCALENDAR_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kycalendar", "https://cal-x.e2e.test/api/sso/kysignon/backchannel-logout",
+			"https://cal-x.e2e.test/auth/android/callback", "https://cal-x.e2e.test/api/sso/kysignon/callback", "https://cal-y.e2e.test/api/sso/kysignon/callback"),
 		"E2E_KYPOST_PAIRING_SECRET="+kypostPairing,
-		"E2E_KYNOTES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kynotes", "https://notes.e2e.test/api/v1/auth/oidc/callback"))
-	// The billing portal has no server here: the driver signs a holder in to it as its backend would.
-	s.portalSecret = registerClient(s.staff, s.adminPass, "portal", portalCallback)
+		"E2E_KYNOTES_CLIENT_SECRET="+registerClient(s.staff, s.adminPass, "kynotes", "https://notes.e2e.test/api/v1/auth/oidc/backchannel-logout",
+			"https://notes.e2e.test/api/v1/auth/oidc/callback", "https://notes.e2e.test/auth/android/callback"))
+	// Every app hears from KyIdentity's directory about its people, as in a hosted cell. KyCalendar's
+	// connector names cell X; what it is told about org C it refuses.
+	for name, hook := range map[string]string{"KYCALENDAR_HMAC": "kycalendar https://cal-x.e2e.test/api/sso/kysignon/sync",
+		"KYMESSAGES_HMAC": "kymessages https://messages.e2e.test/api/sso/kyidentity/sync", "KYNOTES_HMAC_SECRET": "kynotes https://notes.e2e.test/api/v1/sync/events"} {
+		app, callback, _ := strings.Cut(hook, " ")
+		system, secret := registerSystem(s.staff, s.adminPass, app, callback)
+		s.systems = append(s.systems, system)
+		env = append(env, "E2E_"+name+"="+secret)
+	}
+	// The billing portal has no server here (but see startBilling): the driver signs a holder in to it as
+	// its backend would.
+	s.portalSecret = registerClient(s.staff, s.adminPass, "portal", "", portalCallback, billingOrigin+"/billing/oidc")
 	// One client, two deployments: KyIdentity sends each org's members to its cell's origin.
 	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/clients/kycalendar/regions",
 		map[string]any{"regions": map[string]string{"e2e-1": "https://cal-x.e2e.test", "e2e-2": "https://cal-y.e2e.test"}})
@@ -227,6 +269,7 @@ func start(t *testing.T) *suite {
 		t.Fatalf("a kye2e image did not start in multi mode: %v\n%s", err, out)
 	}
 	s.setKyPostSSO(issuer)
+	s.claimMailDomain(t, func(proof string) { env = append(env, "E2E_MAIL_PROOF="+proof) })
 	return s
 }
 
@@ -360,13 +403,11 @@ func registerSystem(b *browser, adminPass, name, callbackURL string) (string, st
 	if sysRec.id == "" {
 		b.t.Fatalf("paired system %s (%s): missing app registry record", name, ans.System.ID)
 	}
-	b.admin(adminPass, 200, "PUT", issuer+"/api/admin/app-registry/"+sysRec.id+"/access-policy",
-		map[string]any{"mode": "all_active_users", "enabled": true, "revision": sysRec.rev})
 	if clientRec.id != "" {
 		// Merge the paired system into the OIDC client's app record so enabling the app on an org
 		// drives both OIDC login and directory webhook provisioning.
 		b.admin(adminPass, 200, "POST", issuer+"/api/admin/app-registry/"+clientRec.id+"/link",
-			map[string]any{"sourceId": sysRec.id, "targetRevision": clientRec.rev, "sourceRevision": sysRec.rev + 1})
+			map[string]any{"sourceId": sysRec.id, "targetRevision": clientRec.rev, "sourceRevision": sysRec.rev})
 	}
 	return ans.System.ID, ans.Token
 }
@@ -383,37 +424,25 @@ func hostPort(t *testing.T, compose func(...string) (string, error), svc, port s
 }
 
 // registerClient registers a confidential OIDC client and returns its secret, shown once.
-func registerClient(b *browser, adminPass, id string, redirects ...string) string {
+// logout is its back-channel logout address, "" for none.
+func registerClient(b *browser, adminPass, id, logout string, redirects ...string) string {
 	b.t.Helper()
 	const path = "/api/admin/clients"
-	code, raw := b.do("POST", issuer+path, map[string]any{"clientId": id, "clientName": id, "clientType": "confidential",
-		"redirectUris": redirects}, b.stepUp(adminPass, "POST", path))
+	// The dashboard's card opens the app's own first page, as the hosted cell sets it (ky-kubernetes
+	// cell/apps/idp.py). Without it the card starts the sign-in itself, past the app's pages for a refusal.
+	launch, err := url.Parse(redirects[0])
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	code, raw := b.do("POST", issuer+path, map[string]any{"clientId": id, "clientName": id, "clientType": "confidential", "launchUrl": launch.Scheme + "://" + launch.Host,
+		"redirectUris": redirects, "backchannelLogoutUri": logout}, b.stepUp(adminPass, "POST", path))
 	var ans struct {
 		Secret string `json:"clientSecret"`
 	}
 	if err := json.Unmarshal(raw, &ans); code != 200 || err != nil || ans.Secret == "" {
 		b.t.Fatalf("client %s: %d and no secret", id, code) // the body holds the secret: never logged
 	}
-	// App entitlement and app access are separate. Once an org enables the app,
-	// every active member of that org should have access in this scenario.
-	var registry struct {
-		Records []struct {
-			ID, ClientID string
-			Revision     int
-		}
-	}
-	if err := json.Unmarshal(b.must(200, "GET", issuer+"/api/admin/app-registry", nil, b.staffOrg()), &registry); err != nil {
-		b.t.Fatal(err)
-	}
-	for _, record := range registry.Records {
-		if record.ClientID == id {
-			b.admin(adminPass, 200, "PUT", issuer+"/api/admin/app-registry/"+record.ID+"/access-policy",
-				map[string]any{"mode": "all_active_users", "enabled": true, "revision": record.Revision})
-			return ans.Secret
-		}
-	}
-	b.t.Fatalf("no app registry record for %s", id)
-	return ""
+	return ans.Secret
 }
 
 // tlsFiles makes the run's CA and one certificate for the .test names front and the mail sink serve.
@@ -436,7 +465,7 @@ func tlsFiles(t *testing.T) (ca, cert, key string) {
 		t.Fatal(err)
 	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "id.e2e.test"},
-		DNSNames: []string{"id.e2e.test", "cal-x.e2e.test", "cal-y.e2e.test", "messages.e2e.test", "post.e2e.test", "notes.e2e.test", "s3.e2e.test", "smtp.e2e.test", "postgres", "kypost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		DNSNames: []string{"id.e2e.test", "cal-x.e2e.test", "cal-y.e2e.test", "messages.e2e.test", "post.e2e.test", "notes.e2e.test", "drive.e2e.test", "vault.e2e.test", "billing.e2e.test", "witness.e2e.test", "s3.e2e.test", "smtp.e2e.test", "postgres", "kypost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, caTmpl, &leafKey.PublicKey, caKey)
 	if err != nil {

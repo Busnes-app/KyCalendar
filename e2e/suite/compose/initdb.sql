@@ -5,3 +5,4 @@ CREATE DATABASE kyidentity ENCODING 'UTF8' LOCALE 'C' TEMPLATE template0; -- KyI
 CREATE DATABASE kymessages;
 CREATE DATABASE kypost ENCODING 'UTF8' LOCALE 'C' TEMPLATE template0; -- KyPost requires the C locale too
 CREATE DATABASE kynotes;
+CREATE DATABASE kydrive;
