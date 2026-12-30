@@ -69,18 +69,18 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 		"a calendar-key part": obj(calPart),
 		"another provenance":  obj(under(wk, 1, "client")),
 	} {
-		if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, objs, store.OwnerLimits{}, wrap, "m"); !errors.Is(err, store.ErrInvalidParts) {
+		if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, store.SealedFeed{Objects: objs, Worker: wrap, Mark: "m"}, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidParts) {
 			t.Errorf("%s: %v, want ErrInvalidParts", name, err)
 		}
 	}
-	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, store.WorkerWrap{ID: wk.ID, Version: 1}, "m"); !errors.Is(err, store.ErrInvalidParts) {
+	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, store.SealedFeed{Objects: obj(under(wk, 1, "feed")), Worker: store.WorkerWrap{ID: wk.ID, Version: 1}, Mark: "m"}, store.OwnerLimits{}); !errors.Is(err, store.ErrInvalidParts) {
 		t.Errorf("no wrap: %v", err)
 	}
 	stale := store.WorkerWrap{ID: wk.ID, Version: 2, Wrapped: []byte("wrapped")}
-	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(wk, 2, "feed")), store.OwnerLimits{}, stale, "m"); !errors.Is(err, store.ErrRotateRequired) {
+	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, store.SealedFeed{Objects: obj(under(wk, 2, "feed")), Worker: stale, Mark: "m"}, store.OwnerLimits{}); !errors.Is(err, store.ErrRotateRequired) {
 		t.Errorf("a version the calendar doesn't have: %v, want ErrRotateRequired", err)
 	}
-	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, wrap, "m"); err != nil {
+	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, store.SealedFeed{Objects: obj(under(wk, 1, "feed")), Worker: wrap, Mark: "m"}, store.OwnerLimits{}); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 	got, err := cs.WorkerWraps(ctx, cal.ID, []string{wk.ID, other.ID})
@@ -89,7 +89,7 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 	}
 	// The next run's key replaces this one in the same write.
 	next := store.WorkerWrap{ID: other.ID, Version: 1, Wrapped: []byte("next")}
-	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(other, 1, "feed")), store.OwnerLimits{}, next, "m"); err != nil {
+	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, store.SealedFeed{Objects: obj(under(other, 1, "feed")), Worker: next, Mark: "m"}, store.OwnerLimits{}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := cs.WorkerWraps(ctx, cal.ID, []string{wk.ID, other.ID}); len(got) != 1 || got[other.ID].ID != other.ID {
@@ -109,7 +109,7 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 		}
 		done := make(chan error, 1)
 		go func() {
-			done <- cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, wrap, "m")
+			done <- cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, store.SealedFeed{Objects: obj(under(wk, 1, "feed")), Worker: wrap, Mark: "m"}, store.OwnerLimits{})
 		}()
 		for waiting, end := 0, time.Now().Add(10*time.Second); waiting == 0; time.Sleep(10 * time.Millisecond) {
 			if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple')`).Scan(&waiting); err != nil || time.Now().After(end) {
@@ -189,7 +189,7 @@ func TestSealedSubscriptionSizeLimit(t *testing.T) {
 		return n
 	}
 	replace := func(size int, wrapped, mark string) error {
-		return cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, content(size), store.OwnerLimits{}, store.WorkerWrap{ID: wk.ID, Version: 1, Wrapped: []byte(wrapped)}, mark)
+		return cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, store.SealedFeed{Objects: content(size), Worker: store.WorkerWrap{ID: wk.ID, Version: 1, Wrapped: []byte(wrapped)}, Mark: mark}, store.OwnerLimits{})
 	}
 	stored := func() string {
 		t.Helper()
@@ -273,4 +273,154 @@ func TestPlainSubscriptionHasNoSizeLimit(t *testing.T) {
 	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, cal.OwnerID, cal.ID, objs, store.OwnerLimits{}, nil); err != nil {
 		t.Fatalf("49 MiB on a self-hosted server: %v", err)
 	}
+}
+
+// A refresh may name entries it leaves as they are. They count towards every limit, and the write is refused
+// whole if one isn't there as the refresh stored it: another mark, a part of another kind, no worker key.
+func TestSealedSubscriptionKeepsEntries(t *testing.T) {
+	st, u, cal := setupE2EEStore(t)
+	ctx := context.Background()
+	cs := st.Calendars()
+	db, q := store.DBForTest(st)
+	if err := cs.AttachSubscription(ctx, store.DefaultOrg, u.ID, cal.ID, &store.Subscription{URLSealed: "sealed", URLHost: "feed.example", NextCheckAt: time.Now().Add(time.Hour)}, 10); err != nil {
+		t.Fatal(err)
+	}
+	seal := func(wk *contentkey.WorkerKey, size int, uids ...string) (objs []*store.CalendarObject) {
+		t.Helper()
+		for _, uid := range uids {
+			p, err := wk.SealV2(string(store.DefaultOrg), contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "feed"}, cal.ID, 1, uid, make([]byte, size))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := contentkey.EncodePartsV2([]contentkey.PartV2{p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			objs = append(objs, &store.CalendarObject{Name: uid + ".ics", Component: "VEVENT", UID: uid, Data: v2Skel(uid), Sealed: b})
+		}
+		return objs
+	}
+	key := func() *contentkey.WorkerKey {
+		wk, err := contentkey.NewWorkerKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wk
+	}
+	replace := func(wk *contentkey.WorkerKey, objs []*store.CalendarObject, marks map[string]string, lim store.OwnerLimits) error {
+		return cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, store.SealedFeed{Objects: objs, Marks: marks, Mark: "m",
+			Worker: store.WorkerWrap{ID: wk.ID, Version: 1, Wrapped: []byte("wrapped")}}, lim)
+	}
+	names := func() string {
+		t.Helper()
+		objs, err := cs.ListObjects(ctx, cal.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		for _, o := range objs {
+			fmt.Fprintf(&b, "%s %x\n", o.Name, sha256.Sum256(o.Sealed))
+		}
+		rows, err := db.QueryContext(ctx, `SELECT id FROM worker_keys ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintln(&b, "key", id)
+		}
+		return b.String()
+	}
+	first := key()
+	marks := map[string]string{"a.ics": "ma", "b.ics": "mb"}
+	if err := replace(first, seal(first, 100, "a", "b"), marks, store.OwnerLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cs.SubscriptionMarks(ctx, cal.ID); err != nil || len(got) != 2 || got["a.ics"] != "ma" || got["b.ics"] != "mb" {
+		t.Fatalf("marks %v %v", got, err)
+	}
+	refused := func(what string, want error, marks map[string]string, size int, lim store.OwnerLimits) {
+		t.Helper()
+		before := names()
+		wk := key()
+		if err := replace(wk, seal(wk, size, "c"), marks, lim); !errors.Is(err, want) {
+			t.Errorf("%s: %v, want %v", what, err, want)
+		}
+		if after := names(); after != before {
+			t.Errorf("%s changed the copy:\n%s\n%s", what, before, after)
+		}
+	}
+	with := func(a string) map[string]string { return map[string]string{"a.ics": a, "c.ics": "mc"} }
+	refused("another mark", store.ErrSubscriptionChanged, with("other"), 100, store.OwnerLimits{})
+	refused("no mark", store.ErrSubscriptionChanged, with(""), 100, store.OwnerLimits{})
+	refused("an entry that isn't there", store.ErrSubscriptionChanged, map[string]string{"z.ics": "mz", "c.ics": "mc"}, 100, store.OwnerLimits{})
+	refused("the owner's count", store.ErrQuotaExceeded, with("ma"), 100, store.OwnerLimits{MaxObjects: 1})
+	refused("the owner's bytes", store.ErrQuotaExceeded, with("ma"), 1000, store.OwnerLimits{MaxBytes: 1400})
+	if _, err := db.ExecContext(ctx, q(`UPDATE calendar_objects SET feed_mark = '' WHERE name = ?`), "a.ics"); err != nil {
+		t.Fatal(err)
+	}
+	refused("an entry of an earlier version", store.ErrSubscriptionChanged, with(""), 100, store.OwnerLimits{})
+	if _, err := db.ExecContext(ctx, q(`UPDATE calendar_objects SET feed_mark = 'ma' WHERE name = ?`), "a.ics"); err != nil {
+		t.Fatal(err)
+	}
+
+	// b goes, a stays under its key, c comes under the new one; with b gone too the first key goes.
+	second := key()
+	if err := replace(second, seal(second, 100, "c"), with("ma"), store.OwnerLimits{MaxObjects: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cs.WorkerWraps(ctx, cal.ID, []string{first.ID, second.ID}); len(got) != 2 {
+		t.Errorf("%d worker keys, want both", len(got))
+	}
+	if err := replace(key(), nil, map[string]string{"c.ics": "mc"}, store.OwnerLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cs.WorkerWraps(ctx, cal.ID, []string{first.ID, second.ID}); len(got) != 1 || got[second.ID].ID == "" {
+		t.Errorf("worker keys %v, want only the second", got)
+	}
+
+	// The whole calendar counts, not only what is new.
+	uids, full := []string{"a"}, map[string]string{"a.ics": "ma"}
+	for i := range 50 {
+		uids = append(uids, fmt.Sprintf("p%02d", i))
+		full[uids[i+1]+".ics"] = "mp"
+	}
+	big := key()
+	if err := replace(big, seal(big, 980_000, uids...), full, store.OwnerLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	full["c.ics"] = "mc"
+	refused("too large with what it keeps", store.ErrSubscriptionTooLarge, full, 980_000, store.OwnerLimits{})
+
+	// Only what a refresh sealed to the newest key version is kept.
+	stored := func(what string, p contentkey.PartV2, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := contentkey.EncodePartsV2([]contentkey.PartV2{p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, q(`UPDATE calendar_objects SET sealed = ? WHERE name = ?`), b, "a.ics"); err != nil {
+			t.Fatal(err)
+		}
+		refused(what, store.ErrSubscriptionChanged, with("ma"), 100, store.OwnerLimits{})
+	}
+	part := contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1, Provenance: "feed"}
+	p, err := big.SealV2(string(store.DefaultOrg), part, cal.ID, 2, "a", []byte("x"))
+	stored("a part of another key version", p, err)
+	ck, _ := contentkey.CalendarKeyFromSeed(cal.ID, 1, bytes.Repeat([]byte{1}, 32))
+	p, err = ck.SealV2(string(store.DefaultOrg), part, "a", []byte("x"))
+	stored("a part under the calendar's own key", p, err)
+
+	// Without its key a kept entry could never be opened.
+	if _, err := db.ExecContext(ctx, `DELETE FROM worker_keys`); err != nil {
+		t.Fatal(err)
+	}
+	refused("a lost worker key", store.ErrSubscriptionChanged, map[string]string{"p00.ics": "mp", "c.ics": "mc"}, 100, store.OwnerLimits{})
 }

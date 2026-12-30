@@ -667,6 +667,13 @@ it('seals an edit of the item as read and sends it with its version', async () =
   expect(calendarCrypto.editPersonalEvent).toHaveBeenCalledOnce();
   vi.mocked(putPersonalObject).mockRejectedValueOnce(new ItemConflict());
   await expect(data.updateEvent!(ev, body)).rejects.toMatchObject({ status: 412 });
+  // Busy: the same edit goes out again against the same version.
+  const before = vi.mocked(putPersonalObject).mock.calls.length;
+  vi.mocked(putPersonalObject).mockRejectedValueOnce(new ItemWriteFailed(503, 'unavailable'));
+  await expect(data.updateEvent!(ev, body)).rejects.toMatchObject({ status: 503 });
+  await data.updateEvent!(ev, body);
+  const [refused, again] = vi.mocked(putPersonalObject).mock.calls.slice(before);
+  expect(again.slice(3)).toEqual(refused.slice(3));
   // What a hosted event cannot keep is refused, not dropped silently.
   await expect(data.updateEvent!(ev, { ...body, attendees: ['a@example.test'] })).rejects.toMatchObject({ code: 'hosted_fields' });
   await expect(data.updateEvent!(ev, { ...body, resources: ['room'] })).rejects.toMatchObject({ code: 'hosted_fields' });
