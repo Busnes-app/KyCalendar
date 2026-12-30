@@ -197,7 +197,7 @@ func TestTenantDirectoryReplayedUpdateStillRevokesAnAdmin(t *testing.T) {
 	if second == nil || !signedIn(s, second) {
 		t.Fatal("second sign-in")
 	}
-	if err := s.store.Users().UpdateKySignOnProfile(ctx, staffer.ID, "newer", "newer@example.com"); err != nil {
+	if err := s.store.Users().UpdateKySignOnProfile(ctx, staffer.ID, "newer", "newer@example.com", 1); err != nil {
 		t.Fatal(err)
 	}
 	if code := directoryEvent(t, s, "user.updated", "e1", scimBody("staffer", "org-staff", true, "first")); code != http.StatusNoContent || signedIn(s, second) {

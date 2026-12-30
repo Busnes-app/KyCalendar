@@ -213,6 +213,45 @@ type Store interface {
 	Close() error
 }
 
+// BoundUsers are the writes a directory message makes to an account it found.
+type BoundUsers interface {
+	// RevokeSSOUser deletes a non-local account's sessions, MFA challenges, device pairings and
+	// app passwords in one transaction, after setting it inactive when deactivate is true (rows
+	// first). It never sets an account active, nor does ResumeSSOUser one that it set inactive. Local
+	// or missing: ErrNotFound.
+	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
+	// EndSSOSignIns is RevokeSSOUser without deactivate for what was made up to until, when KyIdentity
+	// reset the person's second factor: a late delivery leaves a newer sign-in alone. Zero: everything.
+	EndSSOSignIns(ctx context.Context, userID string, until time.Time) error
+	// RevokeErasedSSOUser is RevokeSSOUser with deactivate for an erased person: it also sets the username
+	// to "removed:" and the account's ID, so that the name is free for the next account, and removes the
+	// display name, the address, the outgoing messages from and to them and their inbox.
+	RevokeErasedSSOUser(ctx context.Context, userID string) error
+	// EndSSOUser is RevokeSSOUser with deactivate for a removal by the directory: a later ResumeSSOUser
+	// may give the account back, and its native sign-ins count as expired then. It applies whatever its
+	// order, unless the account is active by an update with a higher revision that was not signed in an
+	// earlier second. What RevokeSSOUser ended before stays ended for good. With at.Deleted it applies
+	// always and for good, and frees the username (as RevokeErasedSSOUser), which an empty display name
+	// takes first. With at.Final it ends the account for good too, frees nothing, and no app counts as expired;
+	// and a sign-in whose ID token was issued no later than at was signed makes no session any more
+	// (CreateSession: ErrSSOSessionEnded), whatever makes the account active. The same goes for PauseSSOUser and
+	// EndUnknownSubject.
+	EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
+	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
+	// status stays. ResumeSSOUser makes one active that is paused or that EndSSOUser ended, and changes no other. Both record the
+	// order they came with; one older than what was applied since changes nothing and is ErrNotFound,
+	// as is a missing account. A resume that is after what was applied by its revision or by the second
+	// it was signed in, but not by both, changes nothing and is ErrOutOfOrder: it may be sent again, signed
+	// anew. An account that is neither takes one with a lower revision that was signed later; with at.Final
+	// only an active one does, and only a pause.
+	PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
+	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
+	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
+	// revision is the directory event's number. Any other provider or missing, a deleted person's (its username is
+	// "removed:" and the ID), or a number below the recorded one: ErrNotFound.
+	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string, revision int64) error
+}
+
 // UserStore defines repository operations for accounts.
 type UserStore interface {
 	CreateUser(ctx context.Context, u *User) error
@@ -222,7 +261,8 @@ type UserStore interface {
 	CreateSSOUser(ctx context.Context, u *User) error
 	// CreateDirectoryUser is CreateUser for the directory: an active account takes back an end kept for its
 	// subject, unless that is final (ErrSubjectEnded). With at it does so as ReviveUnknownSubject does, but
-	// answers ErrOutOfOrder whenever the end stands; without at, whatever the end's order.
+	// answers ErrOutOfOrder whenever the end stands, and checks the binding as CreateSSOUser does; without
+	// at, whatever the end's order.
 	CreateDirectoryUser(ctx context.Context, u *User, at *DirectoryOrder) error
 	// CreateUserAs is CreateUser by actor: ErrActorRevoked unless actor is still an active
 	// administrator with a live session, checked under the local-admins lock.
@@ -292,33 +332,11 @@ type UserStore interface {
 	// video meetings closing in one row-first transaction; outside scope, installer-owned or
 	// missing: ErrNotFound.
 	RevokeSCIMUser(ctx context.Context, scope SCIMScope, id string) error
-	// RevokeSSOUser deletes a non-local account's sessions, MFA challenges, device pairings and
-	// app passwords in one transaction, after setting it inactive when deactivate is true (rows
-	// first). It never sets an account active, nor does ResumeSSOUser one that it set inactive. Local
-	// or missing: ErrNotFound.
-	RevokeSSOUser(ctx context.Context, userID string, deactivate bool) error
-	// EndSSOSignIns is RevokeSSOUser without deactivate for what was made up to until, when KyIdentity
-	// reset the person's second factor: a late delivery leaves a newer sign-in alone. Zero: everything.
-	EndSSOSignIns(ctx context.Context, userID string, until time.Time) error
-	// RevokeErasedSSOUser is RevokeSSOUser with deactivate for an erased person: it also sets the username
-	// to "removed:" and the account's ID, so that the name is free for the next account, and removes the
-	// display name, the address, the outgoing messages from and to them and their inbox.
-	RevokeErasedSSOUser(ctx context.Context, userID string) error
-	// EndSSOUser is RevokeSSOUser with deactivate for a removal by the directory: a later ResumeSSOUser
-	// may give the account back, and its native sign-ins count as expired then. It applies whatever its
-	// order, unless the account is active by an update with a higher revision that was not signed in an
-	// earlier second. What RevokeSSOUser ended before stays ended for good. With at.Deleted it applies
-	// always and for good, and frees the username (as RevokeErasedSSOUser), which an empty display name
-	// takes first.
-	EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
-	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
-	// status stays. ResumeSSOUser makes one active that is paused or that EndSSOUser ended, and changes no other. Both record the
-	// order they came with; one older than what was applied since changes nothing and is ErrNotFound,
-	// as is a missing account. A resume that is after what was applied by its revision or by the second
-	// it was signed in, but not by both, changes nothing and is ErrOutOfOrder: it may be sent again, signed
-	// anew. An account that is neither takes one with a lower revision that was signed later.
-	PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
-	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
+	// BoundTo is the same writes for a message of issuer's directory, whatever happened since its account was
+	// read: each checks, under the lock BindSignIn and ReattachSSOUser hold, that issuer is still the stored
+	// sign-in binding (ErrBindingChanged) and the account's (ErrNotFound).
+	BoundTo(issuer string) BoundUsers
+	BoundUsers
 	// EndUnknownSubject and ReviveUnknownSubject are EndSSOUser and ResumeSSOUser for somebody who has no
 	// account here yet: while an end stands, CreateUser and its siblings answer ErrSubjectEnded for an
 	// active account with that issuer and subject, and for any account once the end is final. All of them
@@ -327,9 +345,6 @@ type UserStore interface {
 	EndUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, final bool, at DirectoryOrder) error
 	// An end is taken back only for the org it was kept for.
 	ReviveUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, at DirectoryOrder) error
-	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
-	// Any other provider or missing, or a deleted person's (its username is "removed:" and the ID): ErrNotFound.
-	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error
 	// UpdateHostedProfile sets a multi-tenant kysignon account's username, display name and calendar address, each
 	// kept where it is "". What another account has is never taken over, and the rest is set. An address then stays,
 	// and the answer is ErrAddressTaken. A username (or a reserved one) doesn't, as people would go on seeing it: it

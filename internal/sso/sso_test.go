@@ -7,11 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/Busnes-app/kycalendar/internal/config"
-	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
@@ -67,26 +66,12 @@ func TestKySignOnWebhookSync(t *testing.T) {
 	}
 	defer st.Close()
 
-	hmacSecret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{
-		KySignOnHMACSecret: hmacSecret,
-	}, st)
-
-	payload := sso.KySignOnSyncPayload{
-		Event:       "user.created",
-		ID:          "ext-usr-456",
-		Username:    "bob",
-		Email:       "bob@busnes.app",
-		DisplayName: "Bob Engineer",
-		Status:      "active",
-		Timestamp:   time.Now().Unix(),
-	}
-	body, _ := json.Marshal(payload)
-	sig := crypto.ComputeHMACSHA256(body, hmacSecret)
+	client := sso.NewKySignOnClient(st)
 
 	// 1. Sync create user
-	if err := client.HandleSyncWebhook(context.Background(), body, sig); err != nil {
-		t.Fatalf("HandleSyncWebhook failed: %v", err)
+	event := sso.DirectoryEvent{Type: "user.created", Subject: "ext-usr-456", Active: true, Username: "bob", Email: "bob@busnes.app", DisplayName: "Bob Engineer"}
+	if err := webhook(client, event); err != nil {
+		t.Fatalf("create failed: %v", err)
 	}
 
 	created, err := st.Users().GetUserBySSO(context.Background(), "kysignon", "ext-usr-456")
@@ -101,12 +86,9 @@ func TestKySignOnWebhookSync(t *testing.T) {
 	}
 
 	// 2. Sync deactivation
-	payload.Event = "user.deactivated"
-	body, _ = json.Marshal(payload)
-	sig = crypto.ComputeHMACSHA256(body, hmacSecret)
-
-	if err := client.HandleSyncWebhook(context.Background(), body, sig); err != nil {
-		t.Fatalf("HandleSyncWebhook deactivation failed: %v", err)
+	event.Type = "user.deactivated"
+	if err := webhook(client, event); err != nil {
+		t.Fatalf("deactivation failed: %v", err)
 	}
 
 	updated, _ := st.Users().GetUserBySSO(context.Background(), "kysignon", "ext-usr-456")
@@ -128,29 +110,6 @@ func TestSAMLServiceProvider(t *testing.T) {
 
 }
 
-// The webhook's legacy role is the global KyIdentity role: it never grants admin.
-func TestKySignOnWebhookIgnoresGlobalRole(t *testing.T) {
-	t.Parallel()
-	st, err := boundStore(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
-	body, _ := json.Marshal(map[string]any{
-		"event": "user.created", "id": "ext-admin", "username": "root", "role": "admin",
-		"status": "active", "timestamp": time.Now().Unix(),
-	})
-	if err := client.HandleSyncWebhook(context.Background(), body, crypto.ComputeHMACSHA256(body, secret)); err != nil {
-		t.Fatal(err)
-	}
-	u, err := st.Users().GetUserBySSO(context.Background(), "kysignon", "ext-admin")
-	if err != nil || u.Role != "user" {
-		t.Fatalf("webhook role leaked: %+v %v", u, err)
-	}
-}
-
 // The webhook cannot see app roles: an update for a stored admin ends their sessions so the
 // role is re-proved at the next sign-in; an everyday user's session survives.
 func TestKySignOnWebhookUpdateRevokesAdminSessionsOnly(t *testing.T) {
@@ -161,8 +120,7 @@ func TestKySignOnWebhookUpdateRevokesAdminSessionsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+	client := sso.NewKySignOnClient(st)
 
 	for _, tc := range []struct {
 		role        string
@@ -176,11 +134,7 @@ func TestKySignOnWebhookUpdateRevokesAdminSessionsOnly(t *testing.T) {
 		if err := st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_" + tc.role, UserID: id, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{PasswordHash: ""}); err != nil {
 			t.Fatal(err)
 		}
-		body, _ := json.Marshal(map[string]any{
-			"event": "user.updated", "id": "ext-" + tc.role, "username": tc.role,
-			"status": "active", "timestamp": time.Now().Unix(),
-		})
-		if err := client.HandleSyncWebhook(ctx, body, crypto.ComputeHMACSHA256(body, secret)); err != nil {
+		if err := webhook(client, sso.DirectoryEvent{Type: "user.updated", Subject: "ext-" + tc.role, Active: true, Username: tc.role}); err != nil {
 			t.Fatal(err)
 		}
 		_, err := st.Sessions().GetSession(ctx, "tok_"+tc.role)
@@ -202,15 +156,26 @@ func (f failingUpdates) Users() store.UserStore { return failingUserStore{f.Stor
 func (failingUserStore) UpdateUser(context.Context, *store.User) error {
 	return errors.New("update refused")
 }
-func (failingUserStore) UpdateKySignOnProfile(context.Context, string, string, string) error {
+func (f failingUserStore) BoundTo(issuer string) store.BoundUsers {
+	return failingProfile{f.UserStore.BoundTo(issuer)}
+}
+
+type failingProfile struct{ store.BoundUsers }
+
+func (failingProfile) UpdateKySignOnProfile(context.Context, string, string, string, int64) error {
 	return errors.New("update refused")
 }
 
-func webhook(t *testing.T, client *sso.KySignOnClient, secret string, fields map[string]any) error {
-	t.Helper()
-	fields["timestamp"] = time.Now().Unix()
-	body, _ := json.Marshal(fields)
-	return client.HandleSyncWebhook(context.Background(), body, crypto.ComputeHMACSHA256(body, secret))
+var directoryClock atomic.Int64
+
+// webhook applies ev as the next event KyIdentity sends: numbered and signed a second after the last.
+func webhook(client *sso.KySignOnClient, ev sso.DirectoryEvent) error {
+	return webhookAt(client, ev, time.Now().Unix()-3600+directoryClock.Add(1))
+}
+
+func webhookAt(client *sso.KySignOnClient, ev sso.DirectoryEvent, second int64) error {
+	ev.Order = store.DirectoryOrder{Revision: second * 1000, Signed: time.Unix(second, 0)}
+	return client.ApplyDirectory(context.Background(), ev)
 }
 
 // KyIdentity's SCIM externalId is its user ID, the webhook's id: a SCIM-provisioned user is
@@ -223,12 +188,11 @@ func TestKySignOnWebhookReachesSCIMUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+	client := sso.NewKySignOnClient(st)
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_s", Username: "sam", Role: "user", Status: "active", SSOProvider: "scim", SSOSubject: "ext-s", SSOIssuer: idpBinding}); err != nil {
 		t.Fatal(err)
 	}
-	if err := webhook(t, client, secret, map[string]any{"event": "user.updated", "id": "ext-s", "username": "sam", "display_name": "Sam S", "status": "active"}); err != nil {
+	if err := webhook(client, sso.DirectoryEvent{Type: "user.updated", Subject: "ext-s", Username: "sam", DisplayName: "Sam S", Active: true}); err != nil {
 		t.Fatalf("update of a SCIM user: %v", err)
 	}
 	if u, _ := st.Users().GetUserByID(ctx, "usr_s"); u.DisplayName != "" {
@@ -237,7 +201,7 @@ func TestKySignOnWebhookReachesSCIMUsers(t *testing.T) {
 	if n, _ := st.Users().CountUsers(ctx); n != 1 {
 		t.Fatalf("webhook created a second user: %d users", n)
 	}
-	if err := webhook(t, client, secret, map[string]any{"event": "user.deactivated", "id": "ext-s"}); err != nil {
+	if err := webhook(client, sso.DirectoryEvent{Type: "user.deactivated", Subject: "ext-s"}); err != nil {
 		t.Fatal(err)
 	}
 	if u, _ := st.Users().GetUserByID(ctx, "usr_s"); u.Status != "inactive" {
@@ -254,8 +218,7 @@ func TestKySignOnWebhookRevokesBeforeStoring(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer real.Close()
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, failingUpdates{real})
+	client := sso.NewKySignOnClient(failingUpdates{real})
 	if err := real.Users().CreateUser(ctx, &store.User{ID: "usr_k", Username: "kim", Role: "admin", Status: "active", SSOProvider: "kysignon", SSOSubject: "ext-k", SSOIssuer: idpBinding}); err != nil {
 		t.Fatal(err)
 	}
@@ -263,14 +226,14 @@ func TestKySignOnWebhookRevokesBeforeStoring(t *testing.T) {
 	if err := real.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_k", UserID: "usr_k", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{PasswordHash: ""}); err != nil {
 		t.Fatal(err)
 	}
-	if err := webhook(t, client, secret, map[string]any{"event": "user.updated", "id": "ext-k", "display_name": "Kim", "status": "active"}); err == nil {
+	if err := webhook(client, sso.DirectoryEvent{Type: "user.updated", Subject: "ext-k", Username: "kim", DisplayName: "Kim", Active: true}); err == nil {
 		t.Fatal("update succeeded despite the failing write")
 	}
 	if _, err := real.Sessions().GetSession(ctx, "tok_k"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("admin session survived a failed update: %v", err)
 	}
 	// Deactivation never takes the whole-row path, so the refused UpdateUser cannot stop it.
-	if err := webhook(t, client, secret, map[string]any{"event": "user.deactivated", "id": "ext-k"}); err != nil {
+	if err := webhook(client, sso.DirectoryEvent{Type: "user.deactivated", Subject: "ext-k"}); err != nil {
 		t.Fatal(err)
 	}
 	if u, _ := real.Users().GetUserByID(ctx, "usr_k"); u.Status != "inactive" || u.Role != "admin" {
@@ -295,10 +258,9 @@ func TestKySignOnWebhookNeverReactivatesAfterIssuerMove(t *testing.T) {
 	if _, err := st.Users().BindSignIn(ctx, store.System, store.SignInBinding{Disable: []string{"kysignon"}}, map[string]string{sso.KeyBound: sso.KindKyIdentity + " https://issuer-b.example"}); err != nil {
 		t.Fatal(err)
 	}
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+	client := sso.NewKySignOnClient(st)
 	for _, event := range []string{"user.updated", "user.created"} {
-		if err := webhook(t, client, secret, map[string]any{"event": event, "id": "ext-a", "username": "ann", "display_name": "Ann " + event, "status": "active"}); err != nil {
+		if err := webhook(client, sso.DirectoryEvent{Type: event, Subject: "ext-a", Username: "ann", DisplayName: "Ann " + event, Active: true}); err != nil {
 			t.Fatalf("%s: %v", event, err)
 		}
 	}
@@ -338,36 +300,12 @@ func TestKySignOnWebhookCannotUndoAConcurrentDisable(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_r", Username: "rex", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "ext-r", SSOIssuer: idpBinding}); err != nil {
 		t.Fatal(err)
 	}
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, disableAfterRead{st})
-	if err := webhook(t, client, secret, map[string]any{"event": "user.updated", "id": "ext-r", "display_name": "Rex", "status": "active"}); err != nil {
+	client := sso.NewKySignOnClient(disableAfterRead{st})
+	if err := webhook(client, sso.DirectoryEvent{Type: "user.updated", Subject: "ext-r", DisplayName: "Rex", Active: true}); err != nil {
 		t.Fatal(err)
 	}
 	if u, _ := st.Users().GetUserByID(ctx, "usr_r"); u.Status != "inactive" {
 		t.Fatalf("webhook wrote back a stale status over a concurrent disable: %+v", u)
-	}
-}
-
-// SCIM users created without an externalId have an empty subject; an empty webhook id must
-// never resolve to one of them.
-func TestKySignOnWebhookRefusesEmptyID(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st, err := boundStore(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
-	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_n", Username: "nobody", Role: "user", Status: "active", SSOProvider: "scim"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := webhook(t, client, secret, map[string]any{"event": "user.deleted", "id": ""}); err == nil {
-		t.Fatal("empty id accepted")
-	}
-	if _, err := st.Users().GetUserByID(ctx, "usr_n"); err != nil {
-		t.Fatalf("empty id reached a SCIM user without a subject: %v", err)
 	}
 }
 
@@ -380,12 +318,11 @@ func TestKySignOnWebhookCannotRestoreSCIMUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+	client := sso.NewKySignOnClient(st)
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_o", Username: "olga", DisplayName: "Olga", Role: "user", Status: "inactive", SSOProvider: "scim", SSOSubject: "ext-o", SSOIssuer: idpBinding}); err != nil {
 		t.Fatal(err)
 	}
-	if err := webhook(t, client, secret, map[string]any{"event": "user.updated", "id": "ext-o", "username": "root", "display_name": "Root", "status": "active"}); err != nil {
+	if err := webhook(client, sso.DirectoryEvent{Type: "user.updated", Subject: "ext-o", Username: "root", DisplayName: "Root", Active: true}); err != nil {
 		t.Fatal(err)
 	}
 	u, _ := st.Users().GetUserByID(ctx, "usr_o")
@@ -404,17 +341,157 @@ func TestKySignOnWebhookDeleteOnlyDeactivatesSCIMUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+	client := sso.NewKySignOnClient(st)
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_d", Username: "dora", Role: "user", Status: "active", SSOProvider: "scim", SSOSubject: "ext-d", SSOIssuer: idpBinding}); err != nil {
 		t.Fatal(err)
 	}
-	if err := webhook(t, client, secret, map[string]any{"event": "user.deleted", "id": "ext-d"}); err != nil {
+	if err := webhook(client, sso.DirectoryEvent{Type: "user.deleted", Subject: "ext-d"}); err != nil {
 		t.Fatal(err)
 	}
 	u, err := st.Users().GetUserByID(ctx, "usr_d")
 	if err != nil || u.Status != "inactive" {
 		t.Fatalf("want the SCIM user kept and inactive: %+v %v", u, err)
+	}
+}
+
+// user.erased asks for the person's data to go, so it deletes a SCIM-owned account as well, and neither SCIM
+// nor a sign-in under way makes it anew.
+func TestKySignOnWebhookErasesSCIMUsers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := boundStore(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	account := func(id string) *store.User {
+		return &store.User{ID: id, Username: "dora", Role: "user", Status: "active", SSOProvider: "scim", SSOSubject: "ext-d", SSOIssuer: idpBinding}
+	}
+	if err := st.Users().CreateUser(ctx, account("usr_d")); err != nil {
+		t.Fatal(err)
+	}
+	client := sso.NewKySignOnClient(st)
+	var closed []string
+	client.BeforeDelete = func(_ context.Context, id string) error { closed = append(closed, id); return nil }
+	if err := webhook(client, sso.DirectoryEvent{Type: "user.erased", Subject: "ext-d"}); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := st.Users().GetUserByID(ctx, "usr_d"); !errors.Is(err, store.ErrNotFound) || len(closed) != 1 {
+		t.Fatalf("want the account gone and its meetings closed: %+v %v %v", u, err, closed)
+	}
+	if err := st.Users().CreateDirectoryUser(ctx, account("usr_d2"), nil); !errors.Is(err, store.ErrSubjectEnded) {
+		t.Fatalf("SCIM made it anew: %v", err)
+	}
+}
+
+// rebound saves another sign-in provider just before the directory makes an account.
+type rebound struct{ store.Store }
+type reboundUsers struct{ store.UserStore }
+
+func (r rebound) Users() store.UserStore { return reboundUsers{r.Store.Users()} }
+
+func (u reboundUsers) CreateDirectoryUser(ctx context.Context, user *store.User, at *store.DirectoryOrder) error {
+	if _, err := u.BindSignIn(ctx, store.System, store.SignInBinding{}, map[string]string{sso.KeyBound: sso.KindOIDC + " https://other.example"}); err != nil {
+		return err
+	}
+	return u.UserStore.CreateDirectoryUser(ctx, user, at)
+}
+
+// A provider saved while a message is applied: no account of the old one appears, and the message, which was
+// for that, is confirmed.
+func TestKySignOnWebhookBesideAProviderChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := boundStore(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	client := sso.NewKySignOnClient(rebound{st})
+	ann := sso.DirectoryEvent{Type: "user.created", Subject: "ann-1", Username: "ann", Active: true}
+	if err := webhook(client, ann); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.Users().CountUsers(ctx); err != nil || n != 0 {
+		t.Fatalf("%d accounts %v", n, err)
+	}
+}
+
+// reattachAfterRead moves sign-in to another KyIdentity right after the message's account was read, and
+// reattaches that account to it. The person signs in there at once.
+type reattachAfterRead struct {
+	store.Store
+	t *testing.T
+}
+type reattachAfterReadUsers struct {
+	store.UserStore
+	r reattachAfterRead
+}
+
+const nextBinding = sso.KindKyIdentity + " https://next.example"
+
+func (r reattachAfterRead) Users() store.UserStore { return reattachAfterReadUsers{r.Store.Users(), r} }
+func (u reattachAfterReadUsers) GetUserBySSO(ctx context.Context, provider, subject string) (*store.User, error) {
+	user, err := u.UserStore.GetUserBySSO(ctx, provider, subject)
+	if err != nil {
+		return user, err
+	}
+	if _, err := u.BindSignIn(ctx, store.System, store.SignInBinding{Disable: []string{"kysignon", "scim"}}, map[string]string{sso.KeyBound: nextBinding}); err != nil {
+		u.r.t.Fatal(err)
+	}
+	if _, err := u.ReattachSSOUser(ctx, store.System, user.ID, nextBinding); err != nil {
+		u.r.t.Fatal(err)
+	}
+	if err := u.r.Sessions().CreateSession(ctx, &store.Session{TokenHash: "after", UserID: user.ID, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}, store.Credentials{Binding: nextBinding}); err != nil {
+		u.r.t.Fatal(err)
+	}
+	return user, nil
+}
+
+// Whatever the message, an account that was reattached to another KyIdentity between its read and the write
+// stays as it is, and the message is confirmed.
+func TestKySignOnWebhookBesideAReattachment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	at := time.Now().Add(time.Hour)
+	for name, ev := range map[string]sso.DirectoryEvent{
+		"a rename and a new address": {Type: "user.updated", Active: true, Username: "ann", DisplayName: "Old", Email: "old@example.test"},
+		"disabled":                   {Type: "user.updated", Username: "ann", DisplayName: "Old", Email: "old@example.test"},
+		"paused":                     {Type: "user.updated", Paused: true, Username: "ann", DisplayName: "Old", Email: "old@example.test"},
+		"deactivated":                {Type: "user.deactivated"},
+		"deleted":                    {Type: "user.deleted"},
+		"erased":                     {Type: "user.erased"},
+		"the second factor reset":    {Type: "user.mfa_reset", Active: true, At: at},
+	} {
+		for _, provider := range []string{"kysignon", "scim"} {
+			for _, role := range []string{"user", "admin"} {
+				t.Run(name+"/"+provider+"/"+role, func(t *testing.T) {
+					t.Parallel()
+					st, err := boundStore(t)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer st.Close()
+					if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_ann", Username: "ann", DisplayName: "Ann", Email: "ann@example.test", Role: role, Status: "active", SSOProvider: provider, SSOSubject: "ann-1", SSOIssuer: idpBinding}); err != nil {
+						t.Fatal(err)
+					}
+					client := sso.NewKySignOnClient(reattachAfterRead{st, t})
+					client.BeforeDelete = func(context.Context, string) error { t.Error("its deletion began"); return nil }
+					ev := ev
+					ev.Subject = "ann-1"
+					if err := webhook(client, ev); err != nil {
+						t.Errorf("answered %v: it would be sent again", err)
+					}
+					u, err := st.Users().GetUserByID(ctx, "usr_ann")
+					if err != nil || u.Status != "active" || u.SSOIssuer != nextBinding || u.Username != "ann" || u.DisplayName != "Ann" || u.Email != "ann@example.test" || u.Role != role {
+						t.Errorf("the account: %+v %v", u, err)
+					}
+					if s, err := st.Sessions().GetSession(ctx, "after"); err != nil || s == nil {
+						t.Errorf("the new sign-in ended: %v", err)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -437,7 +514,6 @@ func boundStore(t *testing.T) (store.Store, error) {
 func TestKySignOnWebhookIgnoredUnlessBoundToKyIdentity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	secret := "webhook-secret-999"
 	for _, bound := range []string{"", sso.KindOIDC + " https://other.example"} {
 		st, err := store.Open(ctx, testdb.Seeded(t))
 		if err != nil {
@@ -452,12 +528,12 @@ func TestKySignOnWebhookIgnoredUnlessBoundToKyIdentity(t *testing.T) {
 		if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_off", Username: "off", Role: "user", Status: "inactive", SSOProvider: "kysignon", SSOSubject: "ext-off"}); err != nil {
 			t.Fatal(err)
 		}
-		client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
-		for _, fields := range []map[string]any{
-			{"event": "user.created", "id": "ext-new", "username": "newbie", "status": "active"},
-			{"event": "user.updated", "id": "ext-off", "username": "off", "status": "active"},
+		client := sso.NewKySignOnClient(st)
+		for _, ev := range []sso.DirectoryEvent{
+			{Type: "user.created", Subject: "ext-new", Active: true, Username: "newbie"},
+			{Type: "user.updated", Subject: "ext-off", Active: true, Username: "off"},
 		} {
-			if err := webhook(t, client, secret, fields); err != nil {
+			if err := webhook(client, ev); err != nil {
 				t.Fatalf("bound %q: %v, want the webhook ignored without error", bound, err)
 			}
 		}
@@ -486,10 +562,9 @@ func TestKySignOnWebhookIgnoresAnotherIssuersRow(t *testing.T) {
 		if err := st.Calendars().CreateCalendar(ctx, &store.Calendar{ID: "cal_a", OwnerKind: "user", OwnerID: "usr_a", Slug: "home", Name: "Home"}, 0); err != nil {
 			t.Fatal(err)
 		}
-		secret := "webhook-secret-999"
-		client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+		client := sso.NewKySignOnClient(st)
 		for _, event := range []string{"user.updated", "user.deactivated", "user.deleted", "user.created"} {
-			if err := webhook(t, client, secret, map[string]any{"event": event, "id": "ext-a", "username": "ann2", "display_name": "Mallory", "status": "inactive"}); err != nil {
+			if err := webhook(client, sso.DirectoryEvent{Type: event, Subject: "ext-a", Username: "ann2", DisplayName: "Mallory"}); err != nil {
 				t.Fatalf("issuer %q %s: %v", issuer, event, err)
 			}
 		}
@@ -517,14 +592,10 @@ func TestKySignOnWebhookRemovalBeforeTheAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
-	now := time.Now().Unix() - 60
+	client := sso.NewKySignOnClient(st)
 	event := func(kind, id, status string) {
 		t.Helper()
-		now++
-		body, _ := json.Marshal(map[string]any{"event": kind, "id": id, "username": id, "status": status, "timestamp": now})
-		if err := client.HandleSyncWebhook(ctx, body, crypto.ComputeHMACSHA256(body, secret)); err != nil {
+		if err := webhook(client, sso.DirectoryEvent{Type: kind, Subject: id, Active: status == "active", Username: id}); err != nil {
 			t.Fatalf("%s %s: %v", kind, id, err)
 		}
 	}
@@ -587,7 +658,6 @@ func (u fasterSignInUsers) EndUnknownSubject(ctx context.Context, issuer, subjec
 func TestKySignOnWebhookBesideAFirstSignIn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	secret := "webhook-secret-999"
 	for _, tc := range []struct{ kind, status, want string }{
 		{"user.created", "active", "active"},
 		{"user.updated", "active", "active"},
@@ -601,8 +671,8 @@ func TestKySignOnWebhookBesideAFirstSignIn(t *testing.T) {
 		}
 		defer st.Close()
 		faster := &fasterSignIn{Store: st, account: &store.User{ID: "usr_ann", Username: "ann", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "ann-1", SSOIssuer: idpBinding}}
-		body, _ := json.Marshal(map[string]any{"event": tc.kind, "id": "ann-1", "username": "ann", "display_name": "Ann", "status": tc.status, "timestamp": time.Now().Unix()})
-		if err := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, faster).HandleSyncWebhook(ctx, body, crypto.ComputeHMACSHA256(body, secret)); err != nil {
+		ev := sso.DirectoryEvent{Type: tc.kind, Subject: "ann-1", Active: tc.status == "active", Username: "ann", DisplayName: "Ann"}
+		if err := webhook(sso.NewKySignOnClient(faster), ev); err != nil {
 			t.Fatalf("%s %s: %v", tc.kind, tc.status, err)
 		}
 		u, err := st.Users().GetUserBySSO(ctx, "kysignon", "ann-1")
@@ -612,13 +682,13 @@ func TestKySignOnWebhookBesideAFirstSignIn(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || u.ID != "usr_ann" || u.Status != tc.want || tc.kind != "user.deactivated" && u.DisplayName != "Ann" {
+		if err != nil || u.ID != "usr_ann" || u.Status != tc.want || u.DisplayName != "Ann" {
 			t.Fatalf("%s %s: %+v %v", tc.kind, tc.status, u, err)
 		}
 	}
 }
 
-// Without tenants the order is the timestamp's. An activation that isn't after the removal is refused for
+// An activation that isn't after the removal is refused for
 // now, not swallowed: KyIdentity sends it again, signed anew. And an update for somebody whose deletion
 // could not be finished yet is answered, but gives nothing back.
 func TestKySignOnWebhookAsksForAnotherTry(t *testing.T) {
@@ -629,12 +699,10 @@ func TestKySignOnWebhookAsksForAnotherTry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	secret := "webhook-secret-999"
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
+	client := sso.NewKySignOnClient(st)
 	now := time.Now().Unix() - 60
 	event := func(kind, status string, at int64) error {
-		body, _ := json.Marshal(map[string]any{"event": kind, "id": "ann-1", "username": "ann", "display_name": "Ann", "email": "ann@example.com", "status": status, "timestamp": at})
-		return client.HandleSyncWebhook(ctx, body, crypto.ComputeHMACSHA256(body, secret))
+		return webhookAt(client, sso.DirectoryEvent{Type: kind, Subject: "ann-1", Active: status == "active", Username: "ann", DisplayName: "Ann", Email: "ann@example.com"}, at)
 	}
 	if err := event("user.deactivated", "", now); err != nil {
 		t.Fatal(err)

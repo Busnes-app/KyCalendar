@@ -178,7 +178,7 @@ func TestADeletionIsFinalForAnAccount(t *testing.T) {
 			t.Fatalf("%s: %+v %v, want it ended and shown as %q", when, u, err, shown)
 		}
 	}
-	if err := s.store.Users().UpdateKySignOnProfile(t.Context(), alice.ID, "", "alice@example.com"); err != nil {
+	if err := s.store.Users().UpdateKySignOnProfile(t.Context(), alice.ID, "", "alice@example.com", 0); err != nil {
 		t.Fatal(err)
 	}
 	send("user.updated", "org-a", 9, true)

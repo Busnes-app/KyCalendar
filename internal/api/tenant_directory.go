@@ -36,8 +36,9 @@ type directoryUser struct {
 	UserName    string `json:"userName"`
 	DisplayName string `json:"displayName"`
 	Emails      []struct {
-		Value string `json:"value"`
-		Type  string `json:"type"`
+		Value   string `json:"value"`
+		Type    string `json:"type"`
+		Primary bool   `json:"primary"`
 	} `json:"emails"`
 	Meta struct {
 		Version string `json:"version"`
@@ -230,6 +231,16 @@ func (in directoryUser) revision() int64 {
 		return 0
 	}
 	return n
+}
+
+// primaryEmail is what the person signs in with. Only a single-tenant install reads it.
+func (in directoryUser) primaryEmail() string {
+	for _, e := range in.Emails {
+		if e.Primary {
+			return e.Value
+		}
+	}
+	return ""
 }
 
 // mailbox is the person's mailbox address. The primary entry is what they sign in with, and not read.

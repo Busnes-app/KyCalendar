@@ -244,7 +244,7 @@ func TestADirectoryCreateTakesAnEndBackOnlyWithTheAccount(t *testing.T) {
 		at := func(n int64) *DirectoryOrder {
 			return &DirectoryOrder{Revision: n, Signed: time.Unix(1700000000+n, 0)}
 		}
-		if err := users.CreateUser(ctx, ssoPerson("taken", "somebody", "active")); err != nil {
+		if err := errors.Join(users.CreateUser(ctx, ssoPerson("taken", "somebody", "active")), s.Settings().SetSetting(ctx, "signin_bound", "iss")); err != nil {
 			t.Fatal(err)
 		}
 		for _, subject := range []string{"scim", "webhook"} {
@@ -340,7 +340,7 @@ func TestAnErasureTakesTheMessagesOfThatPerson(t *testing.T) {
 		if got := fmt.Sprint(values(t, s, `SELECT user_id FROM scheduling_inbox ORDER BY user_id`)); got != "[back ben cleo newer older]" {
 			t.Errorf("inboxes: %s", got)
 		}
-		if err := users.UpdateKySignOnProfile(ctx, "ann", "Ann", "ann@example.com"); !errors.Is(err, ErrNotFound) {
+		if err := users.UpdateKySignOnProfile(ctx, "ann", "Ann", "ann@example.com", 1); !errors.Is(err, ErrNotFound) {
 			t.Errorf("a profile for a deleted person: %v", err)
 		}
 		if got := fmt.Sprint(values(t, s, `SELECT display_name || email FROM users WHERE id = 'ann'`)); got != "[]" {

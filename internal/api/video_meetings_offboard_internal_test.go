@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +16,6 @@ import (
 	"github.com/Busnes-app/ky-primitives/suitedir"
 	"github.com/Busnes-app/ky-primitives/syncauth"
 
-	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
@@ -371,7 +369,7 @@ func TestSingleTenantWebhookAndSCIMDeleteCloseVideoMeetings(t *testing.T) {
 		secret := "single-tenant-webhook-secret-0123456789abcdef"
 		r.s.config.SSO.Enabled = true
 		r.s.config.SSO.KySignOnHMACSecret = secret
-		r.s.kysignon = sso.NewKySignOnClient(r.s.config.SSO, r.s.store)
+		r.s.kysignon = sso.NewKySignOnClient(r.s.store)
 		r.s.kysignon.BeforeDelete = r.s.closeUserMeetings
 		if err := r.s.store.Settings().SetSetting(ctx, sso.KeyBound, r.org.SSOIssuer); err != nil {
 			t.Fatal(err)
@@ -382,13 +380,7 @@ func TestSingleTenantWebhookAndSCIMDeleteCloseVideoMeetings(t *testing.T) {
 		roomID := r.km.seen()[0].ID
 
 		sendDelete := func() int {
-			raw, _ := json.Marshal(map[string]any{
-				"event":     "user.deleted",
-				"id":        r.org.SSOSubject,
-				"timestamp": time.Now().Unix(),
-			})
-			req := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(raw))
-			req.Header.Set("X-KySignOn-Signature", crypto.ComputeHMACSHA256(raw, secret))
+			req := directoryRequest(t, secret, time.Now(), "user.deleted", "e1", `{"id":"`+r.org.SSOSubject+`","active":false}`)
 			w := httptest.NewRecorder()
 			r.s.handleKySignOnSyncWebhook(w, req)
 			return w.Code
@@ -512,7 +504,7 @@ func TestOffboardDeleteOmitsOrganizerIdentityAndClosesAfterPeerDeactivation(t *t
 		secret := "single-tenant-webhook-secret-0123456789abcdef"
 		r.s.config.SSO.Enabled = true
 		r.s.config.SSO.KySignOnHMACSecret = secret
-		r.s.kysignon = sso.NewKySignOnClient(r.s.config.SSO, r.s.store)
+		r.s.kysignon = sso.NewKySignOnClient(r.s.store)
 		r.s.kysignon.BeforeDelete = r.s.closeUserMeetings
 		if err := r.s.store.Settings().SetSetting(ctx, sso.KeyBound, r.org.SSOIssuer); err != nil {
 			t.Fatal(err)
@@ -603,13 +595,7 @@ func TestOffboardDeleteOmitsOrganizerIdentityAndClosesAfterPeerDeactivation(t *t
 		organizerActive = false
 		mu.Unlock()
 
-		raw, _ := json.Marshal(map[string]any{
-			"event":     "user.deleted",
-			"id":        r.org.SSOSubject,
-			"timestamp": time.Now().Unix(),
-		})
-		req := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(raw))
-		req.Header.Set("X-KySignOn-Signature", crypto.ComputeHMACSHA256(raw, secret))
+		req := directoryRequest(t, secret, time.Now(), "user.deleted", "e1", `{"id":"`+r.org.SSOSubject+`","active":false}`)
 		w := httptest.NewRecorder()
 		r.s.handleKySignOnSyncWebhook(w, req)
 		if w.Code != http.StatusOK {

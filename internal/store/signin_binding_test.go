@@ -9,8 +9,8 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// Every sign-in write rechecks the binding inside its own transaction, after taking the
-// local-admins lock BindSignIn holds: a save that commits while the write waits for the lock
+// Every sign-in write, and every one a directory message makes, rechecks the binding inside its own
+// transaction, after taking the local-admins lock BindSignIn holds: a save that commits while the write waits for the lock
 // always wins. A recheck read before the lock would pass here and write under the old binding
 // (spec AC8; code review round 2, F2 and F3).
 func TestSignInWritesRecheckTheBindingUnderTheLock(t *testing.T) {
@@ -30,15 +30,28 @@ func TestSignInWritesRecheckTheBindingUnderTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
+	directory, order := st.Users().BoundTo(old), store.DirectoryOrder{Revision: 1, Signed: now, Final: true}
 	writes := map[string]func() error{
 		"CreateSSOUser": func() error {
 			return st.Users().CreateSSOUser(ctx, &store.User{ID: "usr_new", Username: "new", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "sub-new", SSOIssuer: old})
 		},
+		"CreateDirectoryUser": func() error {
+			return st.Users().CreateDirectoryUser(ctx, &store.User{ID: "usr_dir", Username: "dir", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "sub-dir", SSOIssuer: old}, &store.DirectoryOrder{Revision: 1, Signed: now})
+		},
 		"CreateSession": func() error {
 			return st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_carol", UserID: carol.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{Binding: old})
 		},
-		"SetSSORole":   func() error { return st.Users().SetSSORole(ctx, carol.ID, "admin", old) },
-		"SetOIDCEmail": func() error { return st.Users().SetOIDCEmail(ctx, carol.ID, "eve@example.com", old) },
+		"SetSSORole":          func() error { return st.Users().SetSSORole(ctx, carol.ID, "admin", old) },
+		"SetOIDCEmail":        func() error { return st.Users().SetOIDCEmail(ctx, carol.ID, "eve@example.com", old) },
+		"EndSSOSignIns":       func() error { return directory.EndSSOSignIns(ctx, carol.ID, time.Time{}) },
+		"RevokeSSOUser":       func() error { return directory.RevokeSSOUser(ctx, carol.ID, true) },
+		"RevokeErasedSSOUser": func() error { return directory.RevokeErasedSSOUser(ctx, carol.ID) },
+		"EndSSOUser":          func() error { return directory.EndSSOUser(ctx, carol.ID, order) },
+		"PauseSSOUser":        func() error { return directory.PauseSSOUser(ctx, carol.ID, order) },
+		"ResumeSSOUser":       func() error { return directory.ResumeSSOUser(ctx, carol.ID, order) },
+		"UpdateKySignOnProfile": func() error {
+			return directory.UpdateKySignOnProfile(ctx, carol.ID, "Eve", "eve@example.com", order.Revision)
+		},
 	}
 	results := make(map[string]chan error, len(writes))
 	for name, write := range writes {
@@ -72,7 +85,7 @@ func TestSignInWritesRecheckTheBindingUnderTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Role != "user" || got.Email != "carol@example.com" {
+	if got.Status != "active" || got.Role != "user" || got.Email != "carol@example.com" {
 		t.Fatalf("carol is %s %s after the save", got.Role, got.Email)
 	}
 }

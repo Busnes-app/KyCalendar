@@ -339,7 +339,7 @@ func (s *Server) handleNativeExchange(w http.ResponseWriter, r *http.Request) {
 	if s.shared != nil {
 		binding = p.Binding
 	}
-	sess, raw, err := s.sessions.IssueNativeSession(r.Context(), user, binding, ssoSID(p, claims.SessionID), verified, mfaAt, handoff)
+	sess, raw, err := s.sessions.IssueNativeSession(r.Context(), user, binding, ssoSID(p, claims.SessionID), claims.IssuedAt, verified, mfaAt, handoff)
 	switch {
 	case errors.Is(err, store.ErrBindingChanged):
 		go s.refreshSignIn(context.WithoutCancel(r.Context()))
