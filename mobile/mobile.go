@@ -3,7 +3,7 @@
 //
 // It is a thin adapter over internal/clientcore and the Go client packages: Kotlin implements
 // none of the Calendar formats (Android design §3.1). Arguments are bounded and copied, failures
-// cross the boundary as one generic error, and secrets live in handles whose Close clears them.
+// cross the boundary as one generic error or a fixed word (clientcore.Refusal), and secrets live in handles whose Close clears them.
 // Heap copies made by the runtime or by gomobile's own marshalling can't be guaranteed erased.
 // No server package may import it (cmd/server forbiddenImportPrefixes).
 package mobile
@@ -24,7 +24,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/itip"
 )
 
-// errFailed is the only error Kotlin sees, so no detail about a refused input or key leaks
+// errFailed is the only error Kotlin sees besides the fixed words of clientcore.Refusal, so no detail about a refused input or key leaks
 // into logs or crash reports.
 var errFailed = errors.New("calendar operation failed")
 

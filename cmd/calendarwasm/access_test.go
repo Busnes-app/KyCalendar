@@ -3,7 +3,10 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -720,4 +723,238 @@ func TestShareFinishesAnInterruptedStop(t *testing.T) {
 	if len(s.wraps["bob"]) != 1 || len(s.wraps["carol"]) != 2 {
 		t.Fatalf("keys: bob %d, carol %d", len(s.wraps["bob"]), len(s.wraps["carol"]))
 	}
+}
+
+// A server that serves the records as they were before somebody's access ended is refused by a browser
+// that saw the end: every signature in them holds, so only what the browser remembers tells.
+func TestOlderGrantsAreRefused(t *testing.T) {
+	defer wipeAccount()
+	s := newServed(t)
+	if out, err := s.mine(); err != nil || out["grant"] != nil {
+		t.Fatalf("a calendar never shared: %v %v", out, err)
+	}
+	unshared := s.snapshot("alice")
+	seen := func(all []wireStep) []byte {
+		t.Helper()
+		var mark *wireMark
+		for _, st := range all {
+			if strings.HasSuffix(st.Path, "/grant") != (st.Grant != nil) {
+				t.Fatalf("%s names the record %v", st.Path, st.Grant)
+			}
+			if st.Grant != nil {
+				mark = st.Grant
+			}
+		}
+		grants := s.cals[cal].grants
+		r, _ := contentkey.DecodeRecord(grants[len(grants)-1])
+		if h := r.Hash(); mark == nil || mark.Calendar != cal || mark.Sequence != uint64(len(grants)) || !slices.Equal(mark.Hash, h[:]) {
+			t.Fatalf("marked %+v of %d grants", mark, len(grants))
+		}
+		return mark.Hash
+	}
+	s.shareTo("bob", "editor")
+	shared := seen(s.shareTo("carol", "editor"))
+	before := *s.cals[cal]
+	was := map[string]personalSnapshot{"alice": s.snapshot("alice"), "carol": s.snapshot("carol")}
+	stop := s.changed("bob", "")
+	s.commit(stop)
+	stopped := seen(stop)
+
+	open := func(id string, snap personalSnapshot, mark []byte) (map[string]any, error) {
+		t.Helper()
+		snap.SeenGrant = mark
+		fn := sharedMetadata
+		if id == "alice" {
+			fn = personalMetadata
+		}
+		out, err := fn([][]byte{mustJSON(t, snap)})
+		if err != nil {
+			return nil, err
+		}
+		return out.(map[string]any), nil
+	}
+	for _, id := range []string{"alice", "carol"} {
+		s.as(id)
+		now := s.snapshot(id)
+		for name, mark := range map[string][]byte{"none": nil, "an older record": shared, "the newest": stopped} {
+			out, err := open(id, now, mark)
+			if err != nil {
+				t.Fatalf("%s, who saw %s: %v", id, name, err)
+			}
+			if got := out["grant"].(map[string]any); got["sequence"] != float64(3) || got["hash"] != base64.StdEncoding.EncodeToString(stopped) {
+				t.Errorf("%s is told of %v", id, got)
+			}
+		}
+		if _, err := open(id, was[id], shared); err != nil {
+			t.Errorf("%s, before the stop: %v", id, err)
+		}
+		none := now
+		none.Grants = nil
+		for name, c := range map[string]struct {
+			snap personalSnapshot
+			mark []byte
+		}{"the records from before": {was[id], stopped}, "no grants": {none, stopped}, "half a mark": {now, stopped[:16]}} {
+			if _, err := open(id, c.snap, c.mark); err == nil {
+				t.Errorf("%s: %s opened", id, name)
+			}
+		}
+	}
+
+	// The calendar as it was before anybody had access is older too.
+	s.as("alice")
+	if _, err := open("alice", unshared, nil); err != nil {
+		t.Errorf("never shared, as far as this browser knows: %v", err)
+	}
+	if _, err := open("alice", unshared, stopped); err == nil {
+		t.Error("the calendar from before its first share opened")
+	}
+
+	// Nothing is signed or listed on older records either.
+	*s.cals[cal] = before
+	mark := func(on bool) personalSnapshot {
+		snap := was["alice"]
+		snap.Grants, snap.Contacts = nil, nil
+		if on {
+			snap.SeenGrant = stopped
+		}
+		return snap
+	}
+	contacts := s.contactsOf([]string{"bob", "carol"})
+	for name, ask := range map[string]func(personalSnapshot) map[string]any{
+		"a share": func(c personalSnapshot) map[string]any {
+			return invokeAccount(t, shareCalendar, mustJSON(t, shareRequest{Binding: strings.Repeat("d", 64), Calendar: c, Grants: before.grants,
+				Pins: s.owner.pins, Contacts: contacts, Target: "carol", Role: "editor", Email: "carol@example.test"}))
+		},
+		"a change": func(c personalSnapshot) map[string]any {
+			return invokeAccount(t, changeAccess, mustJSON(t, accessRequest{Binding: strings.Repeat("d", 64), Calendar: c, Grants: before.grants,
+				Pins: s.owner.pins, Contacts: contacts, Target: "carol", Role: "reader"}))
+		},
+	} {
+		if out := ask(mark(false)); out["error"] != nil {
+			t.Fatalf("%s without a mark: %v", name, out)
+		}
+		if out := ask(mark(true)); out["error"] == nil {
+			t.Errorf("%s went through on older records", name)
+		}
+	}
+	list := func(c personalSnapshot) error {
+		_, err := calendarMembers([][]byte{mustJSON(t, membersRequest{Calendar: c, Grants: before.grants, Contacts: contacts})})
+		return err
+	}
+	if err := list(mark(false)); err != nil {
+		t.Fatal(err)
+	}
+	if list(mark(true)) == nil {
+		t.Error("members listed from older records")
+	}
+}
+
+// A calendar that doesn't open still tells which verified grant record is its newest, so the one that ended
+// somebody's access isn't forgotten because it did.
+func TestGrantHeadOfAClosedCalendar(t *testing.T) {
+	defer wipeAccount()
+	s := newServed(t)
+	ask := func(snap personalSnapshot) any {
+		t.Helper()
+		switch out := invokeAccount(t, grantHead, mustJSON(t, snap)); {
+		case out == nil:
+			return nil
+		case out["error"] != nil:
+			return "refused"
+		default:
+			return fmt.Sprint(out["sequence"], " ", out["hash"])
+		}
+	}
+	head := func(records [][]byte) string {
+		r, err := contentkey.DecodeRecord(records[len(records)-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := r.Hash()
+		return fmt.Sprint(len(records), " ", base64.StdEncoding.EncodeToString(h[:]))
+	}
+	if got := ask(s.snapshot("alice")); got != nil {
+		t.Fatalf("a calendar never shared: %v", got)
+	}
+	s.shareTo("bob", "editor")
+	s.shareTo("carol", "editor")
+	older := s.snapshot("bob")
+	s.as("bob") // accepts alice while she shares with him
+	s.as("alice")
+	stopped, other := s.changed("bob", ""), s.changed("carol", "")
+	fork := append(slices.Clone(s.cals[cal].grants), grantIn(t, stopped), grantIn(t, other))
+	s.commit(stopped)
+	want := head(s.cals[cal].grants)
+
+	// Bob's access ended: the calendar stays closed to him, and he learns by which record.
+	s.who["bob"].unlock(t)
+	if _, err := loadPins([][]byte{mustJSON(t, s.pins["bob"])}); err != nil {
+		t.Fatal(err)
+	}
+	closed := s.snapshot("bob")
+	if _, err := sharedMetadata([][]byte{mustJSON(t, closed)}); err == nil {
+		t.Fatal("a calendar opened to somebody whose access ended")
+	}
+	if got := ask(closed); got != want {
+		t.Errorf("somebody removed is told of %v, want %s", got, want)
+	}
+	r, _ := contentkey.DecodeRecord(s.cals[cal].grants[2])
+	h := r.Hash()
+	older.SeenGrant = h[:]
+	if got := ask(older); got != "refused" {
+		t.Errorf("older records than were seen: %v", got)
+	}
+
+	for _, id := range []string{"carol", "alice"} {
+		s.as(id)
+		bare := s.snapshot(id)
+		bare.WrapRecord, bare.WrappedSeed, bare.Older, bare.Metadata = nil, nil, nil, nil
+		if got := ask(bare); got != want {
+			t.Errorf("%s, without a key or a name, is told of %v, want %s", id, got, want)
+		}
+		// A record that doesn't verify hides none that does, and never counts.
+		damaged := bytes.Clone(s.cals[cal].grants[2])
+		damaged[len(damaged)-1] ^= 1
+		more := bare
+		more.Grants = append(slices.Clone(bare.Grants), damaged)
+		if got := ask(more); got != want {
+			t.Errorf("%s, with a damaged record, is told of %v, want %s", id, got, want)
+		}
+		more.Grants = fork
+		if got := ask(more); got != nil {
+			t.Errorf("%s, with two newest records, is told of %v", id, got)
+		}
+		more.Grants = nil
+		if got := ask(more); got != nil {
+			t.Errorf("%s, without records, is told of %v", id, got)
+		}
+	}
+
+	// Only an owner this account confirmed counts, under the identity it confirmed.
+	s.as("carol")
+	swapped := s.snapshot("carol")
+	swapped.Contacts = map[string]contactChains{"alice": enrollMember(t, "alice").chains()}
+	if got := ask(swapped); got != nil {
+		t.Errorf("an owner with another identity: %v", got)
+	}
+	s.who["bob"].unlock(t)
+	if got := ask(s.snapshot("bob")); got != nil {
+		t.Errorf("an owner never accepted: %v", got)
+	}
+}
+
+// grantIn is the grant record among signed steps.
+func grantIn(t *testing.T, all []wireStep) []byte {
+	t.Helper()
+	for _, st := range all {
+		if strings.HasSuffix(st.Path, "/grant") {
+			var body struct{ Record []byte }
+			if err := json.Unmarshal([]byte(st.Body), &body); err != nil {
+				t.Fatal(err)
+			}
+			return body.Record
+		}
+	}
+	t.Fatal("no grant record")
+	return nil
 }

@@ -44,6 +44,10 @@ the formats and their checks.
   holds the newest version, or an ended key made it; a member, who knows no other member's keys, also sees that the owner's account or
   identity key was replaced: `contentkey.OwnerKeyReplaced`) leaves a collection readable and not writable
   (`TestOlderWrapsOnlyAdd`, `internal/api` `TestEntriesUnderEarlierKeysOpen`).
+  `CollectionSnapshot.SeenGrant` is the hash of the newest grant record the browser saw: `ServedGrants`, the only way
+  served grants are decoded, refuses a list without it, so what a server serves from before an ended share opens and signs
+  nothing. `NewestGrant` (`Collection.Granted`) is the mark to keep next, nil for a forked chain.
+  `ServedHead` answers it for a collection that doesn't open; only confirmed people count as signers there.
   `OpenItem` opens the parts the holder sealed and, by `workerSource`, three kinds the server or a visitor adds under a worker
   key: a feed's base alone in a subscribed collection, a booking page's base as an event's first and only base (never beside a calendar-key part), and the link of a
   meeting's room. Those, and parts under a doubted version (made by an ended key), read as their source and never as the holder's:
@@ -82,7 +86,13 @@ the formats and their checks.
   - The caller names a new entry (`plainUID`: printable ASCII that iCalendar doesn't escape), so a retry can't make a second one.
   - A task's parent is refused: checking it takes the whole list.
   - A subscribed calendar isn't refused here; the server refuses the write. An adapter that offers writing checks `Feed()` first.
+  - `PhoneRefusal` is the phone's narrower rule, the server's own (`phone_writer_scope`) seen from the client: the account's calendar that
+    nobody else ever held, and no subscription; metadata that doesn't open could hide the mark of one and refuses with `failed`.
+    `PhoneEntryRefusal` is its rule for an entry: no meeting and no mark of one, also the
+    holder's own.
   - A calendar opened from kept keys seals as one opened at a sign-in does (`TestSealingFromEitherSide`, `TestSealingNeedsAWritableCalendar`).
+- A phone's own key (`writer.go`): `UnlockedAccount.RegisterWriter` vouches for it with the payload's web signer and keeps nothing of
+  the payload; `NewWriteProof` covers one request. Both give the bytes to sign first and what the server takes after. Only `mobile` calls them.
 - Kept keys (`kept.go`): `UnlockedAccount.Keep` makes two versioned binary records from which `OpenKept` opens calendars after a
   restart, without the payload: the keys, and a floor (organisation, account, identity, the heads of the three account chains and of
   each calendar's key chain). The app reads neither.

@@ -62,13 +62,15 @@ func TestExportOnlyViewReadsAndWritesNothing(t *testing.T) {
 	}
 	meta := testMeta(t, cal.ID)
 	writes := map[string]func(context.Context) error{
-		"metadata":     func(ctx context.Context) error { return e2ee.UpdateSealedCalendarMetadata(ctx, "org-a", cal.ID, meta) },
+		"metadata": func(ctx context.Context) error {
+			return e2ee.UpdateSealedCalendarMetadata(ctx, "org-a", cal.ID, meta, nil)
+		},
 		"calendar key": func(ctx context.Context) error { return e2ee.SetCalendarRotateRequired(ctx, "org-a", cal.ID, true) },
 		"group key":    func(ctx context.Context) error { return e2ee.SetGroupRotateRequired(ctx, "org-a", group.ID, true) },
 		"device":       func(ctx context.Context) error { return e2ee.MarkDeviceRevoked(ctx, "org-a", u.ID, "d1") },
 		"inbox":        func(ctx context.Context) error { return e2ee.DeleteSchedulingInbox(ctx, "org-a", u.ID, "m1") },
 		"object": func(ctx context.Context) error {
-			return e2ee.DeleteSealedObject(ctx, "org-a", cal.ID, "e1.ics", "", nil)
+			return e2ee.DeleteSealedObject(ctx, "org-a", cal.ID, "e1.ics", "", nil, nil)
 		},
 		"handoff": func(ctx context.Context) error {
 			_, _, err := st.Sessions().ClaimCalendarHandoff(ctx, "org-a", u.ID, "s1", time.Now())

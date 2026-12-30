@@ -200,7 +200,7 @@ describe('EventDialog', () => {
     unmount();
     const late = { ...ro, origin: { booked: false, room: false, ended: true } };
     render(<EventDialog calendars={cals} event={late} initial={formFromEvent(late, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);
-    expect(screen.getByRole('note').textContent).toBe('Written by somebody whose access had ended.');
+    expect(screen.getByRole('note').textContent).toBe("Saved with a key that people whose access had ended may still have. The app can't tell who wrote it.");
   });
 
   it('removes a booking from a calendar the user may change, and says that nobody is told', async () => {

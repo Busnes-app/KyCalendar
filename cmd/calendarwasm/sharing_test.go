@@ -93,6 +93,14 @@ func (m *member) unlock(t *testing.T) {
 
 type wireStep struct {
 	Path, Body, Proof string
+	Grant             *wireMark
+}
+
+// wireMark is what the page keeps of a grant record.
+type wireMark struct {
+	Calendar string
+	Sequence uint64
+	Hash     []byte
 }
 
 func mustJSON(t *testing.T, v any) []byte {

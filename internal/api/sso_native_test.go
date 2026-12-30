@@ -555,8 +555,13 @@ func TestNativeTokenWritesNothingWithoutAProof(t *testing.T) {
 		// A route that wants a session answers the native token with the refusal itself, not
 		// with some later validation error; a public route answers it as it answers anyone.
 		anon := h.do(method, path, map[string]any{}, nil)
-		if anon.Code == http.StatusUnauthorized && (w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "verified_device_required")) {
-			t.Errorf("%s %s: %d %s, want 403 verified_device_required", method, path, w.Code, w.Body.String())
+		want := "verified_device_required"
+		if pattern == "POST /api/e2ee/v1/accounts/me/phone-writer" {
+			// Its proof is in its body (TestPhoneWriterRegistrationIsRefused); this account has no signer yet to give one.
+			want = "enrollment_required"
+		}
+		if anon.Code == http.StatusUnauthorized && (w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), want)) {
+			t.Errorf("%s %s: %d %s, want 403 %s", method, path, w.Code, w.Body.String(), want)
 		}
 	}
 	// The routes a stolen token would want, refused as such rather than by validation.

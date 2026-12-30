@@ -69,7 +69,7 @@ code or in a browser.
 - **7 Dec, option A:** one keyring and one `KYR1` Emergency Kit for the suite, no per-app prompts.
   **There is no separate recovery-code setup for hosted users; the kit is the recovery.**
 - **9 Dec:** Krotri Verify ships after launch. Launch keeps CSP, SRI, `Integrity-Policy` and the
-  "Code not verified" notice on every key-handling page. Rotation is off. A user who loses the kit
+  "Code not verified" notice on every key-handling page (replaced on 27 Dec, §3.3). Rotation is off. A user who loses the kit
   and every trusted browser loses their data (keyring spec §1.5, accepted).
 - **10 Dec:** web client and P8 in parallel; **`sealedModeComplete` (`internal/config/hosted.go:26`)
   stays HELD** until this client lands and passes Daybreak and staging.
@@ -91,7 +91,7 @@ code or in a browser.
 | **CW5** | Per Q1 = W (owner, 11 Dec), one keyring-held `web-keyring` device per account; `web-keyring` completions are forbidden rather than per-browser keys (Q9); **hosted enrollment is server-pinned to exactly one `web-keyring` device, one `keyring` slot, no `device` slot, and a first bundle referencing that exact device record**, with every other pre-enrollment E2EE mutation route centrally rejected (`403`) until `/enroll` commits, authorized by a handoff-key-bound one-time `enrollment_cap` commitment over the complete `batch_digest` (§1.3); and **both the server (`e2ee_auth.go`, `e2ee_chains.go`) and `internal/contentkey` verifiers enforce a signer-kind capability matrix** rejecting `web-keyring` proofs and signatures on device/slot/previous-key admin, piggybacked `AccountKey`/`SlotUpserts`/`PreviousKey` writes, bundle/policy/admin changes and identity reset, refusing hosted proof-less calls on `/accounts/me/reset` and `PUT/DELETE /accounts/me/slots/{slotId}`, and making `account_previous_keys` rows immutable/idempotent-only (§2.4). | Removes shared-signer ambiguity without a per-browser key store, stops a hosted bootstrap or stolen session cookie from installing an ordinary verified device or attacker-chosen enrollment batch, and prevents a compromised web session from bypassing the verified-client boundary or destroying account key history. |
 | **CW6** | First-verified-client identity reset, default `web-keyring` revocation, the `verified_client_reset` grant, reset key-reuse checks and fresh-key restore are **deferred to the verified-client spec** (§2.5, owner 11 Dec). They MUST be designed, councilled and built before any verified (non-web) Calendar client ships; at launch, hosted `/accounts/me/reset` fails closed (`403`) for both `web-keyring` proofs and proof-less calls (§2.4). | Keeps unowned verified-client reset machinery out of launch scope while preserving launch-time web-signer isolation and recording round 3's reset-binding and key-transfer requirements so they are not lost. |
 | **CW7** | Hosted build compiles out service-worker registration, ships no `sw.js` (`404 no-store`), cleans old registrations and caches, **forces a top-level navigation**, and refuses unlock/Wasm load until a new document has `navigator.serviceWorker.controller === null` (§3.2). | Unregistering alone does not detach a `clients.claim()` controller from the current document; only a fresh top-level navigation removes the worker from asset fetches. |
-| **CW8** | Single hash-pinned `calendar.wasm` (Q4), `ky-sri` + `inlineDynamicImports`, `Integrity-Policy: blocked-destinations=(script)`, CSP `'wasm-unsafe-eval'`, and the "Code not verified" notice (§3.1–§3.3). | Copies the approved #111 / #256 / #872 supply-chain boundary with no second Wasm download. |
+| **CW8** | Single hash-pinned `calendar.wasm` (Q4), `ky-sri` + `inlineDynamicImports`, `Integrity-Policy: blocked-destinations=(script)`, CSP `'wasm-unsafe-eval'`, and the browser trust text in Settings → Account (§3.1–§3.3). | Copies the approved #111 / #256 / #872 supply-chain boundary with no second Wasm download. |
 
 ## 1. The `keyring/1` slot for hosted Calendar
 
@@ -349,6 +349,14 @@ device, method, path, timestamp and one-use nonce. The existing signer capabilit
 
 Verification covers two sessions for the same account and signer, replay after logout, attempted
 authentication with only the binding, and the existing native-device proof format.
+
+**Phone writer.** A native session may register one P-256 key of its phone with
+`POST /api/e2ee/v1/accounts/me/phone-writer` (`public_key`, `signer_device`, `ts`, `nonce`,
+`signer_signature` by the `web-keyring` signer, `signature` by the key), within 10 minutes of its issue.
+The key signs over the same `proof_binding`. Its writes carry `X-Ky-Phone-Writer-Proof` (base64url JSON of
+`ts`, `nonce`, `sig`) instead of `X-Ky-Device-Proof`, and only object `PUT` and `DELETE` take it.
+Each write names the one version it changes, by ETag and parts version, or makes a new entry. Scope and
+the reason for the key type are in the client E2EE spec, EE20.
 
 ### 1.3a Org Admins and member enrollment
 
@@ -899,6 +907,10 @@ Copy KyMessages-Native #111 (and KyNotes-server #256, KyPost #872).
   code), and is not widened.
 
 ### 3.3 The notice
+
+**Replaced on 27 Dec 2026 (owner decision).** No page shows this notice any more. Settings → Account
+says in plain words what someone using the app in a browser trusts (`TRUST_TEXT`,
+`web/src/brand.ts`). The design below is kept as the record.
 
 Every page that handles keys shows **"Code not verified: you're trusting Krotri's server for this
 page."** (hosted build only; the Ky build shows nothing): the locked screen, sign-in, the calendar

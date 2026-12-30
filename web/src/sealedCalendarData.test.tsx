@@ -7,6 +7,9 @@ import { secureFetch } from './api';
 import type { EventBody } from './calendarApi';
 import { calendarCrypto } from './calendarWasm';
 import type { CalendarSession } from './calendarSession';
+import { sawGrant } from './grantMarks';
+import { CalendarDataContext } from './calendarData';
+import { CalendarSidebar } from './components/CalendarSidebar';
 
 vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), listedCalendars: vi.fn(), otherCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn(), finishAccess: vi.fn(async () => {}), changeAccess: vi.fn(), calendarMembers: vi.fn(async () => []),
   closedName: (shared: boolean) => (shared ? 'Closed, shared' : 'Closed') }));
@@ -21,16 +24,14 @@ vi.mock('./calendarWasm', () => ({ calendarCrypto: {
   expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), newPersonalTask: vi.fn(), editPersonalTask: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
   parseImport: vi.fn(), sealImportedObject: vi.fn(), exportBegin: vi.fn(), exportItem: vi.fn(), exportEnd: vi.fn(),
 } }));
-const sharing = vi.hoisted(() => ({ SHARING: true }));
-vi.mock('./sharing', () => ({ get SHARING() { return sharing.SHARING; } }));
 // A source listens to the page until its session ends.
 const sessions: AbortController[] = [];
-afterEach(() => { for (const s of sessions.splice(0)) s.abort(); sharing.SHARING = true; cleanup(); vi.resetAllMocks(); localStorage.clear(); });
+afterEach(() => { for (const s of sessions.splice(0)) s.abort(); cleanup(); vi.resetAllMocks(); localStorage.clear(); });
 beforeEach(() => { vi.mocked(syncPersonalItems).mockResolvedValue({ token: '', items: new Map() }); });
 
 const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} };
-const work: PersonalCalendar = { id: 'work', name: 'Work', components: ['VEVENT'], readOnly: false, snapshot };
-const lists: PersonalCalendar = { id: 'tasks', name: 'Tasks', components: ['VTODO'], readOnly: false, snapshot };
+const work: PersonalCalendar = { id: 'work', name: 'Work', named: true, components: ['VEVENT'], readOnly: false, snapshot };
+const lists: PersonalCalendar = { id: 'tasks', name: 'Tasks', named: true, components: ['VTODO'], readOnly: false, snapshot };
 const closed: PersonalCalendar = { id: 'closed', name: "Calendar that can't be opened here", components: ['VEVENT'], readOnly: true, unreadable: true, snapshot,
   changedMembers: [{ account: 'usr_bob', email: 'bob@example.test', safetyNumber: '11111 22222', head: 'ab' }] };
 const session = () => {
@@ -141,6 +142,20 @@ it('shows the user\'s own events first, then as many invitations as there is roo
   await expect(titles()).rejects.toThrow('Too many events');
 });
 
+it('lays out calendars of others before invitations nobody answered', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work, theirs]);
+  const from = (answer: string) => ({ organizer: 'ann@x.test', mine: false, ended: false, mark: false, answer, guests: [] }) as unknown as PersonalItem['meeting'];
+  const mine = [item('new', { meeting: from('NEEDS-ACTION') }), item('yes', { meeting: from('ACCEPTED') }), item('own')];
+  vi.mocked(syncPersonalItems).mockImplementation(async (c) => ({ token: 't', items: new Map((c.id === 'work' ? mine : [item('shared')]).map((i) => [i.name, i])) }));
+  vi.mocked(calendarCrypto.expandSkeleton).mockImplementation(async (uid) => Array.from({ length: 1500 }, (_, i) => ({ uid, recurrence_id: String(i), all_day: false, start_ms: i, end_ms: i + 1 })));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  await waitFor(async () => {
+    const events = await data.listEvents(new Date(0), new Date(1), 'UTC', ['work', theirs.id]);
+    expect([[...new Set(events.map((e) => e.title))], data.cutShort!(events)]).toEqual([['Title own', 'Title yes', 'Title shared'], true]);
+  });
+});
+
 it('syncs each collection from its last snapshot', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   const first = { token: 't1', items: new Map<string, PersonalItem>() };
@@ -173,7 +188,7 @@ it('keeps syncing from the last good snapshot after a failed sync', async () => 
 
 it('offers sharing on an owned collection and the key-change review on a closed one', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work, closed]);
-  const data = sealedCalendarData(session());
+  const data = sealedCalendarDataFor(session(), undefined, true);
   const [open, shut] = await data.listCalendars();
   const { RowActions, RowNote } = data;
   render(<>{RowActions && <RowActions calendar={open} onChanged={() => {}} />}{RowActions && <RowActions calendar={shut} onChanged={() => {}} />}
@@ -228,7 +243,7 @@ it('offers to stop sharing with a member whose key changed', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Review key change' }));
   fireEvent.click(screen.getByRole('button', { name: 'Stop sharing with bob@example.test' }));
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-  expect(changeAccess).toHaveBeenCalledExactlyOnceWith(expect.anything(), shut, 'usr_bob', '', '');
+  expect(changeAccess).toHaveBeenCalledExactlyOnceWith(expect.anything(), shut, 'usr_bob', '', 'Work');
   vi.unstubAllGlobals();
 });
 
@@ -244,9 +259,15 @@ it("offers the last name shown when a finished key change left a calendar withou
     render(<>{RowNote && <RowNote calendar={r} onChanged={changed} />}</>);
     return changed;
   };
-  // A calendar this page never saw named offers nothing.
-  await row(unnamed);
-  expect(screen.queryByRole('button')).toBeNull();
+  // One this page never saw named asks for a name.
+  const asked = await row(unnamed);
+  expect(screen.queryByRole('button', { name: 'Keep this name' })).toBeNull();
+  vi.mocked(calendarCrypto.sealPersonalMetadata).mockResolvedValueOnce(new Uint8Array([1]));
+  vi.mocked(secureFetch).mockResolvedValueOnce(new Response(null, { status: 204 }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: ' Plans ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+  await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+  expect(calendarCrypto.sealPersonalMetadata).toHaveBeenLastCalledWith(unnamed.snapshot, 'Plans');
   await row({ ...work, named: true });
   expect(screen.queryByRole('button')).toBeNull();
   // Not before its new key is saved.
@@ -270,29 +291,29 @@ it('keeps an existing share manageable while no new one can be made, view only o
   const bob = { account: 'usr_bob', email: 'bob@example.test', role: 'editor' as const, waiting: false };
   vi.mocked(calendarMembers).mockResolvedValue([bob]);
   vi.stubGlobal('confirm', () => true);
-  const show = async (c: PersonalCalendar) => {
+  const show = async (c: PersonalCalendar, sharing: boolean) => {
     cleanup();
     vi.mocked(personalCalendars).mockResolvedValue([c]);
-    const { RowActions, listCalendars } = sealedCalendarData(session());
+    const { RowActions, listCalendars } = sealedCalendarDataFor(session(), undefined, sharing);
     const [row] = await listCalendars();
     render(<>{RowActions && <RowActions calendar={row} onChanged={() => {}} />}</>);
   };
   for (const on of [false, true]) {
-    sharing.SHARING = on;
     for (const c of [{ ...work, snapshot: given }, { ...work, snapshot: given, readOnly: true, due: true as const }]) {
       const more = on && !c.readOnly;
-      await show(c);
+      await show(c, on);
       fireEvent.click(screen.getByRole('button', { name: more ? 'Share Work' : 'Sharing of Work' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Stop sharing with bob@example.test' }));
-      await waitFor(() => expect(changeAccess).toHaveBeenLastCalledWith(expect.anything(), c, 'usr_bob', '', ''));
+      await waitFor(() => expect(changeAccess).toHaveBeenLastCalledWith(expect.anything(), c, 'usr_bob', '', 'Work'));
       expect(!!screen.queryByLabelText("Member's email")).toBe(more);
     }
   }
   expect(changeAccess).toHaveBeenCalledTimes(4);
   // Never shared: nothing to manage, and nothing to start either.
-  sharing.SHARING = false;
-  await show(work);
+  await show(work, false);
   expect(screen.queryByRole('button')).toBeNull();
+  await show(work, true);
+  expect(screen.getByRole('button', { name: 'Share Work' })).toBeTruthy();
   vi.unstubAllGlobals();
 });
 
@@ -1447,4 +1468,99 @@ it('keeps nothing it read once the session is locked, and nothing that arrives a
   await expect(data.deleteEvent!(event, 'all')).rejects.toMatchObject({ status: 404 });
   await expect(data.listEvents(new Date(0), new Date(1), 'UTC', ['work'])).rejects.toThrow();
   await expect(data.tasks!.listTasks({} as never)).rejects.toThrow();
+});
+
+// Each of these uses a calendar of its own: what was seen of one stays for the page.
+const seen = (id: string, sequence: number) => {
+  const hash = String(sequence).repeat(43) + '=';
+  sawGrant(id, { sequence, hash });
+  return hash;
+};
+
+it('reads a calendar again before anything is sealed in it once who has access to it changed', async () => {
+  const sealed = vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
+  vi.mocked(calendarCrypto.editPersonalEvent).mockResolvedValue(sealedOut);
+  vi.mocked(calendarCrypto.sealPersonalMetadata).mockResolvedValue(new Uint8Array([1]));
+  vi.mocked(secureFetch).mockResolvedValue(new Response('{}', { status: 200 }));
+  const old: PersonalCalendar = { ...work, id: 'turned', mark: seen('turned', 1) };
+  const { data, ev } = await writableData({}, [old]);
+  await data.createEvent!('turned', body);
+  expect(sealed.mock.calls[0][0]).toBe(old.snapshot);
+  expect(personalCalendars).toHaveBeenCalledOnce(); // nothing changed, so nothing was asked for again
+  let n = 1;
+  const turn = () => {
+    const fresh: PersonalCalendar = { ...old, mark: seen('turned', ++n), snapshot: { ...snapshot, WrapRecord: 'key ' + n } };
+    vi.mocked(personalCalendars).mockResolvedValue([fresh]);
+    return fresh.snapshot;
+  };
+  let now = turn();
+  await data.createEvent!('turned', body);
+  expect(sealed.mock.lastCall![0]).toBe(now);
+  now = turn();
+  await data.updateEvent!(ev, body);
+  expect(vi.mocked(calendarCrypto.editPersonalEvent).mock.lastCall![0]).toBe(now);
+  now = turn();
+  await data.patchCalendar!('turned', { name: 'Job' });
+  expect(vi.mocked(calendarCrypto.sealPersonalMetadata).mock.lastCall![0]).toBe(now);
+});
+
+it.each([
+  ['does not open any more', { unreadable: true as const, readOnly: true, mark: undefined }],
+  ['comes back as it was', {}],
+])('seals nothing in a calendar that %s after who has access to it changed, and has the page read again', async (how, change) => {
+  const id = how.replaceAll(' ', '-');
+  const old: PersonalCalendar = { ...work, id, mark: seen(id, 1) };
+  const { data, ev } = await writableData({}, [old]);
+  const told = vi.fn();
+  data.onLate!(told);
+  seen(id, 2);
+  vi.mocked(personalCalendars).mockResolvedValue([{ ...old, ...change }]);
+  const refused = { code: 'access_changed' };
+  await expect(data.createEvent!(id, body)).rejects.toMatchObject(refused);
+  await vi.waitFor(() => expect(told.mock.calls.flat().sort()).toEqual(['calendars', 'items']), 3000);
+  // A row that doesn't open is closed at once, and says so to whatever comes next.
+  const next = (code: string) => ('unreadable' in change ? { code } : refused);
+  await expect(data.createEvent!(id, body)).rejects.toMatchObject(next('forbidden'));
+  await expect(data.updateEvent!(ev, body)).rejects.toThrow();
+  await expect(data.patchCalendar!(id, { name: 'Job' })).rejects.toMatchObject(next('not_found'));
+  for (const op of ['newPersonalEvent', 'editPersonalEvent', 'sealPersonalMetadata'] as const) expect(calendarCrypto[op]).not.toHaveBeenCalled();
+  expect(putPersonalObject).not.toHaveBeenCalled();
+  expect(secureFetch).not.toHaveBeenCalled();
+});
+
+it('stops an import when who has access changes, rather than calling its rows unreadable', async () => {
+  const old: PersonalCalendar = { ...work, id: 'filled', mark: seen('filled', 1) };
+  vi.mocked(personalCalendars).mockResolvedValue([old]);
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({ rows: ['a', 'b', 'c'].map((uid, i) => ({ row: i + 1, uid, name: uid + '.ics', component: 'VEVENT' as const, ics: uid })), skipped: [] });
+  vi.mocked(calendarCrypto.sealImportedObject).mockResolvedValueOnce(sealedOut)
+    .mockImplementationOnce(async () => { seen('filled', 2); throw new Error('Calendar operation failed'); });
+  vi.mocked(putPersonalObject).mockResolvedValue(undefined);
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  const result = await data.importCSV!('filled', new File(['BEGIN:VCALENDAR'], 'a.ics'), 'UTC', 'mdy');
+  expect(result).toMatchObject({ imported: 1, skipped_count: 0, stopped: expect.stringContaining('who has access to this calendar changed') });
+  expect(calendarCrypto.sealImportedObject).toHaveBeenCalledTimes(2);
+});
+
+it('offers a new name only for the user\'s own calendars, whatever they may do in another', async () => {
+  const lost: PersonalCalendar = { ...theirs, id: 'lost', name: 'Shared calendar', named: undefined };
+  vi.mocked(personalCalendars).mockResolvedValue([work, theirs, lost, { ...theirs, id: 'viewed', name: 'Club', readOnly: true }]);
+  const data = sealedCalendarData(session());
+  const rows = await data.listCalendars();
+  expect(rows.map((r) => r.role)).toEqual(['owner', 'editor', 'editor', 'reader']);
+  render(<CalendarDataContext.Provider value={data}><CalendarSidebar calendars={rows} hidden={new Set()} onToggle={() => {}} onChanged={() => {}} /></CalendarDataContext.Provider>);
+  expect(screen.getAllByRole('button', { name: /^Edit / }).map((b) => b.getAttribute('aria-label'))).toEqual(['Edit Work']);
+  // One without a name shows a neutral one, and nobody but its owner is asked for another.
+  expect(screen.getByRole('checkbox', { name: /Shared calendar/ })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Keep this name|Save name/ })).toBeNull();
+  for (const id of ['theirs', 'lost', 'viewed']) await expect(data.patchCalendar!(id, { name: 'Mine' })).rejects.toMatchObject({ status: 403 });
+  expect(calendarCrypto.sealPersonalMetadata).not.toHaveBeenCalled();
+});
+
+it('gives no name to a calendar that is no longer the user\'s to name once it is read again', async () => {
+  const old: PersonalCalendar = { ...work, id: 'handed', mark: seen('handed', 1) };
+  const { data } = await writableData({}, [old]);
+  vi.mocked(personalCalendars).mockResolvedValue([{ ...old, mark: seen('handed', 2), due: true, readOnly: true }]);
+  await expect(data.patchCalendar!('handed', { name: 'Job' })).rejects.toMatchObject({ status: 403 });
+  expect(calendarCrypto.sealPersonalMetadata).not.toHaveBeenCalled();
 });

@@ -7,7 +7,9 @@ import org.kysecurity.calendar.gocore.mobile.KeptAccount;
 import org.kysecurity.calendar.gocore.mobile.KeptRecords;
 import org.kysecurity.calendar.gocore.mobile.KeyHandle;
 import org.kysecurity.calendar.gocore.mobile.Mobile;
+import org.kysecurity.calendar.gocore.mobile.SealedEntry;
 import org.kysecurity.calendar.gocore.mobile.Split;
+import org.kysecurity.calendar.gocore.mobile.ToSign;
 
 final class Consumer {
     static void use() throws Exception {
@@ -49,6 +51,21 @@ final class Consumer {
         KeptAccount kept = Mobile.openKept(new byte[0], floor, keys);
         Calendar again = kept.openCalendar(new byte[0]);
         byte[] nextFloor = kept.floor();
+        String refusal = again.writeRefusal();
+        String uid = Mobile.newUID();
+        byte[] late = Mobile.lateParts(new byte[0]);
+        SealedEntry event = again.sealNewEvent(uid, new byte[0], 0L);
+        event = again.sealEditEvent(new byte[0], new byte[0], 0L);
+        event = again.sealDeleteOccurrence(new byte[0], "rid", 0L);
+        SealedEntry todo = again.sealNewTask(uid, new byte[0], 0L);
+        todo = again.sealEditTask(new byte[0], new byte[0], "UTC", 0L);
+        byte[] readable = todo.skeleton();
+        byte[] sealed = todo.sealed();
         kept.close();
+        Account writing = Mobile.unlockAccountForWriting(new byte[0], new byte[0], "binding", new byte[0], 0L);
+        ToSign registration = writing.writerRegistration();
+        byte[] body = registration.signed(registration.message());
+        ToSign write = Mobile.writeToSign(new byte[0], new byte[0], 0L);
+        byte[] header = write.signed(write.message());
     }
 }

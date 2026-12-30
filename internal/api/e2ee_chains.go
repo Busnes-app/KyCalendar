@@ -1027,6 +1027,11 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 		return
 	}
 	req := buildAppendRequest(kind, cal.ID, caller.ID, devID, body)
+	if role.CanWrite() { // else a former holder or an administrator, whom no grant decides
+		req.Writer = writerCheck(caller, cal, func(c *store.Calendar, r access.Role) bool {
+			return r.CanWrite() && (len(body.SealedMetadata) == 0 || access.CanSealName(c, r))
+		})
+	}
 	if kind == "grant" {
 		if rec.Type != contentkey.TypeGrant || string(rec.Field("calendar ID")) != cal.ID {
 			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid grant record", "code": "invalid_parts"})

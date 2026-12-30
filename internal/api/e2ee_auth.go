@@ -157,7 +157,7 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			s.writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "XML bodies are not accepted", "code": "xml_refused"})
 			return
 		}
-		if s.hosted() && (isUnsafeMethod(r.Method) || requireDevice || r.Header.Get(HeaderDeviceProof) != "") && mixedSigningCredentials(r) {
+		if s.hosted() && (isUnsafeMethod(r.Method) || requireDevice || r.Header.Get(HeaderDeviceProof) != "" || r.Header.Get(HeaderPhoneWriterProof) != "") && mixedSigningCredentials(r) {
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Use one session credential", "code": "mixed_credentials"})
 			return
 		}
@@ -166,16 +166,31 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			return
 		}
 		hdr := strings.TrimSpace(r.Header.Get(HeaderDeviceProof))
+		phoneHdr := strings.TrimSpace(r.Header.Get(HeaderPhoneWriterProof))
 		if sess.ExportOnly {
 			r = r.WithContext(store.ForExportOnly(r.Context()))
-			hdr = "" // its reads need no proof, and spending one would store it
+			hdr, phoneHdr = "", "" // its reads need no proof, and spending one would store it
 		}
 		org := store.OrgOf(user)
 		if s.hosted() && string(org) == s.config.Tenancy.StaffOrg {
 			s.writeError(w, http.StatusForbidden, "This account cannot use this Calendar route")
 			return
 		}
-		authState, err := s.store.E2EE().AccountAuthState(r.Context(), org, user.ID, peekDeviceID(hdr))
+		signer := peekDeviceID(hdr)
+		var writer *store.PhoneWriter
+		if phoneHdr != "" {
+			if !s.hosted() || !sess.Native || hdr != "" || !phoneWritePatterns[r.Pattern] {
+				s.refusePhoneWriter(w, store.ErrPhoneWriterScope)
+				return
+			}
+			var err error
+			if writer, err = s.store.E2EE().PhoneWriterOf(r.Context(), sess.TokenHash); err != nil {
+				s.refusePhoneWriter(w, err)
+				return
+			}
+			signer = writer.SignerDevice
+		}
+		authState, err := s.store.E2EE().AccountAuthState(r.Context(), org, user.ID, signer)
 		if err != nil {
 			s.writeUnavailable(w, err)
 			return
@@ -186,7 +201,8 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 		}
 		// A native session writes only with a device proof (Android design §5.1, C-1): a stolen
 		// bearer token alone can't write. Proof-less writes stay a cookie session's.
-		if sess.Native && isUnsafeMethod(r.Method) && hdr == "" {
+		// The one other key it writes with is a phone writer's, whose registration carries its own proof.
+		if sess.Native && isUnsafeMethod(r.Method) && hdr == "" && writer == nil && r.Pattern != phoneWriterPattern {
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 			return
 		}
@@ -197,6 +213,13 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			}
 		}
 		r = withSessionUser(r, user, sess)
+		if writer != nil {
+			by, ok := s.verifyPhoneWrite(w, r, writer, phoneHdr, authState)
+			if ok {
+				h(w, r.WithContext(context.WithValue(r.Context(), phoneWriteKey{}, by)))
+			}
+			return
+		}
 		protectIdentity := s.hosted() && (r.Pattern == "POST /api/e2ee/v1/accounts/me/reset" || r.Pattern == "PUT /api/e2ee/v1/accounts/me/slots/{slotId}")
 		if hdr == "" {
 			if requireDevice || protectIdentity {
@@ -765,6 +788,24 @@ func (s *Server) resolveE2EECalendarRole(ctx context.Context, org store.OrgID, c
 		return nil, access.None, err
 	}
 	return cal, access.ResolveE2EE(caller, cal, grants, acctGrants), nil
+}
+
+// writerCheck is user's right to write to cal, for the store to decide again inside the write: a body
+// can take its time to arrive, and cal is from before it. An owner is asked too: an erasure hands
+// their calendar over.
+func writerCheck(user *store.User, cal *store.Calendar, may func(*store.Calendar, access.Role) bool) *store.WriterCheck {
+	return &store.WriterCheck{UserID: user.ID, CalendarID: cal.ID, Allow: func(ownerKind, ownerID string, grants []store.CalendarGrant, accounts []store.CalendarAccountGrant) error {
+		stored := *cal
+		stored.OwnerKind, stored.OwnerID = ownerKind, ownerID
+		now := access.ResolveE2EE(user, &stored, grants, accounts)
+		switch {
+		case !now.CanRead():
+			return store.ErrNotFound
+		case !may(&stored, now):
+			return store.ErrForbidden
+		}
+		return nil
+	}}
 }
 
 func decodeE2EEJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
