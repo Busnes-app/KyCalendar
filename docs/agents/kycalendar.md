@@ -309,6 +309,7 @@ Spec `docs/superpowers/specs/2026-10-15-kycalendar-ics-subscriptions-design.md`.
 - An unchanged feed writes nothing: no object, no change row (`internal/feed/AGENTS.md`, `FeedMark`, for a hosted server).
 - The link is a bearer secret: sealed under a derived key, never returned, logged or audited (only the calendar ID is logged or audited; the owner's own calendar view shows the host).
 - The server fetches public addresses only (`feed.RefusePrivate`, checked at dial time on every redirect hop); 10 link tries per user per 15 minutes; 10 subscriptions per user, counted in the calendar cap and the storage quota.
+- On a hosted server one subscribed calendar takes at most 48 MiB as stored (`store.MaxSealedSubscription`), which can be several times its download. A larger one is refused as too large and the copy from before stays readable.
 
 #### Room and equipment contracts
 

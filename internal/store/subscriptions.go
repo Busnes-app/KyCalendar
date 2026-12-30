@@ -197,6 +197,12 @@ refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHE
 		s.ETag, s.LastModified, utcPtr(s.RefreshedAt), utcPtr(s.CheckedAt), s.NextCheckAt.UTC(), s.Failures, s.Error, s.CalendarID)
 }
 
+// MaxSealedSubscription bounds one subscribed calendar on a hosted server, counted as the org's
+// storage grant charges it (migrations.ObjectBytes: skeleton plus sealed parts). A refresh is one
+// write, so it must fit the room an org gets at a renewal (baseStorageDemand, 64 MiB) and leave some
+// of it for the org's other writes until the next try: a larger one could be refused as "full" for good.
+const MaxSealedSubscription = 48 << 20
+
 func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error {
 	return c.replaceSubscription(ctx, ownerID, calendarID, objs, lim, nil, "")
 }
@@ -267,6 +273,9 @@ func (c *calendarStore) replaceSubscription(ctx context.Context, ownerID, calend
 		} else {
 			newBytes += int64(len(o.Data))
 		}
+	}
+	if worker != nil && newBytes > MaxSealedSubscription {
+		return ErrSubscriptionTooLarge
 	}
 
 	tx, err := c.store.beginTx(ctx)

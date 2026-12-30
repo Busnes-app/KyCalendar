@@ -957,7 +957,9 @@ was marked by the save that passed half of it, so the five-second pass asks for 
 64 MiB at rest. An org that got only part of what it asked for is due in every minute pass until
 KyIdentity grants the whole amount. Either way the same save passes once there is room
 (`TestARefusedSaveAsksForMoreRoom`). Two full orgs saving at the same moment ask in one pass, and
-each gets the room of its own pool (`TestTwoOrgsAskingAtOnceGetTheirOwnRoom`).
+each gets the room of its own pool (`TestTwoOrgsAskingAtOnceGetTheirOwnRoom`). A refresh of a
+subscribed calendar is the one save that could be larger than that room, so it is limited to 48 MiB
+as stored (`store.MaxSealedSubscription`).
 
 **Measured (29 Dec 2026).** Apple M5, PostgreSQL 18 on the same machine with `fsync` on, a
 KyIdentity double that answers at once. `TestStorageBacklogMeasure` and `TestStorageRefusalMeasure`
