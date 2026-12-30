@@ -203,8 +203,9 @@ type SealedFeed struct {
 	// Marks is a keyed fingerprint of every entry's content, by object name. One without an object in
 	// Objects stays as it is stored.
 	Marks  map[string]string
-	Worker WorkerWrap // every part of Objects is under it
-	Mark   string     // the subscription's FeedMark
+	Worker WorkerWrap    // every part of Objects is under it
+	Mark   string        // the subscription's FeedMark
+	Link   *Subscription // as in ReplaceSubscriptionObjects
 }
 
 type CalendarObject struct {

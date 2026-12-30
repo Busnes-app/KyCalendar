@@ -730,60 +730,6 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	}
 }
 
-// stopAfterEvents is a store under which someone is paused right after an outside calendar's events are stored.
-type stopAfterEvents struct {
-	store.Store
-	stop func()
-}
-
-func (s stopAfterEvents) Calendars() store.CalendarStore {
-	return stopAfterEventsCalendars{s.Store.Calendars(), s.stop}
-}
-
-type stopAfterEventsCalendars struct {
-	store.CalendarStore
-	stop func()
-}
-
-func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context, owner, id string, f store.SealedFeed, lim store.OwnerLimits) error {
-	err := c.CalendarStore.ReplaceSealedSubscription(ctx, owner, id, f, lim)
-	c.stop()
-	return err
-}
-
-// A stop between a new link's events and the link itself keeps the old link. Its validators are gone, so
-// the first check after the return brings its events back.
-func TestAStopBeforeANewLinkIsStoredBringsTheOldOneBack(t *testing.T) {
-	w := newP6World(t)
-	id := api.CalendarIDForTest("cal_p6_half")
-	w.createFeedCalendar(w.alice, id, "Feed", "")
-	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": id, "url": w.link}); rec.Code != http.StatusCreated {
-		t.Fatalf("subscribe: %d %s", rec.Code, rec.Body)
-	}
-	was, err := w.st.Calendars().GetSubscription(w.ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	api.SetStoreForTest(w.srv, stopAfterEvents{w.st, func() {
-		if err := w.st.Users().PauseSSOUser(w.ctx, w.alice.user.ID, store.DirectoryOrder{Revision: 1}); err != nil {
-			t.Error(err)
-		}
-	}})
-	api.SetFeedClientForTest(w.srv, w.client)
-	w.feed.set("MARKER-FEED-NEW", http.StatusOK) // the same content would write nothing
-	rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, strings.NewReader(`{"url":"`+w.link+`2"}`), w.alice.proof("PATCH", "/api/subscriptions/"+id))
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "org_not_active") {
-		t.Errorf("new link: %d %s, want 403 org_not_active", rec.Code, rec.Body)
-	}
-	sub, err := w.st.Calendars().GetSubscription(w.ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if was.ETag == "" || sub.URLSealed != was.URLSealed || sub.ETag != "" || sub.LastModified != "" {
-		t.Errorf("the subscription is %+v, was %+v; want the old link without validators", sub, was)
-	}
-}
-
 // Outside calendars (owner, 5 Dec): a refresh replaces the sealed copy as one write and nothing
 // at rest or in the log holds either version's plaintext; a 304 changes nothing; a failing feed
 // keeps the last good sealed copy, shows its last refresh, check and error, and backs off 15

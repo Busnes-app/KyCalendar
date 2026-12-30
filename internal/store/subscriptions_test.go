@@ -186,11 +186,30 @@ func TestSubscriptionCheckAndCascade(t *testing.T) {
 	if err != nil || got.ETag != `"v2"` || got.RefreshedAt == nil || !got.RefreshedAt.Equal(now) {
 		t.Fatalf("read back %+v %v", got, err)
 	}
-	if err := cs.SetSubscriptionSource(ctx, "usr_a", c.ID, "sealed2", "calendar.google.com"); err != nil {
+
+	// A new link and its content are one write: refused, nothing of either is stored.
+	link := *got
+	link.URLSealed, link.URLHost, link.ETag, link.LastModified, link.Failures = "sealed2", "calendar.google.com", "", "then", 1
+	replace := func(lim store.OwnerLimits) error {
+		return cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "n.ics", "n", "NEW", 1, i64(2)), obj("", "o.ics", "o", "NEW", 1, i64(2))}, lim, &link)
+	}
+	if ok, err := cs.ClaimSubscription(ctx, c.ID, now); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if err := replace(store.OwnerLimits{MaxObjects: 1}); !errors.Is(err, store.ErrQuotaExceeded) {
+		t.Fatalf("over the limit: %v", err)
+	}
+	if after, err := cs.GetSubscription(ctx, c.ID); err != nil || !reflect.DeepEqual(after, got) || len(names(t, cs, c.ID)) != 0 {
+		t.Fatalf("a refused link stored %+v %v, had %+v", after, err, got)
+	}
+	if err := replace(store.OwnerLimits{}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := cs.GetSubscription(ctx, c.ID); got.ETag != "" || got.URLHost != "calendar.google.com" || got.URLSealed != "sealed2" {
-		t.Fatalf("new source kept the old validators: %+v", got)
+	if after, err := cs.GetSubscription(ctx, c.ID); err != nil || !reflect.DeepEqual(after, &link) || len(names(t, cs, c.ID)) != 2 {
+		t.Fatalf("the new link: %+v %v, want %+v", after, err, link)
+	}
+	if ok, err := cs.ClaimSubscription(ctx, c.ID, now); err != nil || !ok {
+		t.Fatalf("the claim outlived the new link: %v %v", ok, err)
 	}
 	if err := cs.DeleteCalendar(ctx, c.ID); err != nil {
 		t.Fatal(err)
@@ -277,7 +296,9 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 			return cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "NEW", 1, i64(2))}, store.OwnerLimits{}, nil)
 		}},
 		"link": {`SELECT 1 FROM calendar_subscriptions WHERE calendar_id = 'cal_stop' FOR UPDATE`, func() error {
-			return cs.SetSubscriptionSource(ctx, "usr_a", c.ID, "sealed-new", "new.example")
+			_, sub := stored()
+			sub.URLSealed, sub.URLHost = "sealed-new", "new.example"
+			return cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "LINKED", 1, i64(2))}, store.OwnerLimits{}, &sub)
 		}},
 		"check": {`SELECT 1 FROM calendar_subscriptions WHERE calendar_id = 'cal_stop' FOR UPDATE`, func() error {
 			_, sub := stored()
@@ -401,7 +422,7 @@ func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
 		for what, err := range map[string]error{
 			"replace": replace(k.name),
 			"check":   cs.RecordSubscriptionCheck(ctx, &changed),
-			"link":    cs.SetSubscriptionSource(ctx, "usr_a", c.ID, "sealed-new", "new.example"),
+			"link":    cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, nil, store.OwnerLimits{}, &changed),
 		} {
 			if !errors.Is(err, store.ErrOwnerPaused) {
 				t.Errorf("%s: %s: %v, want ErrOwnerPaused", k.name, what, err)

@@ -49,21 +49,9 @@ func (c midWriteSubscriptions) GetSubscription(ctx context.Context, id string) (
 	return c.CalendarStore.GetSubscription(ctx, id)
 }
 
-func (c midWriteSubscriptions) SetSubscriptionSource(ctx context.Context, owner, id, sealed, host string) error {
-	c.s.run("source")
-	return c.CalendarStore.SetSubscriptionSource(ctx, owner, id, sealed, host)
-}
-
 func (c midWriteSubscriptions) ReplaceSealedSubscription(ctx context.Context, owner, id string, f store.SealedFeed, lim store.OwnerLimits) error {
 	c.s.run("events")
-	err := c.CalendarStore.ReplaceSealedSubscription(ctx, owner, id, f, lim)
-	c.s.run("after the events")
-	return err
-}
-
-func (c midWriteSubscriptions) RecordSubscriptionCheck(ctx context.Context, sub *store.Subscription) error {
-	c.s.run("outcome")
-	return c.CalendarStore.RecordSubscriptionCheck(ctx, sub)
+	return c.CalendarStore.ReplaceSealedSubscription(ctx, owner, id, f, lim)
 }
 
 func (c midWriteSubscriptions) DeleteOwnedCalendar(ctx context.Context, owner, id string) error {
@@ -241,7 +229,7 @@ func TestSubscriptionOfAFormerOwner(t *testing.T) {
 			}
 		}
 
-		for _, at := range []string{"fetch", "attach", "events"} {
+		for _, at := range []string{"attach", "fetch", "events"} {
 			t.Run(name+"/subscribe/"+at, func(t *testing.T) {
 				carol, calID := begin(t, at, false)
 				rec := w.subscribe(carol, map[string]any{"calendar_id": calID, "url": w.link})
@@ -253,12 +241,12 @@ func TestSubscriptionOfAFormerOwner(t *testing.T) {
 					t.Errorf("%d events stored", got)
 				}
 				// Subscribed before the hand-over, it came with the calendar.
-				if _, err := cals.GetSubscription(w.ctx, calID); errors.Is(err, store.ErrNotFound) != (at != "events") {
+				if _, err := cals.GetSubscription(w.ctx, calID); errors.Is(err, store.ErrNotFound) != (at == "attach") {
 					t.Errorf("the subscription: %v", err)
 				}
 			})
 		}
-		for _, at := range []string{"fetch", "source", "events", "after the events", "outcome"} {
+		for _, at := range []string{"fetch", "events"} {
 			t.Run(name+"/new link/"+at, func(t *testing.T) {
 				carol, calID := begin(t, at, true)
 				was, events := read(t, calID)
@@ -267,12 +255,8 @@ func TestSubscriptionOfAFormerOwner(t *testing.T) {
 				if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "No such subscription") {
 					t.Errorf("%d %s, want 404", rec.Code, rec.Body)
 				}
-				sub, now := read(t, calID)
-				if same := reflect.DeepEqual(now, events); same != (at != "after the events" && at != "outcome") {
-					t.Errorf("the events stayed: %t", same)
-				}
-				if same := sub.URLSealed == was.URLSealed; same != (at != "outcome") {
-					t.Errorf("the link stayed: %t", same)
+				if sub, now := read(t, calID); !reflect.DeepEqual(sub, was) || !reflect.DeepEqual(now, events) {
+					t.Errorf("the new owner's calendar changed: %+v, was %+v", sub, was)
 				}
 			})
 		}
@@ -346,7 +330,7 @@ func TestWritesWaitForAnErasure(t *testing.T) {
 		{what: "a new subscription", at: "attach", do: func(c *p4Client, calID string) int {
 			return w.subscribe(c, map[string]any{"calendar_id": calID, "url": w.link}).Code
 		}},
-		{what: "a new link", at: "source", subscribed: true, do: func(c *p4Client, calID string) int {
+		{what: "a new link", at: "events", subscribed: true, do: func(c *p4Client, calID string) int {
 			return e2eeReq(t, w.srv, c.sess, "PATCH", "/api/subscriptions/"+calID, map[string]any{"url": w.link + "2"}, c.proof("PATCH", "/api/subscriptions/"+calID)).Code
 		}},
 		{what: "a feed's events", at: "events", subscribed: true, do: func(c *p4Client, calID string) int {

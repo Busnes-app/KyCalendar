@@ -158,31 +158,6 @@ func (c *calendarStore) holdOwner(ctx context.Context, tx *sql.Tx, ownerID, cale
 	return err
 }
 
-// updateSubscription runs an update of calendarID's subscription while ownerID owns it and is served.
-func (c *calendarStore) updateSubscription(ctx context.Context, ownerID, calendarID, query string, args ...any) error {
-	tx, err := c.store.beginTx(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := c.holdOwner(ctx, tx, ownerID, calendarID); err != nil {
-		return err
-	}
-	res, err := tx.ExecContext(ctx, c.q(query), args...)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return tx.Commit()
-}
-
-func (c *calendarStore) SetSubscriptionSource(ctx context.Context, ownerID, calendarID, urlSealed, urlHost string) error {
-	return c.updateSubscription(ctx, ownerID, calendarID, `UPDATE calendar_subscriptions SET url_sealed = ?, url_host = ?,
-etag = '', last_modified = '', failures = 0, error = '' WHERE calendar_id = ?`, urlSealed, urlHost, calendarID)
-}
-
 // SubscriptionClaim is how long a server that stopped during a check keeps others from the subscription.
 const SubscriptionClaim = 2 * time.Minute
 
@@ -221,9 +196,32 @@ func (c *calendarStore) claim(ctx context.Context, query string, args ...any) (b
 }
 
 func (c *calendarStore) RecordSubscriptionCheck(ctx context.Context, s *Subscription) error {
-	return c.updateSubscription(ctx, s.OwnerID, s.CalendarID, `UPDATE calendar_subscriptions SET etag = ?, last_modified = ?,
-refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ?, claimed_until = NULL WHERE calendar_id = ?`,
+	tx, err := c.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := c.holdOwner(ctx, tx, s.OwnerID, s.CalendarID); err != nil {
+		return err
+	}
+	if err := c.recordOutcome(ctx, tx, s); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// recordOutcome stores s's validators, times and failure, and ends the claim.
+func (c *calendarStore) recordOutcome(ctx context.Context, tx *sql.Tx, s *Subscription) error {
+	res, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET etag = ?, last_modified = ?,
+refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ?, claimed_until = NULL WHERE calendar_id = ?`),
 		s.ETag, s.LastModified, utcPtr(s.RefreshedAt), utcPtr(s.CheckedAt), s.NextCheckAt.UTC(), s.Failures, s.Error, s.CalendarID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // MaxSealedSubscription bounds one subscribed calendar on a hosted server, counted as the org's
@@ -232,12 +230,12 @@ refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ?, cl
 // of it for the org's other writes until the next try: a larger one could be refused as "full" for good.
 const MaxSealedSubscription = 48 << 20
 
-func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error {
-	return c.replaceSubscription(ctx, ownerID, calendarID, objs, lim, nil)
+func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, link *Subscription) error {
+	return c.replaceSubscription(ctx, ownerID, calendarID, objs, lim, nil, link)
 }
 
 func (c *calendarStore) ReplaceSealedSubscription(ctx context.Context, ownerID, calendarID string, f SealedFeed, lim OwnerLimits) error {
-	return c.replaceSubscription(ctx, ownerID, calendarID, f.Objects, lim, &f)
+	return c.replaceSubscription(ctx, ownerID, calendarID, f.Objects, lim, &f, f.Link)
 }
 
 func (c *calendarStore) SubscriptionMarks(ctx context.Context, calendarID string) (map[string]string, error) {
@@ -286,8 +284,9 @@ func feedWorkerKey(sealed []byte, version uint64) string {
 	return parts[0].WorkerKey
 }
 
-// replaceSubscription makes objs, and what a hosted refresh f keeps, the calendar's whole content.
-func (c *calendarStore) replaceSubscription(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, f *SealedFeed) error {
+// replaceSubscription makes objs, and what a hosted refresh f keeps, the calendar's whole content, and link,
+// if there is one, what it mirrors.
+func (c *calendarStore) replaceSubscription(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, f *SealedFeed, link *Subscription) error {
 	now := time.Now().UTC()
 	hosted := c.store.requireSealed.Load()
 	var newBytes int64
@@ -509,6 +508,14 @@ feed_mark = excluded.feed_mark`),
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, c.q(`DELETE FROM calendar_objects WHERE calendar_id = ? AND name = ?`), calendarID, name); err != nil {
+			return err
+		}
+	}
+	if link != nil {
+		if _, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET url_sealed = ?, url_host = ? WHERE calendar_id = ?`), link.URLSealed, link.URLHost, calendarID); err != nil {
+			return err
+		}
+		if err := c.recordOutcome(ctx, tx, link); err != nil {
 			return err
 		}
 	}

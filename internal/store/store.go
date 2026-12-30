@@ -610,9 +610,6 @@ type CalendarStore interface {
 	// Every write of a subscription below names the owner it is for, the person who asks or the one a
 	// refresh read, and is ErrNotFound, and stores nothing, once the calendar is somebody else's.
 
-	// SetSubscriptionSource replaces the link and forgets the old link's validators and failures.
-	// ErrOwnerPaused, and nothing stored, if the owner isn't active.
-	SetSubscriptionSource(ctx context.Context, ownerID, calendarID, urlSealed, urlHost string) error
 	// ClaimDueSubscription keeps a subscription that is due at now for its caller, on any server, and
 	// reports whether it did: until the check is recorded or released, SubscriptionClaim at most. The
 	// check must end within that time.
@@ -629,10 +626,11 @@ type CalendarStore interface {
 	// ErrOwnerPaused, and nothing stored, if the owner was stopped meanwhile.
 	RecordSubscriptionCheck(ctx context.Context, sub *Subscription) error
 	// ReplaceSubscriptionObjects makes objs the calendar's whole content in one transaction, with
-	// one change row per object added, changed or removed. lim applies as in PutObject. In a
-	// calendar with a key each object is sealed, and its ETag is an HMAC under feedKey
-	// (FeedKey), which such a calendar requires. ErrOwnerPaused if the owner isn't active.
-	ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error
+	// one change row per object added, changed or removed. lim applies as in PutObject. link, unless
+	// nil, is the subscription they were loaded for: the same transaction stores its link and host and
+	// what RecordSubscriptionCheck does, so a calendar never has one link and another's objects.
+	// ErrOwnerPaused if the owner isn't active.
+	ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, link *Subscription) error
 
 	// Hosted subscriptions ("Outside calendars", EE15). AttachSubscription subscribes a calendar
 	// the owner created through the sync API (sealed name, no objects yet): ErrNotFound unless

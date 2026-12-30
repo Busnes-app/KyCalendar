@@ -33,38 +33,48 @@ const (
 	refreshSpacing    = time.Minute
 )
 
-// loadLink checks and fetches a pasted link for calendarID and writes the error itself.
-func (s *Server) loadLink(w http.ResponseWriter, r *http.Request, calendarID, raw string) (link, host string, f *feed.Fetched, objs []*store.CalendarObject, ok bool) {
+// checkLink checks a pasted link and that the caller may try another one, and seals it. It writes the error itself.
+func (s *Server) checkLink(w http.ResponseWriter, r *http.Request, raw string) (link, host, sealed string, ok bool) {
 	link, host, err := feed.NormalizeURL(raw)
 	if err != nil {
 		s.writeError(w, http.StatusBadRequest, feed.Message(err))
-		return "", "", nil, nil, false
+		return "", "", "", false
 	}
 	if !s.allowAttempt(r.Context(), "feed:"+sessionUser(r.Context()).ID, feedAttempts, feedAttemptWindow) {
 		w.Header().Set("Retry-After", "900")
 		s.writeError(w, http.StatusTooManyRequests, "Too many links tried; wait a few minutes")
-		return "", "", nil, nil, false
+		return "", "", "", false
 	}
-	user, refused := sessionUser(r.Context()), false
-	f, objs, err = s.feed.Load(r.Context(), func() error {
+	sealed, err = feed.Seal(s.config.Security.EncryptionKey, link)
+	if err != nil {
+		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		return "", "", "", false
+	}
+	return link, host, sealed, true
+}
+
+// loadLink fetches a checked link for calendarID and writes the error itself.
+func (s *Server) loadLink(ctx context.Context, w http.ResponseWriter, r *http.Request, calendarID, host, link string) (f *feed.Fetched, objs []*store.CalendarObject, ok bool) {
+	user, refused := sessionUser(ctx), false
+	f, objs, err := s.feed.Load(ctx, func() error {
 		// The body or the wait for a place may have taken long: the sign-in is checked again.
-		if u, _ := s.authenticate(w, r); u == nil {
+		if u, _ := s.authenticate(w, r.WithContext(ctx)); u == nil {
 			refused = true
 			return store.ErrOwnerPaused
 		}
 		return nil
 	}, store.OrgOf(user), user.ID, calendarID, host, link, "", "")
 	if refused { // answered
-		return "", "", nil, nil, false
+		return nil, nil, false
 	}
 	if s.feedBusy(w, err) {
-		return "", "", nil, nil, false
+		return nil, nil, false
 	}
 	if err != nil {
 		s.writeError(w, http.StatusUnprocessableEntity, feed.Message(err))
-		return "", "", nil, nil, false
+		return nil, nil, false
 	}
-	return link, host, f, objs, true
+	return f, objs, true
 }
 
 // feedBusy reports whether err is feed.ErrBusy or a write that waited too long for another one, and then
@@ -179,16 +189,14 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 		s.writeError(w, http.StatusInternalServerError, "Failed to load the calendar")
 		return
 	}
-	link, host, f, objs, ok := s.loadLink(w, r, c.ID, b.URL)
+	link, host, sealed, ok := s.checkLink(w, r, b.URL)
 	if !ok {
 		return
 	}
-	sealed, err := feed.Seal(s.config.Security.EncryptionKey, link)
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
-		return
-	}
-	sub := newSubscription(sealed, host, f)
+	// Subscribed, and claimed, before the link is loaded: another request for the calendar, on any server, is
+	// refused and loads nothing. If this server stops, the next check loads it.
+	now := time.Now().UTC()
+	sub := newSubscription(sealed, host, now)
 	ctx := context.WithoutCancel(r.Context())
 	switch err := s.store.Calendars().AttachSubscription(ctx, store.OrgOf(user), user.ID, c.ID, sub, feed.MaxPerUser); {
 	case errors.Is(err, store.ErrNotFound):
@@ -201,37 +209,49 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 		s.feedNotStored(w, r, err)
 		return
 	}
-	if err := s.storeFirst(ctx, user.ID, c.ID, objs); err != nil {
-		_ = s.store.Calendars().DetachSubscription(ctx, user.ID, c.ID)
+	stored := false
+	defer func() {
+		if !stored {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			_ = s.store.Calendars().DetachSubscription(ctx, user.ID, c.ID)
+		}
+	}()
+	loading, cancel := context.WithDeadline(r.Context(), now.Add(feed.CheckTime))
+	defer cancel()
+	f, objs, ok := s.loadLink(loading, w, r, c.ID, host, link)
+	if !ok {
+		return
+	}
+	storing, cancel := context.WithDeadline(ctx, now.Add(feed.CheckTime))
+	defer cancel()
+	sub = loaded(*sub, sealed, host, f)
+	if err := s.feed.Replace(storing, user.ID, c.ID, objs, sub); err != nil {
 		if !s.notTheirs(w, err, noCalendar) {
 			s.feedNotStored(w, r, err)
 		}
 		return
 	}
+	stored = true
 	s.auditAction(ctx, r, "subscription.create", c.ID, "")
 	v := s.viewOf(user, c, access.Owner)
 	v.Subscription = subscriptionViewOf(sub)
 	s.writeJSON(w, http.StatusCreated, v)
 }
 
-// newSubscription is one whose events storeFirst stores next: claimed until then, so nothing else loads it or
-// changes its link.
-func newSubscription(sealed, host string, f *feed.Fetched) *store.Subscription {
-	now := time.Now().UTC()
+// newSubscription is one without its events yet: claimed, so that nothing else loads it or changes its link
+// until they are stored, and due, so that it is checked if they never are.
+func newSubscription(sealed, host string, now time.Time) *store.Subscription {
 	claimed := now.Add(store.SubscriptionClaim)
-	return &store.Subscription{URLSealed: sealed, URLHost: host, ETag: f.ETag, LastModified: f.LastModified,
-		RefreshedAt: &now, CheckedAt: &now, NextCheckAt: now.Add(feed.Interval), ClaimedUntil: &claimed}
+	return &store.Subscription{URLSealed: sealed, URLHost: host, NextCheckAt: now, ClaimedUntil: &claimed}
 }
 
-// storeFirst stores the first events of a newSubscription and ends its claim.
-func (s *Server) storeFirst(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject) error {
-	ctx, cancel := context.WithTimeout(ctx, feed.CheckTime)
-	defer cancel()
-	err := s.feed.Replace(ctx, ownerID, calendarID, objs)
-	if err == nil {
-		s.feed.Release(ctx, calendarID)
-	}
-	return err
+// loaded is sub with a link that was just loaded as f, to be stored with its events.
+func loaded(sub store.Subscription, sealed, host string, f *feed.Fetched) *store.Subscription {
+	now := time.Now().UTC()
+	sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified = sealed, host, f.ETag, f.LastModified
+	sub.RefreshedAt, sub.CheckedAt, sub.NextCheckAt, sub.Failures, sub.Error = &now, &now, now.Add(feed.Interval), 0, ""
+	return &sub
 }
 
 func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
@@ -268,16 +288,16 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 	if b.Description != nil {
 		c.Description = *b.Description
 	}
-	link, host, f, objs, ok := s.loadLink(w, r, c.ID, b.URL)
+	link, host, sealed, ok := s.checkLink(w, r, b.URL)
 	if !ok {
 		return
 	}
-	sealed, err := feed.Seal(s.config.Security.EncryptionKey, link)
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+	f, objs, ok := s.loadLink(r.Context(), w, r, c.ID, host, link)
+	if !ok {
 		return
 	}
-	sub := newSubscription(sealed, host, f)
+	now := time.Now().UTC()
+	sub := newSubscription(sealed, host, now)
 	// Detached: a dropped connection must not leave a calendar without its events.
 	ctx := context.WithoutCancel(r.Context())
 	err = s.store.Calendars().CreateSubscribedCalendar(ctx, c, sub, s.config.Calendar.MaxCalendarsPerUser, feed.MaxPerUser)
@@ -289,7 +309,10 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		s.feedNotStored(w, r, err)
 		return
 	}
-	if err := s.storeFirst(ctx, user.ID, c.ID, objs); err != nil {
+	storing, cancel := context.WithDeadline(ctx, now.Add(feed.CheckTime))
+	defer cancel()
+	sub = loaded(*sub, sealed, host, f)
+	if err := s.feed.Replace(storing, user.ID, c.ID, objs, sub); err != nil {
 		_ = s.store.Calendars().DeleteCalendar(ctx, c.ID)
 		s.feedNotStored(w, r, err)
 		return
@@ -350,38 +373,22 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		s.linkNotChanged(w, r, err)
 		return
 	}
-	loading, cancel := context.WithDeadline(r.Context(), now.Add(feed.CheckTime))
-	defer cancel()
-	link, host, f, objs, ok := s.loadLink(w, r.WithContext(loading), c.ID, b.URL)
+	link, host, sealed, ok := s.checkLink(w, r, b.URL)
 	if !ok {
 		return
 	}
-	sealed, err := feed.Seal(s.config.Security.EncryptionKey, link)
-	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+	loading, cancel := context.WithDeadline(r.Context(), now.Add(feed.CheckTime))
+	defer cancel()
+	f, objs, ok := s.loadLink(loading, w, r, c.ID, host, link)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithDeadline(context.WithoutCancel(r.Context()), now.Add(feed.CheckTime))
 	defer cancel()
-	// The old link without its validators first: if a stop or a failure comes between the events and the
-	// new link, the next check fetches the old link's events again instead of hearing "not modified".
-	if err := s.store.Calendars().SetSubscriptionSource(ctx, c.OwnerID, c.ID, sub.URLSealed, sub.URLHost); err != nil {
+	// One write: a failure leaves the old link with its own events.
+	sub = loaded(*sub, sealed, host, f)
+	if err := s.feed.Replace(ctx, c.OwnerID, c.ID, objs, sub); err != nil {
 		s.linkNotChanged(w, r, err)
-		return
-	}
-	if err := s.feed.Replace(ctx, c.OwnerID, c.ID, objs); err != nil {
-		s.linkNotChanged(w, r, err)
-		return
-	}
-	if err := s.store.Calendars().SetSubscriptionSource(ctx, c.OwnerID, c.ID, sealed, host); err != nil {
-		s.linkNotChanged(w, r, err)
-		return
-	}
-	now = time.Now().UTC()
-	sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified = sealed, host, f.ETag, f.LastModified
-	sub.RefreshedAt, sub.CheckedAt, sub.NextCheckAt, sub.Failures, sub.Error = &now, &now, now.Add(feed.Interval), 0, ""
-	if err := s.store.Calendars().RecordSubscriptionCheck(ctx, sub); err != nil {
-		s.linkNotChanged(w, r, err) // the new link and its events are stored; the next check comes when it can
 		return
 	}
 	recorded = true

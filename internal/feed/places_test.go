@@ -385,7 +385,7 @@ func (l *large) GetSubscription(_ context.Context, id string) (*store.Subscripti
 	return &store.Subscription{CalendarID: id}, nil
 }
 
-func (l *large) ReplaceSubscriptionObjects(_ context.Context, _, id string, _ []*store.CalendarObject, _ store.OwnerLimits, _ []byte) error {
+func (l *large) ReplaceSubscriptionObjects(_ context.Context, _, id string, _ []*store.CalendarObject, _ store.OwnerLimits, _ *store.Subscription) error {
 	l.mu.Lock()
 	if id == "small" {
 		l.small++
@@ -413,13 +413,13 @@ func TestLargeCalendarsAreStoredOneAtATime(t *testing.T) {
 		var wg sync.WaitGroup
 		for _, owner := range []string{"a", "b", "c"} {
 			wg.Go(func() {
-				if err := r.Replace(t.Context(), owner, "of-"+owner, []*store.CalendarObject{{Data: make([]byte, largeFeed)}, {Data: []byte("x")}}); err != nil {
+				if err := r.Replace(t.Context(), owner, "of-"+owner, []*store.CalendarObject{{Data: make([]byte, largeFeed)}, {Data: []byte("x")}}, nil); err != nil {
 					t.Error(err)
 				}
 			})
 		}
 		synctest.Wait()
-		if err := r.Replace(t.Context(), "d", "small", []*store.CalendarObject{{Data: make([]byte, largeFeed)}}); err != nil || l.small != 1 {
+		if err := r.Replace(t.Context(), "d", "small", []*store.CalendarObject{{Data: make([]byte, largeFeed)}}, nil); err != nil || l.small != 1 {
 			t.Errorf("a small one: %v, stored %d times", err, l.small)
 		}
 		close(l.open)

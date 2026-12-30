@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -145,11 +146,10 @@ func TestALinkThatFailsEndsItsClaim(t *testing.T) {
 	}
 }
 
-// failing is a store whose call named by at fails with err, the time it comes after skip others.
+// failing is a store whose next call named by at fails with err.
 type failing struct {
 	store.Store
 	at     string
-	skip   int
 	err    error
 	before func(at string)
 }
@@ -168,11 +168,8 @@ func (s *failing) call(at string) error {
 	if at != s.at {
 		return nil
 	}
-	s.skip--
-	if s.skip == -1 {
-		return s.err
-	}
-	return nil
+	s.at = ""
+	return s.err
 }
 
 func (c failingCalendars) AttachSubscription(ctx context.Context, org store.OrgID, owner, id string, sub *store.Subscription, most int) error {
@@ -196,13 +193,6 @@ func (c failingCalendars) ClaimSubscriptionCheck(ctx context.Context, id string,
 	return c.CalendarStore.ClaimSubscriptionCheck(ctx, id, now, notAfter)
 }
 
-func (c failingCalendars) SetSubscriptionSource(ctx context.Context, owner, id, sealed, host string) error {
-	if err := c.s.call("source"); err != nil {
-		return err
-	}
-	return c.CalendarStore.SetSubscriptionSource(ctx, owner, id, sealed, host)
-}
-
 func (c failingCalendars) ReplaceSealedSubscription(ctx context.Context, owner, id string, f store.SealedFeed, lim store.OwnerLimits) error {
 	if err := c.s.call("events"); err != nil {
 		return err
@@ -219,7 +209,7 @@ func (c failingCalendars) RecordSubscriptionCheck(ctx context.Context, sub *stor
 
 // Wherever a request about an outside calendar waits too long for another write, it is answered 503 and may
 // come again; any other failure of the store is a 500, and never a 200 for an outcome that isn't on record.
-// No claim stays behind.
+// No claim stays behind, and a link that wasn't changed keeps its own events and validators.
 func TestALinkRequestSaysWhenItWasNotStored(t *testing.T) {
 	w, calID := linked(t)
 	second := api.CalendarIDForTest("cal_p6_link_2")
@@ -233,24 +223,21 @@ func TestALinkRequestSaysWhenItWasNotStored(t *testing.T) {
 	}
 	for _, c := range []struct {
 		what, at string
-		skip     int
 		do       func() *httptest.ResponseRecorder
 	}{
-		{"refresh", "claim", 0, refresh},
-		{"refresh", "events", 0, refresh},
-		{"refresh", "record", 0, refresh},
-		{"change", "claim", 0, change},
-		{"change", "source", 0, change},
-		{"change", "events", 0, change},
-		{"change", "source", 1, change},
-		{"change", "record", 0, change},
-		{"create", "attach", 0, create},
-		{"create", "events", 0, create},
+		{"refresh", "claim", refresh},
+		{"refresh", "events", refresh},
+		{"refresh", "record", refresh},
+		{"change", "claim", change},
+		{"change", "events", change},
+		{"create", "attach", create},
+		{"create", "events", create},
 	} {
 		for _, long := range []bool{true, false} {
 			w.dueNow(calID)
-			w.entries(c.what, c.at, map[bool]string{true: "long", false: "refused"}[long], strings.Repeat("x", c.skip+1))
-			f.at, f.skip, f.err = c.at, c.skip, errors.New("refused")
+			w.entries(c.what, c.at, map[bool]string{true: "long", false: "refused"}[long])
+			sub, events := w.subscription(calID), w.objects(calID)
+			f.at, f.err = c.at, errors.New("refused")
 			if long {
 				f.err = &pgconn.PgError{Code: "55P03"}
 			}
@@ -261,12 +248,17 @@ func TestALinkRequestSaysWhenItWasNotStored(t *testing.T) {
 				want = http.StatusOK
 			}
 			if long && !comeBack(rec) || !long && rec.Code != want {
-				t.Errorf("%s, %s %d, lock time-out %v: %d %v %s", c.what, c.at, c.skip, long, rec.Code, rec.Header(), rec.Body)
+				t.Errorf("%s, %s, lock time-out %v: %d %v %s", c.what, c.at, long, rec.Code, rec.Header(), rec.Body)
 			}
-			if f.skip >= 0 {
+			if f.at != "" {
 				t.Errorf("%s, %s: never asked", c.what, c.at)
 			}
-			f.at = ""
+			if c.what != "refresh" && (!reflect.DeepEqual(w.subscription(calID), sub) || !reflect.DeepEqual(w.objects(calID), events)) {
+				t.Errorf("%s, %s, lock time-out %v: the calendar changed", c.what, c.at, long)
+			}
+			if _, err := w.st.Calendars().GetSubscription(w.ctx, second); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("%s, %s, lock time-out %v: a half-made subscription is left: %v", c.what, c.at, long, err)
+			}
 			if !w.free(calID) {
 				t.Errorf("%s, %s, lock time-out %v: still claimed", c.what, c.at, long)
 			}
@@ -293,10 +285,72 @@ func TestANewSubscriptionIsClaimedUntilItsEventsAreStored(t *testing.T) {
 		}
 	}}
 	api.SetStoreForTest(w.srv, f)
+	w.feed.served = func() { free = append(free, w.free(calID)) }
 	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": calID, "url": w.link}); rec.Code != http.StatusCreated {
 		t.Fatalf("subscribe: %d %s", rec.Code, rec.Body)
 	}
-	if !slices.Equal(free, []bool{false}) || !w.free(calID) {
-		t.Errorf("free while its events were stored: %v, after: %v", free, w.free(calID))
+	if !slices.Equal(free, []bool{false, false}) || !w.free(calID) {
+		t.Errorf("free while it was loaded and stored: %v, after: %v", free, w.free(calID))
+	}
+}
+
+// Two requests to subscribe one calendar, on two servers, load a link once: the second is refused before it
+// loads anything. If the first fails, the calendar can be subscribed again.
+func TestTwoServersSubscribeACalendarOnce(t *testing.T) {
+	w := newP6World(t)
+	st, err := store.Open(w.ctx, w.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.ServeCells([]string{"us-east-1"}); err != nil {
+		t.Fatal(err)
+	}
+	other := api.NewServer(w.env.cfg, st)
+	api.SetFeedClientForTest(other, w.client)
+	calID := api.CalendarIDForTest("cal_p6_twice")
+	w.createFeedCalendar(w.alice, calID, "Feed", "")
+	for _, c := range []struct{ status, want int }{
+		{http.StatusNotFound, http.StatusUnprocessableEntity},
+		{http.StatusOK, http.StatusCreated},
+	} {
+		w.feed.set("MARKER-FEED-TWICE", c.status)
+		hits := w.feed.hits
+		w.feed.served = func() {
+			w.feed.served = nil
+			rec := e2eeReq(t, other, w.alice.sess, "POST", "/api/subscriptions", map[string]any{"calendar_id": calID, "url": w.link + "&other=1"}, w.alice.proof("POST", "/api/subscriptions"))
+			if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "No such calendar") {
+				t.Errorf("the second: %d %s, want 404", rec.Code, rec.Body)
+			}
+		}
+		if rec := w.subscribe(w.alice, map[string]any{"calendar_id": calID, "url": w.link}); rec.Code != c.want {
+			t.Errorf("the first: %d %s, want %d", rec.Code, rec.Body, c.want)
+		}
+		if n := w.feed.hits - hits; n != 1 {
+			t.Errorf("%d fetches, want one", n)
+		}
+	}
+	if len(w.objects(calID)) == 0 {
+		t.Error("no events")
+	}
+}
+
+// A new link with the same content is stored, and nothing in the calendar changes.
+func TestANewLinkWithTheSameContent(t *testing.T) {
+	w, calID := linked(t)
+	was, events := w.subscription(calID), w.objects(calID)
+	_, seq, _, err := w.st.E2EE().ChangesSincePaged(w.ctx, w.env.org, calID, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := w.changeLink(calID, w.link+"&new=1"); rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if got := w.subscription(calID); got.URLSealed == was.URLSealed || got.CheckedAt == nil || !w.free(calID) {
+		t.Errorf("%+v, free %v; want the new link, checked and free", got, w.free(calID))
+	}
+	changes, _, _, err := w.st.E2EE().ChangesSincePaged(w.ctx, w.env.org, calID, seq, 1000)
+	if err != nil || len(changes) != 0 || !reflect.DeepEqual(w.objects(calID), events) {
+		t.Errorf("%d changes %v, want none", len(changes), err)
 	}
 }

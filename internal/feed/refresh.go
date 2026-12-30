@@ -35,9 +35,10 @@ var errSeal = userError("the calendar could not be stored")
 
 // Replace makes objs the whole content of ownerID's calendarID in one write: sealed to its newest key version
 // when r.Sealed, else as they are. Entries stored with the same content under that version stay untouched. If a
-// rotation or another write lands in between, everything is sealed again, once. ErrBusy, with nothing
-// written, if other writes took too long.
-func (r *Refresher) Replace(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject) error {
+// rotation or another write lands in between, everything is sealed again, once. link, unless nil, is the
+// subscription objs were loaded for: the same write stores its link and outcome and ends its claim. ErrBusy,
+// with nothing written, if other writes took too long.
+func (r *Refresher) Replace(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject, link *store.Subscription) error {
 	size := 0
 	for _, o := range objs {
 		size += len(o.Data)
@@ -53,17 +54,17 @@ func (r *Refresher) Replace(ctx context.Context, ownerID, calendarID string, obj
 		}
 		defer storing.give(party)
 	}
-	err := r.replace(ctx, ownerID, calendarID, objs)
+	err := r.replace(ctx, ownerID, calendarID, objs, link)
 	if store.LockTimeout(err) {
 		return ErrBusy
 	}
 	return err
 }
 
-func (r *Refresher) replace(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject) error {
+func (r *Refresher) replace(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject, link *store.Subscription) error {
 	if !r.Sealed {
 		return store.RetryStorageRefresh(ctx, func() error {
-			return r.Store.Calendars().ReplaceSubscriptionObjects(ctx, ownerID, calendarID, objs, r.Limits, ChangeKey(r.Key))
+			return r.Store.Calendars().ReplaceSubscriptionObjects(ctx, ownerID, calendarID, objs, r.Limits, link)
 		})
 	}
 	for attempt := 0; ; attempt++ {
@@ -76,7 +77,7 @@ func (r *Refresher) replace(ctx context.Context, ownerID, calendarID string, obj
 			return err
 		}
 		// Sealing gives new ciphertext every time, which every client would fetch again.
-		if sub.FeedMark == r.mark(calendarID, version, objs) {
+		if link == nil && sub.FeedMark == r.mark(calendarID, version, objs) {
 			return nil
 		}
 		changed := objs
@@ -93,7 +94,7 @@ func (r *Refresher) replace(ctx context.Context, ownerID, calendarID string, obj
 		if err != nil {
 			return err
 		}
-		f := store.SealedFeed{Objects: sealed, Marks: make(map[string]string, len(objs)), Worker: wrap, Mark: r.mark(calendarID, wrap.Version, objs)}
+		f := store.SealedFeed{Objects: sealed, Marks: make(map[string]string, len(objs)), Worker: wrap, Mark: r.mark(calendarID, wrap.Version, objs), Link: link}
 		for _, o := range objs {
 			f.Marks[o.Name] = r.entryMark(calendarID, wrap.Version, o)
 		}
@@ -296,7 +297,7 @@ func (r *Refresher) mirror(ctx context.Context, admit func() error, sub *store.S
 		return nil
 	}
 	f.Body = nil // up to MaxBody; storing may have to wait
-	if err := r.Replace(ctx, sub.OwnerID, sub.CalendarID, objs); err != nil {
+	if err := r.Replace(ctx, sub.OwnerID, sub.CalendarID, objs, nil); err != nil {
 		return err
 	}
 	sub.ETag, sub.LastModified = f.ETag, f.LastModified
