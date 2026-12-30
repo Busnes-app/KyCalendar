@@ -916,6 +916,9 @@ VALUES (?, 1, ?, ?, FALSE, ?, ?, ?)`), cal.ID, targetID, wrappedSeed, wrapperID,
 VALUES (?, 1, ?, ?, ?, ?, ?, FALSE)`), cal.ID, targetID, wrappedSeed, wrapperID, wrapperDevice, wrapRec); err != nil {
 			return err
 		}
+		if err := e.exposeToFormerTx(ctx, tx, cal.ID, 1, targetID, wrapRec); err != nil {
+			return err
+		}
 	} else {
 		return ErrInvalidParts
 	}

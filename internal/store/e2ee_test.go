@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -1774,20 +1775,29 @@ func TestHostedKeyLimits(t *testing.T) {
 			ok(t, "a key", w.rotate("u_alice"))
 		}
 		ok(t, "share with a group", w.group("u_alice"))
-		exec(t, w, `INSERT INTO group_keys (group_id, version, public_key) VALUES (?, 1, ?)`, grp, []byte("pub"))
+		ok(t, "the group's first key", w.rekey("u_alice", grp))
 		if holds {
 			exec(t, w, `INSERT INTO group_key_holders (group_id, version, user_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record) VALUES (?, 1, 'u_bob', ?, 'u_alice', 'd', ?)`, grp, []byte("seed"), []byte("record"))
 		}
 		ok(t, "the group's calendar key", w.wrap("rotate", grp, 1))
 		return w
 	}
+	// from makes bob and the group the directory's that how names.
+	from := func(t *testing.T, w world, how string) {
+		t.Helper()
+		switch how {
+		case "SCIM":
+			exec(t, w, `UPDATE users SET sso_provider = 'scim', sso_subject = 'sub-bob', sso_issuer = ? WHERE id = 'u_bob'`, suiteBinding)
+			exec(t, w, `UPDATE groups SET source = 'scim' WHERE id = ?`, grp)
+		case "KyIdentity":
+			exec(t, w, `UPDATE groups SET source = 'suite', external_id = 's1' WHERE id = ?`, grp)
+		}
+	}
 	// A member who leaves a group may have opened its calendars' newest keys, on whichever way they left.
 	leave := map[string]func(t *testing.T, w world) error{
 		"the members' list": func(t *testing.T, w world) error { return w.member("u_alice", grp, "remove") },
 		"an administrator":  func(t *testing.T, w world) error { return w.st.Groups().RemoveGroupMember(ctx, grp, "u_bob") },
 		"SCIM": func(t *testing.T, w world) error {
-			exec(t, w, `UPDATE users SET sso_provider = 'scim', sso_subject = 'sub-bob', sso_issuer = ? WHERE id = 'u_bob'`, suiteBinding)
-			exec(t, w, `UPDATE groups SET source = 'scim' WHERE id = ?`, grp)
 			_, err := w.st.Groups().UpdateSCIMGroup(ctx, suiteScope, grp, func(g *store.Group) error {
 				if !slices.Equal(g.Members, []string{"u_bob"}) {
 					t.Errorf("members %v", g.Members)
@@ -1798,7 +1808,6 @@ func TestHostedKeyLimits(t *testing.T) {
 			return err
 		},
 		"KyIdentity": func(t *testing.T, w world) error {
-			exec(t, w, `UPDATE groups SET source = 'suite', external_id = 's1' WHERE id = ?`, grp)
 			ch, err := w.st.Org(store.DefaultOrg).ReconcileSuiteGroup(ctx, suiteScope, store.SuiteGroup{ID: "s1"})
 			if err == nil && ch.Removed != 1 {
 				t.Errorf("%d removed", ch.Removed)
@@ -1809,6 +1818,7 @@ func TestHostedKeyLimits(t *testing.T) {
 	for how, out := range leave {
 		t.Run("a calendar's key after a member left its group: "+how, func(t *testing.T) {
 			w := shared(t, true)
+			from(t, w, how)
 			noKeyLeft(t, w)
 			full(t, "another key", w.rotate("u_alice"))
 			ok(t, "bob leaves", out(t, w))
@@ -1823,6 +1833,7 @@ func TestHostedKeyLimits(t *testing.T) {
 		})
 		t.Run("no key was with who left: "+how, func(t *testing.T) {
 			w := shared(t, false)
+			from(t, w, how)
 			ok(t, "bob leaves", out(t, w))
 			noKeyLeft(t, w)
 			full(t, "another key", w.rotate("u_alice"))
@@ -1853,6 +1864,111 @@ func TestHostedKeyLimits(t *testing.T) {
 		noKeyLeft(t, w)
 		ok(t, "the key after that", w.rotate("u_alice"))
 	})
+	// Who only has another version of the group's key could not open what is sealed to this one.
+	for how, versions := range map[string][2]int{"an older": {1, 2}, "a newer": {2, 1}} {
+		t.Run("no removal room for a member with "+how+" key of the group", func(t *testing.T) {
+			w := shared(t, true)
+			ok(t, "the group's next key", w.rekey("u_alice", grp))
+			exec(t, w, `UPDATE group_key_holders SET version = ? WHERE group_id = ? AND user_id = 'u_bob'`, versions[0], grp)
+			ok(t, "the calendar's next key", w.wrap("rotate", grp, versions[1]))
+			ok(t, "bob leaves", w.member("u_alice", grp, "remove"))
+			noKeyLeft(t, w)
+			full(t, "another key", w.rotate("u_alice"))
+		})
+	}
+	t.Run("a member leaves while the calendar is taken from the group", func(t *testing.T) {
+		w := shared(t, true)
+		ok(t, "revoke", w.st.Calendars().DeleteGrant(ctx, "cal_alice", grp))
+		ok(t, "bob leaves", w.member("u_alice", grp, "remove"))
+		exec(t, w, `UPDATE calendar_group_key_holders SET former = FALSE WHERE group_id = ?`, grp) // as a new grant does
+		noKeyLeft(t, w)
+		ok(t, "the key after bob", w.rotate("u_alice"))
+	})
+	t.Run("a new calendar sealed to a group key that who left has", func(t *testing.T) {
+		w := shared(t, true)
+		ok(t, "bob leaves", w.member("u_alice", grp, "remove"))
+		db, q := store.DBForTest(w.st)
+		create := func(id string, groupKey string) int {
+			key, seed := mustHybridKey(t), []byte("seed")
+			signer := contentkey.SignerRef{Kind: contentkey.SignerDevice, ID: "u_alice", Version: "d"}
+			var chain []byte
+			if err := db.QueryRowContext(ctx, q(`SELECT record FROM calendar_chain_records WHERE calendar_id = 'cal_alice' AND chain = 'calendar' AND seq = 1`)).Scan(&chain); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := contentkey.DecodeRecord(chain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, f := range rec.Fields {
+				if string(f) == "cal_alice" {
+					rec.Fields[i] = []byte(id)
+				}
+			}
+			_, wrap := mustSignRec(t, contentkey.TypeWrap, string(store.DefaultOrg), signer, key,
+				[]byte("calendar"), []byte(id), []byte("1"), []byte("group"), []byte(grp), []byte(groupKey), sum32([]byte("x")), sum32(seed))
+			ok(t, "create", w.st.E2EE().CreateSealedCalendar(ctx, store.DefaultOrg, &store.Calendar{ID: id, OwnerKind: "user", OwnerID: "u_alice", Slug: id},
+				testMeta(t, id), rec.Encode(), wrap, seed, 50))
+			n, err := store.RowCountForTest(w.st, "calendar_keys", "exposed = TRUE AND calendar_id = '"+id+"'")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		if n := create("cal_old", "1"); n != 1 {
+			t.Errorf("sealed to the key bob has: %d marked", n)
+		}
+		if n := create("cal_new", "2"); n != 0 {
+			t.Errorf("sealed to the next key: %d marked", n)
+		}
+	})
+	// Whoever takes access away waits for a key being added, and then sees it too.
+	away := maps.Clone(leave)
+	away["the calendar's grant"] = func(t *testing.T, w world) error { return w.st.Calendars().DeleteGrant(ctx, "cal_alice", grp) }
+	away["the group itself"] = func(t *testing.T, w world) error { return w.st.Groups().DeleteGroup(ctx, grp) }
+	for how, out := range away {
+		t.Run("a key added at the same time: "+how, func(t *testing.T) {
+			w := shared(t, true)
+			from(t, w, how)
+			db, q := store.DBForTest(w.st)
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			postgres := q("?") != "?"
+			if postgres { // as AppendChainRecord does
+				if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('calendar-total', 0))`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			done := make(chan error, 1)
+			go func() { done <- out(t, w) }()
+			select {
+			case err := <-done:
+				t.Errorf("did not wait: %v", err)
+				done <- err
+			case <-time.After(300 * time.Millisecond):
+			}
+			for _, stmt := range []string{
+				`INSERT INTO calendar_keys (calendar_id, version, public_key, exposed) SELECT calendar_id, version + 1, public_key, FALSE FROM calendar_keys WHERE calendar_id = 'cal_alice' AND version = 6`,
+				`INSERT INTO calendar_group_key_holders (calendar_id, version, group_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record, former)
+SELECT calendar_id, version + 1, group_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record, FALSE FROM calendar_group_key_holders WHERE calendar_id = 'cal_alice' AND version = 6`,
+			} {
+				if res, err := tx.ExecContext(ctx, q(stmt)); err != nil {
+					t.Fatal(err)
+				} else if n, _ := res.RowsAffected(); n != 1 {
+					t.Fatalf("%d rows", n)
+				}
+			}
+			ok(t, "the key", tx.Commit())
+			ok(t, "bob's way out", <-done)
+			n, err := store.RowCountForTest(w.st, "calendar_keys k", `k.calendar_id = 'cal_alice' AND k.version = 7 AND (k.exposed = TRUE
+ OR EXISTS (SELECT 1 FROM calendar_group_key_holders h WHERE h.calendar_id = k.calendar_id AND h.version = k.version AND h.former = TRUE))`)
+			if err != nil || n != 1 {
+				t.Errorf("the new key: %d marked, %v", n, err)
+			}
+		})
+	}
 	// A calendar that belongs to a group has the same limits as the group's own keys.
 	t.Run("a group's calendar", func(t *testing.T) {
 		w := setup(t)
