@@ -3,133 +3,79 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"strings"
 	"time"
 
-	"github.com/Busnes-app/kycalendar/internal/calendar"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
-	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 	"github.com/emersion/go-ical"
 )
 
-// Event writes from the web editor run the client core's edit engine (the server's own rules)
-// on the opened object and seal the result as one new holder base under the collection key.
+// Event writes from the web editor: clientcore edits and seals them (seal.go), as on the phone.
 
-// sealEvent splits raw, the holder's own, and seals its base as part seq, keeping what the opened item
-// it replaces remembers about its messages and guests (nil for a new one).
-func sealEvent(c *clientcore.Collection, uid string, seq uint64, raw []byte, replaces *clientcore.OpenedItem) (map[string]any, error) {
-	var state, guests []byte
-	if replaces != nil {
-		state, guests = replaces.Merged.State, replaces.Merged.Guests
+// sealBaseFrom is Collection.SealBase as the guest operations call it.
+func sealBaseFrom(c *clientcore.Collection, uid string, seq uint64, raw []byte, src skeleton.Source, state, guests []byte) (sk, sealed []byte, err error) {
+	e, err := c.SealBase(uid, seq, raw, src, state, guests)
+	if err != nil {
+		return nil, nil, err
 	}
-	sk, sealed, err := sealBaseFrom(c, uid, seq, raw, skeleton.Holder, state, guests)
+	return e.Skeleton, e.Sealed, nil
+}
+
+// sealedEntry is a sealed entry as the page takes it. {"delete": true} means nothing is left of it:
+// the caller deletes the object.
+func sealedEntry(e *clientcore.SealedEntry, err error) (any, error) {
+	if errors.Is(err, clientcore.ErrDeleteWhole) {
+		return map[string]any{"delete": true}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"skeleton": string(sk), "sealed": copyOut(sealed)}, nil
+	return map[string]any{"skeleton": string(e.Skeleton), "sealed": copyOut(e.Sealed)}, nil
 }
 
-// sealBaseFrom splits raw, which came from src, and seals its base as part seq.
-func sealBaseFrom(c *clientcore.Collection, uid string, seq uint64, raw []byte, src skeleton.Source, state, guests []byte) (sk, sealed []byte, err error) {
-	if !c.Writable() {
-		return nil, nil, errInput
+// newItemInputs is personalInputs for an entry the server doesn't have yet.
+func newItemInputs(in [][]byte, component string) (*clientcore.Collection, personalItem, error) {
+	collection, item, err := personalInputs(in)
+	if err != nil || item.Component != component || len(item.Sealed) != 0 || item.Skeleton != "" {
+		return nil, item, errInput
 	}
-	sk, b, err := skeleton.SplitV2(raw, src)
-	if err != nil {
-		return nil, nil, err
-	}
-	b.State, b.Guests = state, guests
-	plain, err := skeleton.EncodeBase(b, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer clear(plain)
-	clear(b.ICal)
-	part, err := c.Key.SealV2(c.Org, contentkey.PartV2{Kind: contentkey.PartBase, Seq: seq, Provenance: "client"}, uid, plain)
-	if err != nil {
-		return nil, nil, err
-	}
-	sealed, err = contentkey.EncodePartsV2([]contentkey.PartV2{part})
-	return sk, sealed, err
+	return collection, item, nil
 }
 
 // newPersonalEvent builds a new event under the caller's draft UID, so a retry names the same
 // object: in[2] is the editor's fields (calendar.EventFields).
 func newPersonalEvent(in [][]byte) (any, error) {
-	collection, item, err := personalInputs(in)
-	if err != nil || item.Component != ical.CompEvent || len(item.Sealed) != 0 || item.Skeleton != "" || len(item.UID) > 255 || strings.ContainsAny(item.UID, "\r\n") {
-		return nil, errInput
-	}
-	raw, err := newEventObject(item.UID, in[2])
+	collection, item, err := newItemInputs(in, ical.CompEvent)
 	if err != nil {
 		return nil, err
 	}
-	defer clear(raw)
-	return sealEvent(collection, item.UID, 1, raw, nil)
+	return sealedEntry(collection.SealNewEvent(item.UID, in[2], time.Now()))
 }
 
+// newEventObject is the event of the editor's fields under uid, for the guest operations.
 func newEventObject(uid string, fields []byte) ([]byte, error) {
-	var f calendar.EventFields
-	d := json.NewDecoder(bytes.NewReader(fields))
-	d.DisallowUnknownFields()
-	if d.Decode(&f) != nil || d.Decode(&json.RawMessage{}) != io.EOF {
-		return nil, errInput
-	}
-	ev, err := calendar.ParseEventInput(f, false)
-	if err != nil {
-		return nil, errInput
-	}
-	var raw bytes.Buffer
-	if err := ical.NewEncoder(&raw).Encode(calendar.NewEvent(uid, ev, time.Now())); err != nil {
-		return nil, err
-	}
-	return raw.Bytes(), nil
-}
-
-// editOpened applies change to an opened event the holder alone wrote. A deletion of its last
-// occurrence comes back as {"delete": true}: the caller deletes the object.
-func editOpened(in [][]byte, component string, change func(raw []byte) ([]byte, error)) (any, error) {
-	collection, item, err := personalInputs(in)
-	if err != nil || item.Component != component {
-		return nil, errInput
-	}
-	opened, err := collection.OpenItem(item)
-	if err != nil {
-		return nil, err
-	}
-	defer opened.Clear()
-	if !opened.HolderOnly() || opened.LastSeq == ^uint64(0) {
-		return nil, errInput
-	}
-	raw := bytes.Clone(opened.Merged.ICal)
-	defer clear(raw)
-	out, err := change(raw)
-	if errors.Is(err, clientcore.ErrDeleteWhole) {
-		return map[string]any{"delete": true}, nil
-	}
-	if err != nil {
-		return nil, errInput
-	}
-	defer clear(out)
-	if len(out) > calendar.MaxObjectSize {
-		return nil, errInput
-	}
-	return sealEvent(collection, item.UID, opened.LastSeq+1, out, opened)
+	return clientcore.NewEventAs(uid, fields, time.Now())
 }
 
 // editPersonalEvent: in[2] is clientcore.EventEdit.
 func editPersonalEvent(in [][]byte) (any, error) {
-	return editOpened(in, ical.CompEvent, func(raw []byte) ([]byte, error) { return clientcore.EditEvent(raw, in[2], time.Now()) })
+	collection, item, err := personalInputs(in)
+	if err != nil {
+		return nil, err
+	}
+	return sealedEntry(collection.SealEditEvent(item, in[2], time.Now()))
 }
 
 // deletePersonalOccurrence: in[2] is the occurrence's RECURRENCE-ID key.
 func deletePersonalOccurrence(in [][]byte) (any, error) {
-	return editOpened(in, ical.CompEvent, func(raw []byte) ([]byte, error) { return clientcore.DeleteOccurrence(raw, string(in[2]), time.Now()) })
+	collection, item, err := personalInputs(in)
+	if err != nil {
+		return nil, err
+	}
+	return sealedEntry(collection.SealDeleteOccurrence(item, string(in[2]), time.Now()))
 }
 
 // sealPersonalMetadata seals a new name for a collection the account holds the key of.

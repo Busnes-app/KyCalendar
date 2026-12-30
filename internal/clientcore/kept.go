@@ -11,8 +11,8 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
-// Refusal is a fixed word for why an account or a calendar doesn't open from kept keys. It
-// carries nothing of the input, so it may cross to the app, which picks its message by it.
+// Refusal is a fixed word for why an account or a calendar doesn't open from kept keys, or an entry
+// isn't sealed (seal.go). It carries nothing of the input, so it may cross to the app, which picks its message by it.
 type Refusal string
 
 const (
@@ -413,9 +413,10 @@ func (k *KeptAccount) OpenCollection(row CollectionSnapshot) (*Collection, error
 		// verifies now. A wrap that isn't served costs the trust for this opening only.
 		keys[v], doubted[v] = key, doubted[v] || s.doubted || !trusted[v]
 	}
-	// Due: whether this version may still be written under is judged with the pins, which aren't
-	// here. So nothing is.
-	return &Collection{Org: a.Org, Key: keys[newest], keys: keys, doubted: doubted, Due: true,
+	// Pins are about others, and nobody else ever held this calendar, so without them Due answers what
+	// it does at a sign-in. A newest version in doubt is not written under either: the entry would not
+	// read as its holder's.
+	return &Collection{Org: a.Org, Key: keys[newest], keys: keys, doubted: doubted, Due: doubted[newest] || a.Due(chain, a.Directory, nil, nil),
 		Owner: a.Account, Role: "owner", Chain: chain, metadata: row.Metadata, self: a.Address()}, nil
 }
 
