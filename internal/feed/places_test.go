@@ -157,6 +157,78 @@ func TestLeavingGivesNoNewTurn(t *testing.T) {
 	})
 }
 
+// A place that is never free for a moment, as on a busy server, doesn't make it remember everybody it served.
+func TestABusyPlaceForgetsWhoIsLongGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPlaces(1, 1)
+		const store = 2 * time.Second
+		party := func(i int) string { return fmt.Sprintf("p-%d", i) }
+		if err := p.take(t.Context(), party(0)); err != nil {
+			t.Fatal(err)
+		}
+		most := 0
+		for i := range 1000 {
+			go func() {
+				if err := p.take(t.Context(), party(i+1)); err != nil {
+					t.Error(err)
+				}
+			}()
+			time.Sleep(store)
+			p.give(party(i))
+			synctest.Wait()
+			if p.taken != 1 {
+				t.Fatalf("after %d: %d places taken, want the next one there", i, p.taken)
+			}
+			most = max(most, len(p.last))
+		}
+		if want := int(placeWait/store) + 2; most > want {
+			t.Errorf("%d remembered, want those of the last %v, %d at most", most, placeWait, want)
+		}
+	})
+}
+
+// Nobody is forgotten before a party served earlier: here a was served after x and is long gone, but x still
+// held its place. When both come back, neither is new, and x is next although a came first.
+func TestForgettingGivesNoNewTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPlaces(2, 1)
+		var got []string
+		ask := func(party string) {
+			go func() {
+				if p.take(t.Context(), party) == nil {
+					got = append(got, party)
+				}
+			}()
+			synctest.Wait()
+		}
+		give := func(party string) {
+			p.give(party)
+			synctest.Wait()
+		}
+		ask("x")
+		ask("a")
+		give("a")
+		ask("y")
+		time.Sleep(placeWait + time.Second)
+		give("y") // a could be forgotten here, but for x
+		ask("z")
+		give("x")
+		ask("w")
+		ask("a")
+		ask("x")
+		give("z")
+		if want := []string{"x", "a", "y", "z", "w", "x"}; !slices.Equal(got, want) {
+			t.Errorf("the places went to %v, want %v", got, want)
+		}
+		give("w")
+		give("x")
+		give("a")
+		if len(p.last) != 0 {
+			t.Errorf("%v remembered with nobody there", p.last)
+		}
+	})
+}
+
 // Who gets no place in time is told so, and doesn't keep a turn.
 func TestAWaitForAPlaceEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

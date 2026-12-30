@@ -200,6 +200,13 @@ func (c failingCalendars) ReplaceSealedSubscription(ctx context.Context, owner, 
 	return c.CalendarStore.ReplaceSealedSubscription(ctx, owner, id, f, lim)
 }
 
+func (c failingCalendars) ReplaceSubscriptionObjects(ctx context.Context, owner, id string, objs []*store.CalendarObject, lim store.OwnerLimits, claim store.Claim, link *store.Subscription) error {
+	if err := c.s.call("events"); err != nil {
+		return err
+	}
+	return c.CalendarStore.ReplaceSubscriptionObjects(ctx, owner, id, objs, lim, claim, link)
+}
+
 func (c failingCalendars) RecordSubscriptionCheck(ctx context.Context, sub *store.Subscription) error {
 	if err := c.s.call("record"); err != nil {
 		return err

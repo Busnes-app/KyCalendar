@@ -560,6 +560,7 @@ func TestALateCheckLeavesTheNextClaimAlone(t *testing.T) {
 			{"link", func() error { return replace("LATE", first.Claim, &link) }, store.ErrClaimLost},
 			{"detach", func() error { return cs.DetachSubscription(ctx, "usr_a", c.ID, first.Claim) }, nil},
 			{"release", func() error { return cs.ReleaseSubscription(ctx, c.ID, first.Claim) }, nil},
+			{"delete", func() error { return cs.DeleteSubscribedCalendar(ctx, "usr_a", c.ID, first.Claim) }, store.ErrClaimLost},
 		} {
 			if err := w.do(); !errors.Is(err, w.want) {
 				t.Errorf("%s, a late %s: %v, want %v", when, w.what, err, w.want)
@@ -585,4 +586,19 @@ func TestALateCheckLeavesTheNextClaimAlone(t *testing.T) {
 		t.Fatalf("the second's outcome: %v", err)
 	}
 	late("after the second", "SECOND")
+
+	// Whoever does hold the claim can delete the calendar, if it is still that owner's.
+	third, err := cs.ClaimSubscription(ctx, c.ID, until.Add(time.Hour))
+	if err != nil || third == "" {
+		t.Fatalf("the third: %q %v", third, err)
+	}
+	if err := cs.DeleteSubscribedCalendar(ctx, "usr_b", c.ID, third); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("deleted for somebody else: %v, want ErrNotFound", err)
+	}
+	if err := cs.DeleteSubscribedCalendar(ctx, "usr_a", c.ID, third); err != nil {
+		t.Errorf("deleted under its claim: %v", err)
+	}
+	if _, err := cs.GetCalendarByID(ctx, c.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the calendar after its deletion: %v, want ErrNotFound", err)
+	}
 }

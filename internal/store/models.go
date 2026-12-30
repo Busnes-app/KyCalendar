@@ -191,8 +191,9 @@ type Subscription struct {
 	Claim Claim
 }
 
-// Claim is a subscription's claimed_until as the database stored and wrote it, which tells one claim from the
-// next: never a time of this process, which can be finer than the stored one. "" is no claim.
+// Claim is a subscription's claimed_until as the database stored it, exact and written the same way in every
+// session, which tells one claim from the next: never a time of this process, which can be finer than the
+// stored one. "" is no claim.
 type Claim string
 
 // WorkerWrap is one worker run's AES key wrapped to a calendar key version's public key

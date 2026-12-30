@@ -2,6 +2,7 @@ package feed
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -33,7 +34,7 @@ var (
 )
 
 func newPlaces(most, perParty int) *places {
-	return &places{most: most, perParty: perParty, held: map[string]int{}, last: map[string]int{}}
+	return &places{most: most, perParty: perParty, held: map[string]int{}, last: map[string]served{}}
 }
 
 // party is who shares the places with others: an org on a hosted server, a person on any other.
@@ -53,8 +54,14 @@ type places struct {
 	held           map[string]int // by party
 	taken          int
 	turn           int
-	last           map[string]int // by party: the turn it was served last
-	waiting        []*waiter      // the longest first
+	last           map[string]served // by party
+	waiting        []*waiter         // the longest first
+}
+
+// served is the turn a party was served last, and when it last gave a place back.
+type served struct {
+	turn  int
+	ended time.Time
 }
 
 type waiter struct {
@@ -96,12 +103,27 @@ func (p *places) give(party string) {
 	if p.held[party]--; p.held[party] == 0 {
 		delete(p.held, party)
 	}
+	p.last[party] = served{p.last[party].turn, time.Now()}
 	p.assign()
-	// Only here: while somebody waits or holds a place, a party that left and comes back keeps its rank.
+	p.forget()
+}
+
+// forget drops who was served when, once it can't matter. p.mu is held. A party forgotten counts as one not
+// served yet when it comes back, so whoever waited while it held a place must be gone: that is placeWait after
+// it gave the last one back. And nobody is forgotten before those served earlier, or they would come behind it.
+func (p *places) forget() {
 	if p.taken == 0 && len(p.waiting) == 0 {
 		p.turn = 0
 		clear(p.last)
+		return
 	}
+	first := p.turn + 1 // the earliest turn that still matters
+	for party, s := range p.last {
+		if p.held[party] > 0 || time.Since(s.ended) <= placeWait {
+			first = min(first, s.turn)
+		}
+	}
+	maps.DeleteFunc(p.last, func(_ string, s served) bool { return s.turn < first })
 }
 
 // assign gives the free places to those who wait. p.mu is held.
@@ -109,7 +131,7 @@ func (p *places) assign() {
 	for p.taken < p.most {
 		best, fewest := -1, p.perParty
 		for i, w := range p.waiting {
-			if n := p.held[w.party]; n < fewest || (best >= 0 && n == fewest && p.last[w.party] < p.last[p.waiting[best].party]) {
+			if n := p.held[w.party]; n < fewest || (best >= 0 && n == fewest && p.last[w.party].turn < p.last[p.waiting[best].party].turn) {
 				best, fewest = i, n
 			}
 		}
@@ -121,7 +143,7 @@ func (p *places) assign() {
 		p.held[w.party]++
 		p.taken++
 		p.turn++
-		p.last[w.party] = p.turn
+		p.last[w.party] = served{turn: p.turn}
 		close(w.ready)
 	}
 }

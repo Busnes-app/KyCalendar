@@ -313,7 +313,8 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 	defer cancel()
 	sub = loaded(*sub, sealed, host, f)
 	if err := s.feed.Replace(storing, sub, objs, true); err != nil {
-		_ = s.store.Calendars().DeleteCalendar(ctx, c.ID)
+		// Not once another server has claimed it: that one loads it now.
+		_ = s.store.Calendars().DeleteSubscribedCalendar(ctx, user.ID, c.ID, sub.Claim)
 		s.feedNotStored(w, r, err)
 		return
 	}

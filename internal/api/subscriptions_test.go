@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -255,5 +256,62 @@ func TestAPauseWhileSubscribingLeavesNoCalendar(t *testing.T) {
 	status("active")
 	if got := call(t, w.srv, "GET", "/api/calendars", "", w.alice).Body.String(); got != calendars {
 		t.Errorf("calendars are now %s, were %s", got, calendars)
+	}
+}
+
+// On a self-hosted server a new subscription whose events can't be stored isn't kept, unless another server has
+// claimed it by then: that one loads it, so the calendar, its link and the claim stay.
+func TestAFailedSubscriptionIsOnlyRemovedByItsOwnRequest(t *testing.T) {
+	for _, taken := range []bool{false, true} {
+		t.Run(map[bool]string{false: "nobody else there", true: "taken over"}[taken], func(t *testing.T) {
+			w := newMCPWorld(t)
+			ts := feedServer(t, w.srv)
+			ctx := context.Background()
+			outside := func() (ids []string) {
+				cals, err := w.st.Calendars().ListCalendarsByOwner(ctx, "user", "usr_alice")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range cals {
+					if c.Subscribed {
+						ids = append(ids, c.ID)
+					}
+				}
+				return ids
+			}
+			var next store.Claim
+			f := &failing{Store: w.st, before: func(at string) {
+				if at != "events" || !taken {
+					return
+				}
+				ids := outside()
+				if len(ids) != 1 {
+					t.Fatalf("while the events are stored: %v, want the new calendar", ids)
+				}
+				var err error
+				if next, err = w.st.Calendars().ClaimSubscription(ctx, ids[0], time.Now().Add(store.SubscriptionClaim+time.Second)); err != nil || next == "" {
+					t.Fatalf("the other server: %q %v", next, err)
+				}
+			}}
+			if !taken {
+				f.at, f.err = "events", errors.New("refused")
+			}
+			api.SetStoreForTest(w.srv, f)
+			rec := doJSON(t, w.srv, "POST", "/api/subscriptions", w.alice, map[string]string{"url": ts.URL + "/cal.ics", "name": "Work"})
+			ids := outside()
+			if !taken {
+				if rec.Code != http.StatusInternalServerError || f.at != "" || len(ids) != 0 {
+					t.Errorf("%d %s, calendars left %v; want 500 and none", rec.Code, rec.Body, ids)
+				}
+				return
+			}
+			if !comeBack(rec) || len(ids) != 1 {
+				t.Fatalf("%d %s, calendars left %v; want 503 and the calendar", rec.Code, rec.Body, ids)
+			}
+			// The other server's claim is still the stored one, so it goes on.
+			if err := w.st.Calendars().ReplaceSubscriptionObjects(ctx, "usr_alice", ids[0], nil, store.OwnerLimits{}, next, nil); err != nil {
+				t.Errorf("the other server's events: %v", err)
+			}
+		})
 	}
 }

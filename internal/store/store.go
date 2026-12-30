@@ -512,6 +512,9 @@ type CalendarStore interface {
 	DeleteCalendar(ctx context.Context, id string) error
 	// DeleteOwnedCalendar is DeleteCalendar for ownerID's own calendar: ErrNotFound once it is somebody else's.
 	DeleteOwnedCalendar(ctx context.Context, ownerID, id string) error
+	// DeleteSubscribedCalendar undoes a CreateSubscribedCalendar whose events couldn't be stored. ErrClaimLost, and
+	// the calendar stays, once claim isn't the stored one: another server loads it, or did.
+	DeleteSubscribedCalendar(ctx context.Context, ownerID, id string, claim Claim) error
 	ListGrants(ctx context.Context, calendarID string) ([]CalendarGrant, error)
 	DeleteGrant(ctx context.Context, calendarID, groupID string) error // absent is not an error
 	// UserGrants lists every grant that reaches userID through group membership.

@@ -48,7 +48,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`), cal.ID, cal.OwnerKind, cal.OwnerID, cal.Sl
 	sub.CalendarID, sub.OwnerID = cal.ID, cal.OwnerID
 	if err := tx.QueryRowContext(ctx, c.q(`INSERT INTO calendar_subscriptions
 (calendar_id, url_sealed, url_host, etag, last_modified, refreshed_at, checked_at, next_check_at, failures, error, claimed_until)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+claimText), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+c.claimText()), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
 		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error, utcPtr(sub.ClaimedUntil)).Scan(&sub.Claim); err != nil {
 		return err
 	}
@@ -187,24 +187,40 @@ func (c *calendarStore) ReleaseSubscription(ctx context.Context, calendarID stri
 }
 
 func (c *calendarStore) claim(ctx context.Context, query string, args ...any) (claim Claim, err error) {
-	err = c.store.db.QueryRowContext(ctx, c.q(query+` RETURNING `+claimText), args...).Scan(&claim)
+	err = c.store.db.QueryRowContext(ctx, c.q(query+` RETURNING `+c.claimText()), args...).Scan(&claim)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return claim, err
 }
 
-// claimText is a subscription's Claim.
-const claimText = `COALESCE(CAST(claimed_until AS TEXT), '')`
+// claimText is a subscription's Claim: claimed_until as text, exact, and the same in every session.
+func (c *calendarStore) claimText() string {
+	if c.store.driver == "postgres" {
+		// Whole microseconds, which is what PostgreSQL keeps: a time's own text depends on the session's settings.
+		return `COALESCE(CAST(CAST(EXTRACT(EPOCH FROM claimed_until) * 1000000 AS BIGINT) AS TEXT), '')`
+	}
+	return `COALESCE(CAST(claimed_until AS TEXT), '')`
+}
 
 // claimIs is a condition on a calendar_subscriptions row: its Claim is the one given, "" for none. It belongs
 // in the write itself, so that nobody claims the subscription in between.
-func (c *calendarStore) claimIs() string {
+func (c *calendarStore) claimIs() string { return c.claimText() + ` = ?` }
+
+// holdClaim keeps the subscription from being claimed until tx ends: ErrClaimLost if its Claim isn't claim,
+// ErrNotFound without a subscription. Take it after the calendar's row, as whoever deletes that does.
+func (c *calendarStore) holdClaim(ctx context.Context, tx *sql.Tx, calendarID string, claim Claim) error {
 	if c.store.driver == "postgres" {
-		// As times: the text depends on the session's settings.
-		return `claimed_until IS NOT DISTINCT FROM CAST(NULLIF(CAST(? AS TEXT), '') AS TIMESTAMPTZ)`
+		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM calendars WHERE id = $1 FOR UPDATE`, calendarID); err != nil {
+			return err
+		}
 	}
-	return claimText + ` = ?`
+	// A write, though it changes nothing: it keeps the row.
+	res, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET claimed_until = claimed_until WHERE calendar_id = ? AND `+c.claimIs()), calendarID, claim)
+	if err != nil {
+		return err
+	}
+	return c.claimed(ctx, tx, calendarID, res)
 }
 
 // claimed is nil if a write under claimIs changed calendarID's subscription, else ErrNotFound without one and
@@ -373,18 +389,8 @@ func (c *calendarStore) replaceSubscription(ctx context.Context, ownerID, calend
 	if err := c.holdOwner(ctx, tx, ownerID, calendarID); err != nil {
 		return err
 	}
-	if c.store.driver == "postgres" {
-		// Whoever deletes the calendar takes its row first, then its keys: a refresh does too.
-		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM calendars WHERE id = $1 FOR UPDATE`, calendarID); err != nil {
-			return err
-		}
-	}
-	// A write, though it changes nothing: it keeps the row, so nobody claims the subscription until tx ends.
-	res, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET claimed_until = claimed_until WHERE calendar_id = ? AND `+c.claimIs()), calendarID, claim)
-	if err != nil {
-		return err
-	}
-	if err := c.claimed(ctx, tx, calendarID, res); err != nil {
+	// The calendar's row comes before its keys, as for whoever deletes it.
+	if err := c.holdClaim(ctx, tx, calendarID, claim); err != nil {
 		return err
 	}
 	if f != nil {
@@ -634,7 +640,7 @@ WHERE c.owner_kind = 'user' AND c.owner_id = ?`), ownerID).Scan(&n); err != nil 
 	sub.CalendarID, sub.OwnerID = calendarID, ownerID
 	if err := tx.QueryRowContext(ctx, c.q(`INSERT INTO calendar_subscriptions
 (calendar_id, url_sealed, url_host, etag, last_modified, refreshed_at, checked_at, next_check_at, failures, error, claimed_until)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+claimText), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+c.claimText()), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
 		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error, utcPtr(sub.ClaimedUntil)).Scan(&sub.Claim); err != nil {
 		return err
 	}
