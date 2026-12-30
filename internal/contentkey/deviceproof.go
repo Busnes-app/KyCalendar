@@ -24,3 +24,13 @@ func (r DeviceRequest) Message() []byte {
 	return bindB([]byte(r.Org), []byte(r.Account), []byte(r.Device), []byte(r.Binding), []byte(r.Method), []byte(r.Path),
 		[]byte(r.Query), []byte(r.IfMatch), []byte(r.IfNoneMatch), r.Body[:], []byte(strconv.FormatInt(r.TS, 10)), []byte(r.Nonce))
 }
+
+// FormerDeviceProofLabel was signed before DeviceProofLabel. Nothing signs it any more and no request passes
+// with it: the server only recognizes it, to tell an open page of an older version to reload.
+const FormerDeviceProofLabel = "kycalendar/e2ee/v2/dpop"
+
+// FormerMessage is what was signed under FormerDeviceProofLabel.
+func (r DeviceRequest) FormerMessage() []byte {
+	return bindB([]byte(r.Org), []byte(r.Account), []byte(r.Device), []byte(r.Method), []byte(r.Path),
+		[]byte(r.Binding), []byte(strconv.FormatInt(r.TS, 10)), []byte(r.Nonce))
+}

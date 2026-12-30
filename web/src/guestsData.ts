@@ -1,4 +1,4 @@
-import { secureFetch } from './api';
+import { ReloadRequired, secureFetch } from './api';
 import { ApiError, browserZone, shownText, type Answer, type EventBody, type EventInfo } from './calendarApi';
 import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type GuestLookups, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
@@ -280,7 +280,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
         method: 'PUT', body: s.body,
         headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof, ...(s.etag ? { 'If-Match': s.etag } : { 'If-None-Match': '*' }) },
       }).catch((error) => {
-        if (signal.aborted) throw error;
+        if (signal.aborted || error instanceof ReloadRequired) throw error;
         return undefined;
       });
       if (response?.ok) return;

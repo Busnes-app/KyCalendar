@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { eventView, sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
 import { calendarMembers, changeAccess, confirmMember, createCollection, finishAccess, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { deletePersonalObject, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
-import { secureFetch } from './api';
+import { ReloadRequired, secureFetch } from './api';
 import type { EventBody } from './calendarApi';
 import { calendarCrypto } from './calendarWasm';
 import type { CalendarSession } from './calendarSession';
@@ -19,7 +19,7 @@ vi.mock('./personalItems', () => ({
   ItemConflict: class ItemConflict extends Error {},
   ItemWriteFailed: class ItemWriteFailed extends Error { constructor(readonly status: number, readonly code = '') { super('failed'); } },
 }));
-vi.mock('./api', () => ({ secureFetch: vi.fn() }));
+vi.mock('./api', async (real) => ({ ...await real<typeof import('./api')>(), secureFetch: vi.fn() }));
 vi.mock('./calendarWasm', () => ({ calendarCrypto: {
   expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), newPersonalTask: vi.fn(), editPersonalTask: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
   parseImport: vi.fn(), sealImportedObject: vi.fn(), exportBegin: vi.fn(), exportItem: vi.fn(), exportEnd: vi.fn(),
@@ -1131,6 +1131,17 @@ it('imports a file row by row through the sealed create path, reporting duplicat
     imported: 1, duplicates: 1, skipped_count: 3, stopped: 'Stopped at row 6: your storage is full. Rows already imported stay',
     skipped: [{ row: 4, reason: 'it is too large' }, { row: 5, reason: 'it is a task; this calendar holds events' }, { row: 8, reason: 'years must be 1900 to 9000' }],
   });
+});
+
+it('stops an import that the page is too old for, and says to reload', async () => {
+  const { data } = await writableData();
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({
+    rows: [2, 3].map((n) => ({ row: n, uid: 'csv-' + n, name: 'csv-' + n + '.ics', component: 'VEVENT' as const, fields: { title: 'Row ' + n } })), skipped: [] });
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
+  vi.mocked(putPersonalObject).mockRejectedValue(new ReloadRequired());
+  const result = await data.importCSV!('work', new File(['Subject'], 'a.csv'), 'UTC', 'dmy');
+  expect(result).toMatchObject({ imported: 0, stopped: expect.stringMatching(/row 2: Calendar was updated\. Reload/) });
+  expect(putPersonalObject).toHaveBeenCalledOnce();
 });
 
 it('reads an import file once, before any calendar is made for it, and refuses one that is not a calendar', async () => {

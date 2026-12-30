@@ -302,6 +302,11 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     // The organisation stopped after this browser signed in: the server keeps the session and refuses it.
     if (session.stopped && path !== '/api/settings') return route.fulfill({ status: 403, json: { error: 'Your organisation is not active on this service', code: 'org_not_active' } });
     if (path === '/api/auth/logout') return route.fulfill({ json: {} });
+    // The server was updated while this page was open: it takes nothing the page signs.
+    if (session.updated && request.headers()['x-ky-device-proof']) {
+      session.refused.push(request.method() + ' ' + path);
+      return route.fulfill({ status: 401, json: { error: 'Calendar was updated. Reload the page', code: 'reload_required' } });
+    }
     if (exportOnly && (request.method() !== 'GET' || !exportOnlyReads.test(path))) {
       session.refused.push(request.method() + ' ' + path);
       return route.fulfill({ status: 403, json: { error: 'This sign-in can only export your calendars', code: 'export_only' } });

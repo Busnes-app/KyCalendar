@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { secureFetch } from './api';
+import { ReloadRequired, secureFetch } from './api';
 import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession, SignedWrite } from './calendarSession';
 import { browserZone, type EventBody, type EventInfo } from './calendarApi';
@@ -7,7 +7,7 @@ import type { SealedInvite } from './calendarWasm';
 import { guestsData, GuestsRefused, MailUnseen, type InboxItem } from './guestsData';
 import type { PersonalItem } from './personalItems';
 
-vi.mock('./api', () => ({ secureFetch: vi.fn() }));
+vi.mock('./api', async (real) => ({ ...await real<typeof import('./api')>(), secureFetch: vi.fn() }));
 vi.mock('./calendarAccount', () => ({ StepConflict: class extends Error {}, confirmMember: vi.fn(), postSteps: vi.fn(), readPins: vi.fn(async () => ['pins']),
   guestContacts: vi.fn(async (about: string[]) => ({ ids: new Map(about.map((a) => a.toLowerCase()).map((a) => [a, 'usr_' + a.split('@')[0]])), absent: [], contacts: { served: about } })) }));
 
@@ -124,6 +124,12 @@ it.each([
 ])('says what a refusal means and does not repeat it (%#)', async (answer, words) => {
   answers = [answer];
   await expect(start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] })).rejects.toThrow(words);
+  expect(puts()).toHaveLength(1);
+});
+
+it('asks for a reload at once when the page is from before an update', async () => {
+  answers = [new ReloadRequired()];
+  await expect(start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] })).rejects.toBeInstanceOf(ReloadRequired);
   expect(puts()).toHaveLength(1);
 });
 

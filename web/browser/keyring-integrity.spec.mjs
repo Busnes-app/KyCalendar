@@ -542,6 +542,35 @@ for (const role of ['reader', 'editor']) {
   });
 }
 
+test('a page that was open during an update saves nothing, keeps what was typed and says to reload', async ({ page, context }) => {
+  const store = await enrolledBrowserAccount(context, page);
+  const items = store.objects.get('personal');
+  const says = page.getByText(/^Calendar was updated, so this wasn't saved\. .* reload this page\.$/);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New event' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Title', { exact: true }).fill('Typed before the update');
+  await dialog.getByLabel(/^Description/).fill('Long private notes');
+  store.updated = true;
+  for (const tries of [1, 2]) {
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog.locator(says)).toBeVisible();
+    await expect.poll(() => store.refused.length).toBe(tries);
+  }
+  await expect(dialog.getByLabel('Title', { exact: true })).toHaveValue('Typed before the update');
+  await expect(dialog.getByLabel(/^Description/)).toHaveValue('Long private notes');
+  expect([items.size, store.writes.length]).toEqual([0, 0]);
+
+  // The page of today, once reloaded, saves.
+  store.updated = false;
+  await page.reload();
+  await page.getByRole('button', { name: 'New event' }).click();
+  await dialog.getByLabel('Title', { exact: true }).fill('Typed before the update');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(items.size).toBe(1);
+});
+
 test('a hosted member creates and renames a sealed calendar; its colour stays in the browser', async ({ page, context }, testInfo) => {
   const store = await enrolledBrowserAccount(context, page);
   await page.goto('/');

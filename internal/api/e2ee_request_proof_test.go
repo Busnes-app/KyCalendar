@@ -135,12 +135,60 @@ func TestDeviceProofRefusesASecondPrecondition(t *testing.T) {
 	wantCode(t, "one If-None-Match", r.send(w.alice, proof), http.StatusCreated, "")
 }
 
-// A proof under the label used before, over the fields signed before, isn't taken any more.
+// former is the proof an open page of the version before makes for r.
+func (r sentRequest) former(c *p4Client) string {
+	c.env.t.Helper()
+	s := r.signed(c)
+	sig, err := c.dev.DeviceSign.Sign("kycalendar/e2ee/v2/dpop", e2eeBindFields([]byte(s.Org), []byte(s.Account), []byte(s.Device),
+		[]byte(s.Method), []byte(s.Path), []byte(s.Binding), []byte(jsonOf(c.env.t, s.TS)), []byte(s.Nonce)))
+	if err != nil {
+		c.env.t.Fatal(err)
+	}
+	return encodeProof(c.env.t, s, sig)
+}
+
+// Every route takes the proof of today and no other. A page that was open during the update gets one answer
+// everywhere, which tells it to reload, and no handler runs.
+func TestFormerDeviceProofIsToldToReloadOnEveryRoute(t *testing.T) {
+	hosted, single := newP6World(t), newP4Env(t)
+	calID := api.CalendarIDForTest("every-route")
+	hosted.createFeedCalendar(hosted.alice, calID, "Mine", "")
+	for name, c := range map[string]*p4Client{"multi-tenant": hosted.alice, "single-tenant": single.enroll("u_every", "every@example.com", "user")} {
+		fill := strings.NewReplacer("{userId}", c.user.ID, "{slotId}", "slot-x", "{version}", "1", "{name}", "e1.ics", "{id}", calID)
+		seen := map[string]bool{}
+		for _, pattern := range api.RoutesForTest(c.env.srv) {
+			method, path, _ := strings.Cut(pattern, " ")
+			if !strings.HasPrefix(path, "/api/e2ee/v1/") {
+				continue
+			}
+			kind := "pins"
+			if !strings.Contains(path, "/accounts/") {
+				kind = "grant"
+			}
+			r := sentRequest{method: method, path: strings.ReplaceAll(fill.Replace(path), "{kind}", kind)}
+			if method != "GET" {
+				r.body = "{}"
+			}
+			wantCode(t, name+", former proof: "+pattern, r.send(c, r.former(c)), http.StatusUnauthorized, "reload_required")
+			rec := r.send(c, deviceProofHeader(t, c.dev.DeviceSign, r.signed(c)))
+			if b := rec.Body.String(); strings.Contains(b, "reload_required") || strings.Contains(b, "bad_device_proof") {
+				t.Errorf("%s, proof of today: %s: %d %s", name, pattern, rec.Code, b)
+			}
+			seen[pattern] = true
+		}
+		if len(seen) < 25 || !seen["PUT /api/e2ee/v1/calendars/{id}/objects/{name}"] || !seen["POST /api/e2ee/v1/accounts/me/reset"] {
+			t.Errorf("%s: only %d routes were tried", name, len(seen))
+		}
+	}
+}
+
+// A proof under the label used before isn't taken any more, over whatever fields.
 func TestDeviceProofOfTheFormerFormatIsRefused(t *testing.T) {
 	w := newP6World(t)
 	calID := api.CalendarIDForTest("former-proof")
 	key := w.createFeedCalendar(w.alice, calID, "Mine", "")
 	r := sentRequest{method: "PUT", path: objectPath(calID, "e1.ics"), body: w.eventBody(key, "e1", "one", 0), ifNoneMatch: []string{"*"}}
+	wantCode(t, "former label and fields", r.send(w.alice, r.former(w.alice)), http.StatusUnauthorized, "reload_required")
 	s := r.signed(w.alice)
 	former := e2eeBindFields([]byte(s.Org), []byte(s.Account), []byte(s.Device), []byte(s.Method), []byte(s.Path), []byte(s.Binding),
 		[]byte(jsonOf(t, s.TS)), []byte(s.Nonce))
@@ -148,7 +196,6 @@ func TestDeviceProofOfTheFormerFormatIsRefused(t *testing.T) {
 		label string
 		msg   []byte
 	}{
-		"former label and fields":     {"kycalendar/e2ee/v2/dpop", former},
 		"former label, all the parts": {"kycalendar/e2ee/v2/dpop", s.Message()},
 		"former fields, this label":   {contentkey.DeviceProofLabel, former},
 	} {

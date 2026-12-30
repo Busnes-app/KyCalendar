@@ -340,6 +340,10 @@ func (s *Server) verifyDeviceProof(r *http.Request, org store.OrgID, userID stri
 		Body: sha256.Sum256(body), TS: proof.TS, Nonce: proof.Nonce,
 	}
 	if err := acct.pubKeys[proof.DeviceID].Verify(contentkey.DeviceProofLabel, signed.Message(), proof.Sig); err != nil {
+		// Refused either way: a page that was open during the update only hears what helps.
+		if acct.pubKeys[proof.DeviceID].Verify(contentkey.FormerDeviceProofLabel, signed.FormerMessage(), proof.Sig) == nil {
+			return verifiedProofDevice{}, http.StatusUnauthorized, "reload_required", "Calendar was updated. Reload the page"
+		}
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Invalid device proof signature"
 	}
 	// Replay guard on (userID, deviceID, nonce) after signature check so invalid junk cannot

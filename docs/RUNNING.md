@@ -283,13 +283,17 @@ Stop every server of the old version before the first one of the new version sta
 database up to date when it starts. An old server isn't refused on the newer database: it would run on, but it
 doesn't know what was added. The same holds for as long as you go back to an older version.
 
-What a server from before a migration does wrongly on a newer database, on every install:
+What a server of an older version does wrongly beside or after the new one, on every install (in brackets the migration):
 
 - **Sign-outs on purpose (65).** It doesn't record that somebody signed a phone out on purpose, or removed it.
   The phone hears only that its session ended, and keeps its copy.
 - **People removed before their first sign-in (66).** It forgets the removal, so a sign-in under way can still
   make an account.
 - **Backups (66, 72).** The ones it takes fail.
+- **Signed requests.** It refuses what a page or client of this version signs, and takes the signature used before,
+  which doesn't cover the content of a request. This has no migration, so stop the old servers here too. Then reload
+  every open Calendar page: one from before the update can't save any more. The server tells it to reload, and what
+  was typed stays in its form until then.
 
 On a multi-tenant server also:
 
