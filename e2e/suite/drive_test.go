@@ -10,7 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
-	"net/url"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +53,8 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, people
 	s.bucket("kydrive")
 	s.setenv("E2E_DRIVE_KEYS="+keys, "E2E_UID="+uid,
 		"E2E_PUBLISHER_PUBLIC="+newKey("publisher"), "E2E_WITNESS_PUBLIC="+newKey("witness"), "E2E_WITNESS_PIN="+s.spki)
-	client, system, hmac := lateApp(t, admin, "kydrive", drive+"/api/sso/kysignon/backchannel-logout", drive+"/api/sso/kysignon/callback", drive+"/api/sso/kysignon/sync")
+	client, system, hmac := lateApp(t, admin, "kydrive", drive+"/api/sso/kysignon/backchannel-logout", drive+"/api/sso/kysignon/sync",
+		drive+"/api/sso/kysignon/callback", drive+"/auth/android/callback")
 	s.setenv("E2E_KYDRIVE_CLIENT_SECRET="+client, "E2E_KYDRIVE_HMAC="+hmac)
 	for _, o := range orgs {
 		o.revision++
@@ -96,10 +97,10 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, people
 // KyIdentity links such a client to a directory connection only while their settings are the same: the
 // tokens are off before the link, and on again after it. People who exist already get the app from
 // nobody but an administrator (assign); an org made with it gives it to its people by itself.
-func lateApp(t *testing.T, admin *person, id, logout, callback, sync string) (client, system, hmac string) {
+func lateApp(t *testing.T, admin *person, id, logout, sync string, redirects ...string) (client, system, hmac string) {
 	t.Helper()
 	staff := admin.browser
-	client = registerClient(staff, admin.password, id, logout, callback)
+	client = registerClient(staff, admin.password, id, logout, redirects...)
 	type record struct {
 		ID, ClientID   string
 		Revision       int
@@ -204,24 +205,18 @@ func (s *suite) driveFiles(t *testing.T, billing platform, sink mailSink, orgs m
 	return admin
 }
 
-// drivePhone is a phone or computer linked to somebody's KyDrive: its token works only on requests
-// it signs with its own key.
+// drivePhone is a phone linked to somebody's KyDrive: its token works only on requests it signs with
+// its own key.
 type drivePhone struct {
 	token string
 	key   *ecdsa.PrivateKey
 }
 
-// linkDrive links a phone to p's KyDrive, signed in in b, with the code its app scans.
-func (s *suite) linkDrive(t *testing.T, p *person, b *browser) *drivePhone {
+// linkDrive signs p in to KyDrive's Android app, which gives the phone a link that only reads.
+func (s *suite) linkDrive(t *testing.T, p *person) *drivePhone {
 	t.Helper()
-	b.driveConfirm(p)
-	var made struct{ Link string }
-	json.Unmarshal(b.must(200, "POST", drive+"/api/devices/phone-code", map[string]string{}, nil), &made)
-	link, err := url.Parse(made.Link)
-	if err != nil || link.Query().Get("code") == "" {
-		t.Fatal("KyDrive's link for a phone holds no code") // the link is a credential: never logged
-	}
 	d := &drivePhone{}
+	var err error
 	if d.key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
 		t.Fatal(err)
 	}
@@ -229,17 +224,28 @@ func (s *suite) linkDrive(t *testing.T, p *person, b *browser) *drivePhone {
 	if err != nil {
 		t.Fatal(err)
 	}
-	form := url.Values{"grant": {"qr"}, "code": {link.Query().Get("code")}, "name": {"suite phone"}, "platform": {"android"},
-		"publicKey": {base64.StdEncoding.EncodeToString(pub)}}
-	phone := s.browser() // the app has none of the browser's cookies
-	phone.t = t
+	in := s.phoneCode(t, p, drive, "/api/sso/kysignon/native/start")
+	in["public_key"], in["name"], in["platform"] = base64.StdEncoding.EncodeToString(pub), "suite phone", "android"
+	code, raw := s.native(t, "POST", drive+"/api/sso/kysignon/native/exchange", in, nil)
+	if code != http.StatusOK {
+		t.Fatalf("%s's phone at KyDrive, exchange: %d %.300s", p.name, code, raw)
+	}
 	var got struct{ Token string }
-	json.Unmarshal(phone.must(200, "POST", drive+"/api/devices/token", []byte(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"}), &got)
-	if got.Token == "" {
-		t.Fatal("KyDrive gave the phone no token")
+	if json.Unmarshal(raw, &got); got.Token == "" {
+		t.Fatal("KyDrive gave the phone no token") // the body may hold one: never logged
 	}
 	d.token = got.Token
 	return d
+}
+
+// noDriveCode checks that a hosted KyDrive gives p, signed in in b, no code to link a phone with: a
+// program linked that way could write, and a hosted server admits none.
+func (b *browser) noDriveCode(p *person) {
+	b.t.Helper()
+	b.driveConfirm(p) // or KyDrive asks for that first
+	if got := answer(b.do("POST", drive+"/api/devices/phone-code", map[string]string{}, nil)); got != "403 program_not_supported" {
+		b.t.Errorf("%s asks KyDrive for a code to link a phone: %s, want 403 program_not_supported", p.name, got)
+	}
 }
 
 // driveAnswer is what KyDrive tells d about its account, asked as its app does (KyDrive's devicesig.go).

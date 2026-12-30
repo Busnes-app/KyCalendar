@@ -65,7 +65,7 @@ repository as a copy.
   client, so the driver stores the notebook's key envelope with SQL, as KyNotes' own tests do
   (`keyForTest`); a documented shortcut, like S7's. `notesOrgRows` reads every `org_id` column.
 - `phone_test.go`: `phone`, the Android apps' native sign-in (PKCE, a KyIdentity login of its own, the
-  App Link's code), and `answers`, what each of a person's credentials gets. `credentials` fails at once when the step
+  App Link's code: `phoneCode`, which Drive's phone shares), and `answers`, what each of a person's credentials gets. `credentials` fails at once when the step
   that makes the KyNotes data failed, so no scenario asks with empty IDs. The clients are registered
   with the back-channel logout and App Link addresses the hosted cell uses (ky-kubernetes `cell/apps/idp.py`).
 - `mail_test.go`: KyPost requests that need a fresh confirmation (`confirmed`): claiming and verifying the
@@ -97,7 +97,9 @@ repository as a copy.
   the role or their sessions are gone; password routes answer 404. `delivered`, deferred by every scenario, fails when a message from
   KyIdentity to an app is still open; `newOrgWhileRunning` turns KyDrive on for an organization it never heard of and gives it to its people;
   `factorsReset` resets a person's second factors and expects every app to take the message and to let them in after a
-  disable and enable, and after a suspension. `linkDrive` (`drive_test.go`) links a Drive phone, which S8 expects to be wiped.
+  disable and enable, and after a suspension. `linkDrive` (`drive_test.go`) signs a
+  person in to Drive's Android app, whose link only reads and which S8 expects to be wiped; `noDriveCode` expects exactly
+  403 `program_not_supported` for the code that would link a program that can write.
 - `newcomer.sh`, `NEWCOMER.md`, `images/browser/newcomer.mjs`, `newcomer_test.go`: the run as two brand-new people,
   from the first page to a second sign-in in a fresh browser. The script does only what a page tells the person, writes
   PASS, FAIL, NOT RUN or SKIPPED per step with a screenshot, and notes every place where nothing on the page helped (`stuck`).
@@ -153,7 +155,7 @@ repository as a copy.
     secret gets a plain 401, B's credentials are refused, and A's notebook and objects are intact.
   - **S8 (a member disabled and enabled)**, before S6: the account holder disables a2 over the platform API.
     Within seconds every app refuses a2's browser, phone and KyPost API token, the phones hear their
-    erasing answer on both endpoints, and a1 works on. Enabled again, a2 signs in everywhere, the old
+    erasing answer on both endpoints (Drive's on its one: exactly 401 `device_revoked` with `wipe`), and a1 works on. Enabled again, a2 signs in everywhere, the old
     sign-ins stay ended, and a phone that was off meanwhile must not be told to erase
     (a known limit in all but KyNotes). A phone a2 had signed out themselves before must still be told to erase.
   - **S6 (org suspension & resume)**: each of a1 and b1 holds a browser session at all four apps, a

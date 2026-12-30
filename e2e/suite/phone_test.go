@@ -24,7 +24,7 @@ type phone map[string]string
 
 // phoneApps are the apps whose pinned server has the native sign-in: its two steps, the read a
 // phone makes, and the two endpoints the app asks before it erases its data (it needs the same
-// answer from both).
+// answer from both). KyDrive's phone signs each request, so it has functions of its own (linkDrive).
 var phoneApps = map[string]struct {
 	start, exchange, read string
 	asks                  [2]string
@@ -71,12 +71,12 @@ func (s *suite) native(t *testing.T, method, rawURL string, body any, hdr map[st
 
 var callbackLink = regexp.MustCompile(`href="(https://[^"]*/auth/android/callback[^"]*)"`)
 
-// phone signs p in to app the way its Android app does: a PKCE flow through the phone's own
-// browser, which has its own login at KyIdentity, and the App Link's code exchanged by the app.
-// The person has no keyring, so the page that would hand over a key is confirmed without one.
-func (s *suite) phone(t *testing.T, p *person, app string) phone {
+// phoneCode starts p's sign-in to app at the address start the way its Android app does: a PKCE flow
+// through the phone's own browser, which has its own login at KyIdentity. It returns what the app then
+// exchanges for its credential: the App Link's code and what belongs to it. The person has no keyring,
+// so the page that would hand over a key is confirmed without one.
+func (s *suite) phoneCode(t *testing.T, p *person, app, start string) map[string]any {
 	t.Helper()
-	at := phoneApps[app]
 	verifier := random(32)
 	sum := sha256.Sum256([]byte(verifier))
 	// An X-Wing public key: ML-KEM-768's, then X25519's, which any 32 bytes are.
@@ -85,7 +85,7 @@ func (s *suite) phone(t *testing.T, p *person, app string) phone {
 		t.Fatal(err)
 	}
 	pk := base64.RawURLEncoding.EncodeToString(append(kem.EncapsulationKey().Bytes(), randomBytes(32)...))
-	code, raw := s.native(t, "POST", app+at.start, map[string]any{"keyring_pk": pk,
+	code, raw := s.native(t, "POST", app+start, map[string]any{"keyring_pk": pk,
 		"code_challenge": base64.RawURLEncoding.EncodeToString(sum[:]), "code_challenge_method": "S256"}, nil)
 	var flow struct {
 		URL   string `json:"authorize_url"`
@@ -117,11 +117,18 @@ func (s *suite) phone(t *testing.T, p *person, app string) phone {
 		t.Fatalf("%s's phone at %s: authorize %d gave no code; sent to %s with error %q", p.name, app, res.StatusCode, u.Path, u.Query().Get("error"))
 	}
 
-	in := map[string]any{"code": grant, "state": state, "code_verifier": verifier, "keyring_pk": pk}
+	return map[string]any{"code": grant, "state": state, "code_verifier": verifier, "keyring_pk": pk}
+}
+
+// phone signs p in to app as its Android app does.
+func (s *suite) phone(t *testing.T, p *person, app string) phone {
+	t.Helper()
+	at := phoneApps[app]
+	in := s.phoneCode(t, p, app, at.start)
 	if app == notes {
 		in["device_public_key"], in["label_ciphertext"] = base64.StdEncoding.EncodeToString(randomBytes(32)), ""
 	}
-	code, raw = s.native(t, "POST", app+at.exchange, in, nil)
+	code, raw := s.native(t, "POST", app+at.exchange, in, nil)
 	var got struct {
 		Token  string `json:"token"`
 		ID     string `json:"device_id"`

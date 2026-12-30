@@ -433,7 +433,8 @@ func TestScenarios(t *testing.T) {
 		if s.driveUp {
 			apps = append(apps, drive)
 			a1Has.browsers[drive], a2Has.browsers[drive] = people["a1"].signedIn(t, drive), a2.signedIn(t, drive)
-			a2Has.drive = s.linkDrive(t, a2, a2Has.browsers[drive])
+			a2Has.browsers[drive].noDriveCode(a2)
+			a2Has.drive = s.linkDrive(t, a2)
 		}
 		// Phones that are switched off until a2 is enabled again.
 		offline := map[string]phone{}
