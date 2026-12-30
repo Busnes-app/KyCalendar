@@ -268,6 +268,13 @@ func (s *SQLStore) OrgsSyncLate(ctx context.Context) (bool, error) {
 // leaves here how far it came.
 const ErasedPendingSetting = "tenancy_erased_pending"
 
+// ErasedPositionSetting is how far the routine read of /api/suite/erased has come (api.SyncErased). A restored
+// one only makes it read more: ErasedPendingSetting has the whole list applied first.
+const ErasedPositionSetting = "tenancy_erased_position"
+
+// ErasedRetrySetting is when that read may run again after it failed.
+const ErasedRetrySetting = "tenancy_erased_retry"
+
 // MirroredOrg is one org as KyIdentity's /api/suite/orgs lists it to this app.
 type MirroredOrg struct {
 	ID       OrgID
