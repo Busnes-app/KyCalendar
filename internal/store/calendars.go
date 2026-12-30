@@ -257,6 +257,9 @@ func (c *calendarStore) DeleteGrant(ctx context.Context, calendarID, groupID str
 		return err
 	}
 	defer tx.Rollback()
+	if err := c.store.lockGroupOrg(ctx, tx, groupID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, c.q(`DELETE FROM calendar_grants WHERE calendar_id = ? AND group_id = ?`), calendarID, groupID)
 	if err != nil {
 		return err
