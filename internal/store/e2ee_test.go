@@ -347,6 +347,7 @@ func TestE2EEQuotasAndF11Bound(t *testing.T) {
 	pv1 := obj.PartsVersion
 	if _, err := st.E2EE().PutSealedObject(ctx, store.DefaultOrg, &store.CalendarObject{
 		CalendarID: cal.ID, Name: "rec.ics", Component: "VEVENT", UID: "rec-f11", Data: skel85, Sealed: partsWithPatch,
+		WorkerKey: &store.WorkerWrap{ID: "0123456789abcdef0123456789abcdef", Version: 1, Wrapped: []byte("w")},
 	}, obj.ETag, false, &pv1, store.OwnerLimits{}); !errors.Is(err, store.ErrObjectTooLarge) {
 		t.Fatalf("un-folded big patch: got %v, want ErrObjectTooLarge", err)
 	}
