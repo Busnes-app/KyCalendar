@@ -54,7 +54,7 @@ local administrator's password long and unique, and give everyday people KyIdent
 
 ## Administrators and group calendars
 
-KyCalendar administrators manage group calendars, access, backups and the audit log. They never see events and cannot use calendars on their devices. Give a dedicated KyIdentity login the admin role, and keep everyday logins for calendar use.
+KyCalendar administrators manage group calendars, access, backups (single-tenant servers only) and the audit log. They never see events and cannot use calendars on their devices. Give a dedicated KyIdentity login the admin role, and keep everyday logins for calendar use.
 
 In KyIdentity, on the KyCalendar app:
 

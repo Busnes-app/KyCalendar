@@ -10,4 +10,4 @@ Administrators manage group calendars and grants. Members receive reader, editor
 
 ## Device access and recovery
 
-Use the web app on each device; server-side CalDAV and app passwords have been removed. Administrators configure the recovery key, destinations and schedule. Consult the restore runbook before relying on a backup.
+Use the web app on each device; server-side CalDAV and app passwords have been removed. On a single-tenant server, administrators configure the recovery key, destinations and schedule. On a multi-tenant server there is nothing to configure: its operator backs up the PostgreSQL database and the object storage ([Recovery](https://github.com/Busnes-app/KyCalendar/blob/main/docs/RECOVERY.md)). Consult the restore runbook before relying on a backup.

@@ -56,8 +56,9 @@ key and capsules, and `make clean` removes only build output.
 
 `GET /healthz` is public and answers the suite's `ky.health/1` JSON for KyPulse: 200 while
 `ok` or `degraded`, 503 when `down`. It names two checks, `database` and `backup`, and never an
-error message; `backup` is `degraded` (`last_run_failed`) while the schedule is on and the last
-run failed. Results are cached for 5 seconds. Compose probes it every 30 seconds, so
+error message; on a single-tenant server `backup` is `degraded` (`last_run_failed`)
+while the schedule is on and the last run failed. A multi-tenant server has no such schedule.
+Results are cached for 5 seconds. Compose probes it every 30 seconds, so
 `docker compose ps` shows the container unhealthy while it answers 503.
 
 ## Network and container defaults

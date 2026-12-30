@@ -20,7 +20,7 @@ Installer integration: [product-owned setup contract](docs/INSTALLER_SETUP.md).
   (Monday to Friday), day and list views.
 - Tasks, booking pages, rooms and equipment, ICS subscriptions and CSV import.
 - Local accounts/groups or optional KyIdentity sign-in and provisioning.
-- Sealed backups and a documented recovery procedure.
+- Sealed backups (single-tenant servers) and a documented recovery procedure.
 
 ## License
 
