@@ -1097,6 +1097,80 @@ for (const revoked of [false, true]) {
   });
 }
 
+test('a key replaced at KyIdentity: a browser with the old one stores it again, and a fresh browser opens the calendar', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const open = async () => {
+    const context = await browser.newContext(test.info().project.use);
+    context.setDefaultTimeout(15_000);
+    return { context, page: await context.newPage() };
+  };
+  const [old, other, fresh] = [await open(), await open(), await open()];
+  const account = await enrolledBrowserAccount(old.context, old.page);
+  old.server = account.browser;
+  other.server = await account.join(other.context, other.page, { withKey: true });
+  fresh.server = await account.join(fresh.context, fresh.page);
+  const stores = () => account.writes.filter(w => w.path.endsWith('/accounts/me/keyring'));
+  const offer = ({ page }) => page.getByRole('group', { name: 'Encryption key' });
+  const store = who => offer(who).getByRole('button', { name: 'Store my key again' }).click();
+  const isOpen = ({ page }) => expect(shown(page).first()).toBeAttached();
+  const newKey = async ({ page }) => {
+    await page.goto('/#/settings/account');
+    await page.getByRole('button', { name: 'Get my new key' }).click();
+  };
+  account.newKey();
+
+  // Nothing here opens the calendar, and nothing is offered that couldn't work.
+  await fresh.page.goto('/');
+  await fresh.page.getByRole('button', { name: 'Unlock with' }).click();
+  await expect(fresh.page.getByRole('heading', { name: 'Your calendar can’t be opened here' })).toBeVisible();
+  await expect(offer(fresh)).toHaveCount(0);
+
+  // Two browsers still have the old key. The new one opens nothing yet, so both keep the old one through the sign-in.
+  for (const who of [old, other]) {
+    await who.page.goto('/');
+    await isOpen(who);
+    await expect(offer(who)).toHaveCount(0);
+    await newKey(who);
+    await expect(offer(who)).toBeVisible();
+    await isOpen(who);
+  }
+
+  // A failed answer loses nothing: the offer stays, and the calendar still opens here after a reload.
+  old.server.outage = true;
+  await store(old);
+  await expect(offer(old).getByRole('alert')).toContainText('This browser still has it.');
+  expect(stores()).toHaveLength(1);
+  await old.page.reload();
+  await isOpen(old);
+  await expect(offer(old)).toHaveCount(0);
+  await newKey(old);
+  await expect(offer(old)).toBeVisible();
+
+  // The sign-in is too long ago: it is confirmed again, and the page that comes back stores the key by itself.
+  old.server.confirmed = false;
+  await store(old);
+  await expect(old.page.getByRole('status').filter({ hasText: 'Your key is stored.' })).toBeVisible();
+  expect(stores()).toHaveLength(3);
+  for (const { headers } of stores()) expect(headers['x-ky-device-proof']).toBeTruthy();
+
+  // The other browser finds the key already stored, and sends nothing.
+  await store(other);
+  await expect(other.page.getByRole('status').filter({ hasText: 'Your key is stored.' })).toBeVisible();
+  expect(stores()).toHaveLength(3);
+
+  // All three open with the new key alone, the fresh browser too.
+  await fresh.page.getByRole('button', { name: 'Sign in again' }).click();
+  for (const who of [fresh, old, other]) {
+    await isOpen(who);
+    await expectSafetyNumber(who.page, account.safetyNumber);
+    await who.page.goto('about:blank');
+    await who.page.goto('/');
+    await isOpen(who);
+    await expect(offer(who)).toHaveCount(0);
+    await who.context.close();
+  }
+});
+
 /** Anna, Ben and Cleo, each in a browser of their own. */
 async function three(browser, more = {}) {
   const town = Object.assign(newTown(), more);
