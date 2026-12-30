@@ -95,8 +95,8 @@ Each claim says what it covers, what it does not, and where it is tested.
 6. **Verified clients and unverified web sessions differ.** The bridge, the native apps and Krotri
    Verify-pinned sessions run code that was checked. An unverified web session trusts the code the
    server serves, so a compromised server could take the keys that session unlocks. The claim is
-   "verified with Krotri Verify or our apps", and the web app shows a "not verified" notice
-   otherwise.
+   "verified with Krotri Verify or our apps". For everyone else the hosted web app says in
+   Settings → Account what someone using a browser trusts; it shows no notice on the pages.
 7. **Booking pages protect from data theft only.** A visitor's name and note are sealed in the
    visitor's browser against a stolen database or backup. A malicious running server could serve a
    modified page. The page says exactly this under the booking form (`web/src/pages/BookingPublic.tsx`).

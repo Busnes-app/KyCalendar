@@ -131,7 +131,7 @@ func (m *poolMember) do(method, path, body string) (int, string) {
 	return w.Code, w.Body.String()
 }
 
-// save creates an event as the web app does.
+// save creates an event.
 func (m *poolMember) save() (int, string) {
 	return m.do(http.MethodPost, "/api/calendars/"+m.cal+"/events",
 		`{"title":"One more","start":"2026-06-01T10:00:00Z","end":"2026-06-01T11:00:00Z","zone":"UTC"}`)
