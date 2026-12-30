@@ -279,6 +279,8 @@ On a multi-tenant server also:
   that are already suspended then have no export until KyIdentity changes something about them.
 - **Guests outside (69).** It doesn't start while `KYCALENDAR_INVITATIONS` is `outside`. With another value it never
   asks KyPost what became of mail to guests, so that stays open in the event.
+- **Groups (71).** When somebody leaves a group through it, the next key of the group's calendars gets no room
+  beyond the ordinary limit on key data.
 
 Two things can be repaired:
 
