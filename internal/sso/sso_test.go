@@ -156,7 +156,13 @@ func (f failingUpdates) Users() store.UserStore { return failingUserStore{f.Stor
 func (failingUserStore) UpdateUser(context.Context, *store.User) error {
 	return errors.New("update refused")
 }
-func (failingUserStore) UpdateKySignOnProfile(context.Context, string, string, string, int64) error {
+func (f failingUserStore) BoundTo(issuer string) store.BoundUsers {
+	return failingProfile{f.UserStore.BoundTo(issuer)}
+}
+
+type failingProfile struct{ store.BoundUsers }
+
+func (failingProfile) UpdateKySignOnProfile(context.Context, string, string, string, int64) error {
 	return errors.New("update refused")
 }
 
@@ -391,8 +397,8 @@ func (u reboundUsers) CreateDirectoryUser(ctx context.Context, user *store.User,
 	return u.UserStore.CreateDirectoryUser(ctx, user, at)
 }
 
-// A provider saved while a message is applied: no active account of the old one appears, and the message is
-// asked for again and then ignored.
+// A provider saved while a message is applied: no account of the old one appears, and the message, which was
+// for that, is confirmed.
 func TestKySignOnWebhookBesideAProviderChange(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -403,14 +409,89 @@ func TestKySignOnWebhookBesideAProviderChange(t *testing.T) {
 	defer st.Close()
 	client := sso.NewKySignOnClient(rebound{st})
 	ann := sso.DirectoryEvent{Type: "user.created", Subject: "ann-1", Username: "ann", Active: true}
-	if err := webhook(client, ann); !errors.Is(err, store.ErrBindingChanged) {
-		t.Fatalf("%v, want ErrBindingChanged", err)
-	}
 	if err := webhook(client, ann); err != nil {
-		t.Fatalf("sent again: %v", err)
+		t.Fatal(err)
 	}
 	if n, err := st.Users().CountUsers(ctx); err != nil || n != 0 {
 		t.Fatalf("%d accounts %v", n, err)
+	}
+}
+
+// reattachAfterRead moves sign-in to another KyIdentity right after the message's account was read, and
+// reattaches that account to it. The person signs in there at once.
+type reattachAfterRead struct {
+	store.Store
+	t *testing.T
+}
+type reattachAfterReadUsers struct {
+	store.UserStore
+	r reattachAfterRead
+}
+
+const nextBinding = sso.KindKyIdentity + " https://next.example"
+
+func (r reattachAfterRead) Users() store.UserStore { return reattachAfterReadUsers{r.Store.Users(), r} }
+func (u reattachAfterReadUsers) GetUserBySSO(ctx context.Context, provider, subject string) (*store.User, error) {
+	user, err := u.UserStore.GetUserBySSO(ctx, provider, subject)
+	if err != nil {
+		return user, err
+	}
+	if _, err := u.BindSignIn(ctx, store.System, store.SignInBinding{Disable: []string{"kysignon", "scim"}}, map[string]string{sso.KeyBound: nextBinding}); err != nil {
+		u.r.t.Fatal(err)
+	}
+	if _, err := u.ReattachSSOUser(ctx, store.System, user.ID, nextBinding); err != nil {
+		u.r.t.Fatal(err)
+	}
+	if err := u.r.Sessions().CreateSession(ctx, &store.Session{TokenHash: "after", UserID: user.ID, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}, store.Credentials{Binding: nextBinding}); err != nil {
+		u.r.t.Fatal(err)
+	}
+	return user, nil
+}
+
+// Whatever the message, an account that was reattached to another KyIdentity between its read and the write
+// stays as it is, and the message is confirmed.
+func TestKySignOnWebhookBesideAReattachment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	at := time.Now().Add(time.Hour)
+	for name, ev := range map[string]sso.DirectoryEvent{
+		"a rename and a new address": {Type: "user.updated", Active: true, Username: "ann", DisplayName: "Old", Email: "old@example.test"},
+		"disabled":                   {Type: "user.updated", Username: "ann", DisplayName: "Old", Email: "old@example.test"},
+		"paused":                     {Type: "user.updated", Paused: true, Username: "ann", DisplayName: "Old", Email: "old@example.test"},
+		"deactivated":                {Type: "user.deactivated"},
+		"deleted":                    {Type: "user.deleted"},
+		"erased":                     {Type: "user.erased"},
+		"the second factor reset":    {Type: "user.mfa_reset", Active: true, At: at},
+	} {
+		for _, provider := range []string{"kysignon", "scim"} {
+			for _, role := range []string{"user", "admin"} {
+				t.Run(name+"/"+provider+"/"+role, func(t *testing.T) {
+					t.Parallel()
+					st, err := boundStore(t)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer st.Close()
+					if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_ann", Username: "ann", DisplayName: "Ann", Email: "ann@example.test", Role: role, Status: "active", SSOProvider: provider, SSOSubject: "ann-1", SSOIssuer: idpBinding}); err != nil {
+						t.Fatal(err)
+					}
+					client := sso.NewKySignOnClient(reattachAfterRead{st, t})
+					client.BeforeDelete = func(context.Context, string) error { t.Error("its deletion began"); return nil }
+					ev := ev
+					ev.Subject = "ann-1"
+					if err := webhook(client, ev); err != nil {
+						t.Errorf("answered %v: it would be sent again", err)
+					}
+					u, err := st.Users().GetUserByID(ctx, "usr_ann")
+					if err != nil || u.Status != "active" || u.SSOIssuer != nextBinding || u.Username != "ann" || u.DisplayName != "Ann" || u.Email != "ann@example.test" || u.Role != role {
+						t.Errorf("the account: %+v %v", u, err)
+					}
+					if s, err := st.Sessions().GetSession(ctx, "after"); err != nil || s == nil {
+						t.Errorf("the new sign-in ended: %v", err)
+					}
+				})
+			}
+		}
 	}
 }
 

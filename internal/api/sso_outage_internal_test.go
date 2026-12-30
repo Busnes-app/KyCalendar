@@ -87,6 +87,22 @@ func (u ssoDownUsers) EndSSOSignIns(ctx context.Context, id string, until time.T
 	return u.UserStore.EndSSOSignIns(ctx, id, until)
 }
 
+func (u ssoDownUsers) BoundTo(issuer string) store.BoundUsers {
+	return ssoDownBound{u.UserStore.BoundTo(issuer), u.d}
+}
+
+type ssoDownBound struct {
+	store.BoundUsers
+	d *ssoDown
+}
+
+func (u ssoDownBound) EndSSOUser(ctx context.Context, id string, at store.DirectoryOrder) error {
+	if err := u.d.fails("revoke"); err != nil {
+		return err
+	}
+	return u.BoundUsers.EndSSOUser(ctx, id, at)
+}
+
 type ssoDownSessions struct {
 	store.SessionStore
 	d *ssoDown

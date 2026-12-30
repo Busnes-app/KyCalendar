@@ -452,7 +452,12 @@ func (s *SQLStore) lockedTx(ctx context.Context, keys ...string) (*sql.Tx, error
 // ---------------------------------------------------------------------
 
 type userStore struct {
-	store *SQLStore
+	store  *SQLStore
+	issuer string // BoundTo's; "" elsewhere
+}
+
+func (u *userStore) BoundTo(issuer string) BoundUsers {
+	return &userStore{store: u.store, issuer: issuer}
 }
 
 func (u *userStore) CreateUser(ctx context.Context, user *User) error {
@@ -988,6 +993,9 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 	sess.ExpiresAt = expiresAt
 	sess.HardExpiresAt = hardExpires
 	err := s.store.withCredentials(ctx, sess.UserID, expected, func(tx *sql.Tx) error {
+		if err := s.refuseRemoved(ctx, tx, sess); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, s.store.rebind(`INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, created_at, expires_at, hard_expires_at, sso_sid, sid_hash, unproven, export_only, native, mfa_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sess.TokenHash, sess.UserID, "", "", sess.CreatedAt, sess.ExpiresAt, sess.HardExpiresAt, sess.SSOSID, sidHash(sess), sess.Unproven, sess.ExportOnly, sess.Native, nullTime(sess.MFAAt)); err != nil {
 			return err
 		}
@@ -1022,6 +1030,46 @@ func (s *sessionStore) CreateSession(ctx context.Context, sess *Session, expecte
 		return ErrSSOSessionEnded
 	}
 	return nil
+}
+
+// removalFence before an issuer makes a fence that a final removal by the directory leaves (fenceRemoved).
+// Its cutoff is compared with when the ID token was issued, not with when the credentials were given: a
+// silent sign-in after access was given back is new, however old the provider's session.
+const removalFence = "removed "
+
+// removalFenceTTL outlasts every sign-in that was under way: the login cookies live five minutes.
+const removalFenceTTL = 24 * time.Hour
+
+// refuseRemoved is ErrSSOSessionEnded for a sign-in whose ID token was issued before the directory removed
+// the person, whatever made the account active since. The caller holds the account's row, which a removal
+// writes before its fence, so in either order one of the two sees the other.
+func (s *sessionStore) refuseRemoved(ctx context.Context, tx *sql.Tx, sess *Session) error {
+	var fenced int
+	if err := tx.QueryRowContext(ctx, s.store.rebind(`SELECT COUNT(1) FROM sso_subject_logouts f JOIN users u ON f.issuer = CAST(? AS TEXT) || u.sso_issuer AND f.subject = u.sso_subject
+ WHERE u.id = ? AND u.sso_provider <> 'local' AND f.cutoff > ? AND f.expires_at > ?`), removalFence, sess.UserID, sess.TokenIssuedAt.UTC(), time.Now().UTC()).Scan(&fenced); err != nil {
+		return err
+	}
+	if fenced > 0 {
+		return ErrSSOSessionEnded
+	}
+	return nil
+}
+
+// fenceRemoved keeps, in the removal's own transaction, that sign-ins with a token of issuer's subject from
+// no later than at was signed make no session (refuseRemoved). Both times are the provider's, so this
+// server's clock plays no part. A token names its second only, so one of the same second is refused too.
+func (u *userStore) fenceRemoved(ctx context.Context, tx *sql.Tx, issuer, subject string, at DirectoryOrder) error {
+	_, err := tx.ExecContext(ctx, u.store.rebind(putSubjectFence), removalFence+issuer, subject, time.Unix(at.signed()+1, 0).UTC(), time.Now().Add(removalFenceTTL).UTC())
+	return err
+}
+
+// fenceRemovedUser is fenceRemoved for an account, whose row the caller has written.
+func (u *userStore) fenceRemovedUser(ctx context.Context, tx *sql.Tx, userID string, at DirectoryOrder) error {
+	var issuer, subject string
+	if err := tx.QueryRowContext(ctx, u.store.rebind(`SELECT sso_issuer, sso_subject FROM users WHERE id = ?`), userID).Scan(&issuer, &subject); err != nil {
+		return err
+	}
+	return u.fenceRemoved(ctx, tx, issuer, subject, at)
 }
 
 // EndSSOSession commits the fence first, then deletes the sid's sessions (see CreateSession).
@@ -1082,14 +1130,24 @@ func (s *sessionStore) EndExportSignIns(ctx context.Context, sid, issuer, subjec
 }
 
 func (s *sessionStore) fenceSubject(ctx context.Context, issuer, subject string, cutoff, until time.Time) error {
-	if _, err := s.store.db.ExecContext(ctx, s.store.rebind(`DELETE FROM sso_subject_logouts WHERE expires_at <= ?`), time.Now().UTC()); err != nil {
+	if err := s.store.pruneSubjectFences(ctx); err != nil {
 		return err
 	}
-	// Keyed by subject, not user, so it also fences a first login that is still provisioning.
-	_, err := s.store.db.ExecContext(ctx, s.store.rebind(`INSERT INTO sso_subject_logouts (issuer, subject, cutoff, expires_at) VALUES (?, ?, ?, ?)
-ON CONFLICT (issuer, subject) DO UPDATE SET cutoff = excluded.cutoff, expires_at = excluded.expires_at WHERE sso_subject_logouts.cutoff < excluded.cutoff`), issuer, subject, cutoff.UTC(), until.UTC())
+	_, err := s.store.db.ExecContext(ctx, s.store.rebind(putSubjectFence), issuer, subject, cutoff.UTC(), until.UTC())
 	return err
 }
+
+// pruneSubjectFences deletes the expired fences, on its own: inside a transaction that then writes one, two
+// at once could wait for each other.
+func (s *SQLStore) pruneSubjectFences(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM sso_subject_logouts WHERE expires_at <= ?`), time.Now().UTC())
+	return err
+}
+
+// putSubjectFence never moves a fence back. Keyed by subject, not user, so it also fences a first login that
+// is still provisioning.
+const putSubjectFence = `INSERT INTO sso_subject_logouts (issuer, subject, cutoff, expires_at) VALUES (?, ?, ?, ?)
+ON CONFLICT (issuer, subject) DO UPDATE SET cutoff = excluded.cutoff, expires_at = excluded.expires_at WHERE sso_subject_logouts.cutoff < excluded.cutoff`
 
 func (u *userStore) CompletePasswordChange(ctx context.Context, userID, oldHash, newHash, ip string) error {
 	return u.store.withPassword(ctx, userID, oldHash, func(tx *sql.Tx) error {
@@ -1385,7 +1443,7 @@ func (u *userStore) SetOIDCEmail(ctx context.Context, userID, email, binding str
 	return tx.Commit()
 }
 
-// signinTx begins a sign-in's write to an existing account. With binding set (PostgreSQL) it
+// signinTx begins a sign-in's or a directory message's write to an existing account. With binding set it
 // holds the local-admins lock, as BindSignIn does, and has checked the stored binding; the
 // returned clause and args keep the write to a row that still carries it.
 func (u *userStore) signinTx(ctx context.Context, binding string) (*sql.Tx, string, []any, error) {
@@ -1619,7 +1677,12 @@ func (u *userStore) EndSSOUser(ctx context.Context, userID string, at DirectoryO
 // RevokeErasedSSOUser; until is EndSSOSignIns's. A deletion or an erasure frees the username: the directory gives it to the next
 // person at once.
 func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate bool, at *DirectoryOrder, erased bool, until time.Time) error {
-	tx, err := u.store.beginTx(ctx)
+	if at != nil && at.Final {
+		if err := u.store.pruneSubjectFences(ctx); err != nil {
+			return err
+		}
+	}
+	tx, issuer, issuerArgs, err := u.signinTx(ctx, u.issuer)
 	if err != nil {
 		return err
 	}
@@ -1637,7 +1700,7 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 		}
 	}
 	set, args := "updated_at = ?", []any{time.Now().UTC()}
-	where := "id = ? AND sso_provider <> 'local'"
+	where := "id = ? AND sso_provider <> 'local'" + issuer
 	switch {
 	case at != nil && (at.Deleted || at.Final): // no activation gives it back
 		set += ", status = 'inactive', ended_by = 'final', " + recordOrder
@@ -1654,7 +1717,7 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 	case at != nil && at.Deleted: // people still see the name they knew, or the calendar address; never what the person signed in with
 		set += ", display_name = CASE WHEN display_name = '' THEN email ELSE display_name END, username = 'removed:' || id"
 	}
-	args = append(args, userID)
+	args = append(append(args, userID), issuerArgs...)
 	if at != nil && !at.Deleted && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
 		where += " AND NOT (status = 'active' AND pause_revision > ? AND pause_signed >= ?)"
 		args = append(args, at.Revision, at.signed())
@@ -1672,6 +1735,11 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 		return err
 	} else if n != 1 {
 		return ErrNotFound
+	}
+	if at != nil && at.Final {
+		if err := u.fenceRemovedUser(ctx, tx, userID, *at); err != nil {
+			return err
+		}
 	}
 	var apps []string
 	if at != nil && !at.Final {
@@ -1802,7 +1870,7 @@ func (u *userStore) ResumeSSOUser(ctx context.Context, userID string, at Directo
 		later = 0
 	}
 	var refused int
-	if err := u.store.db.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND sso_provider <> 'local' AND (pause_revision < ? OR (`+heldByDirectory+` AND pause_signed < ?))`), userID, at.Revision, later).Scan(&refused); err != nil {
+	if err := u.store.db.QueryRowContext(ctx, u.store.rebind(`SELECT COUNT(*) FROM users WHERE id = ? AND sso_provider <> 'local' AND ? IN ('', sso_issuer) AND (pause_revision < ? OR (`+heldByDirectory+` AND pause_signed < ?))`), userID, u.issuer, at.Revision, later).Scan(&refused); err != nil {
 		return err
 	}
 	if refused > 0 {
@@ -1826,7 +1894,7 @@ type DirectoryOrder struct {
 // signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.
 func (at DirectoryOrder) signed() int64 { return max(at.Signed.Unix(), 0) }
 
-// movePause changes the status to to where from holds and records at, in one statement; ErrNotFound if
+// movePause changes the status to to where from holds and records at, in one transaction; ErrNotFound if
 // at is older than what is recorded, or the account isn't there. order, with its args, says when an event
 // counts: one of KyIdentity's replicas may have a clock behind. A replay also needs both, a higher
 // revision and a signature no earlier, so neither a late retry nor an exact copy undoes anything newer.
@@ -1841,9 +1909,20 @@ func (u *userStore) movePause(ctx context.Context, userID, from, to string, at D
 		}
 		order, args = newer+" AND "+order, append([]any{at.Revision}, args...)
 	}
-	query := `UPDATE users SET status = CASE WHEN ` + from + ` THEN ? ELSE status END, ended_by = CASE WHEN ` + from + ` THEN '' ELSE ended_by END, ` + recordOrder + `, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND ` + order
-	args = append([]any{to, at.Revision, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, args...)
-	res, err := u.store.db.ExecContext(ctx, u.store.rebind(query), args...)
+	fence := at.Final && to == AccountPaused // SCIM may make the account active meanwhile
+	if fence {
+		if err := u.store.pruneSubjectFences(ctx); err != nil {
+			return err
+		}
+	}
+	tx, issuer, issuerArgs, err := u.signinTx(ctx, u.issuer)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	query := `UPDATE users SET status = CASE WHEN ` + from + ` THEN ? ELSE status END, ended_by = CASE WHEN ` + from + ` THEN '' ELSE ended_by END, ` + recordOrder + `, updated_at = ? WHERE id = ? AND sso_provider <> 'local'` + issuer + ` AND ` + order
+	args = slices.Concat([]any{to, at.Revision, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, issuerArgs, args)
+	res, err := tx.ExecContext(ctx, u.store.rebind(query), args...)
 	if err != nil {
 		return err
 	}
@@ -1852,18 +1931,30 @@ func (u *userStore) movePause(ctx context.Context, userID, from, to string, at D
 	} else if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if fence {
+		if err := u.fenceRemovedUser(ctx, tx, userID, at); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string, revision int64) error {
-	res, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id AND pause_revision <= ?`), displayName, email, time.Now().UTC(), userID, revision)
+	tx, issuer, args, err := u.signinTx(ctx, u.issuer)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id AND pause_revision <= ?`+issuer), append([]any{displayName, email, time.Now().UTC(), userID, revision}, args...)...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (u *userStore) UpdateHostedProfile(ctx context.Context, userID, username, displayName, address string, tokenAt, revision int64) (string, error) {

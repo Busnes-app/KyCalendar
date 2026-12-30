@@ -55,6 +55,11 @@ func (e subjectEnd) revivedBy(at DirectoryOrder) (subjectEnd, error) {
 // in EndSSOUser. An org that is deleted here gets no row: nobody signs in to it, and its purge may be over.
 // The org is the first one named, whatever a later end says.
 func (u *userStore) EndUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, final bool, at DirectoryOrder) error {
+	if at.Final {
+		if err := u.store.pruneSubjectFences(ctx); err != nil {
+			return err
+		}
+	}
 	tx, err := u.store.lockedTx(ctx, "user-names") // createUser holds it too
 	if err != nil {
 		return err
@@ -87,6 +92,11 @@ func (u *userStore) EndUnknownSubject(ctx context.Context, issuer, subject strin
 ON CONFLICT (issuer, subject) DO UPDATE SET `+keepSubjectOrg+`, state = excluded.state, revision = excluded.revision, signed = excluded.signed`),
 		issuer, subject, org, next, max(kept.revision, at.Revision), max(kept.signed, at.signed())); err != nil {
 		return err
+	}
+	if at.Final { // SCIM may take the end back and make the account while a sign-in is under way
+		if err := u.fenceRemoved(ctx, tx, issuer, subject, at); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

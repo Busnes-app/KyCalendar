@@ -629,7 +629,7 @@ func (s *Server) handleKySignOnCallback(w http.ResponseWriter, r *http.Request) 
 			RedirectURI: redirectURI, Code: code, Nonce: nonce, KeyringPK: keyringPK,
 		}, Delivered: expected && !claims.ExportOnly && claims.Handoff != nil && claims.Handoff.Delivered && claims.Handoff.KeyVersion == 1}
 	}
-	_, _, err = s.sessions.IssueSSOSessionWithHandoff(r.Context(), w, r, user, binding, ssoSID(p, claims.SessionID), verified, claims.AuthTime.IsZero(), claims.ExportOnly, handoff)
+	_, _, err = s.sessions.IssueSSOSessionWithHandoff(r.Context(), w, r, user, binding, ssoSID(p, claims.SessionID), claims.IssuedAt, verified, claims.AuthTime.IsZero(), claims.ExportOnly, handoff)
 	if errors.Is(err, store.ErrBindingChanged) {
 		go s.refreshSignIn(context.WithoutCancel(r.Context()))
 		fail(http.StatusBadRequest, "Sign-in settings changed while you were signing in; start again")

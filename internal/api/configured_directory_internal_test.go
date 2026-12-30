@@ -489,3 +489,93 @@ func TestALateSCIMActivationBringsNoSignInBack(t *testing.T) {
 		})
 	}
 }
+
+// A sign-in whose ID token KyIdentity issued before it removed or paused the person makes no session, although
+// SCIM's late activation has made the account active meanwhile. A token issued afterwards, once access was
+// given back, signs in at once, however old the session at KyIdentity.
+func TestConfiguredDirectoryEndsASignInUnderWay(t *testing.T) {
+	pause := `,"ky_reason":"` + store.ReasonOrgNotActive + `"`
+	for name, c := range map[string]struct {
+		owner, event, more string // owner "": nobody has an account yet
+		gone               bool   // for good: SCIM can't bring it back
+		inactive           bool   // SCIM closed the account before the event
+	}{
+		"scim, disabled":       {owner: "scim", event: "user.updated", more: `,"ky_reason":"access_ended"`},
+		"scim, paused":         {owner: "scim", event: "user.updated", more: pause},
+		"scim, deleted":        {owner: "scim", event: "user.deleted"},
+		"closed, disabled":     {owner: "scim", event: "user.updated", more: `,"ky_reason":"access_ended"`, inactive: true},
+		"closed, paused":       {owner: "scim", event: "user.updated", more: pause, inactive: true},
+		"scim, erased":         {owner: "scim", event: "user.erased", gone: true},
+		"kysignon, disabled":   {owner: "kysignon", event: "user.deactivated"},
+		"kysignon, paused":     {owner: "kysignon", event: "user.updated", more: pause},
+		"kysignon, deleted":    {owner: "kysignon", event: "user.deleted", gone: true},
+		"no account, disabled": {event: "user.updated"},
+		"no account, paused":   {event: "user.updated", more: pause},
+		"no account, deleted":  {event: "user.deleted", gone: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHandConfigured(t)
+			activation := scimUser("ann", "ann")
+			activation["roles"] = []any{}
+			scim := func(when string, want int, method, path string) {
+				t.Helper()
+				if w := scimCall(t, h.Server, method, path, activation); w.Code != want {
+					t.Fatalf("%s: %d %s", when, w.Code, w.Body)
+				}
+			}
+			switch c.owner {
+			case "scim":
+				scim("SCIM create", http.StatusCreated, "POST", "/scim/v2/Users")
+			case "kysignon":
+				h.send("user.created", annBody(1, true, "Ann", ""))
+			}
+			path := ""
+			if c.owner != "" {
+				u, err := h.store.Users().GetUserBySSO(t.Context(), c.owner, "ann")
+				if err != nil {
+					t.Fatal(err)
+				}
+				path = "/scim/v2/Users/" + u.ID
+			}
+			h.now = h.now.Add(time.Second)
+			issued := h.now.Add(time.Second) // the second the removal is signed in
+			signIn := func(sid string) *http.Cookie {
+				return ssoSession(ssoLoginAt(t, h.Server, h.idp, "ann", sid, issued))
+			}
+			h.idp.onToken = func() {
+				h.idp.onToken = nil
+				if c.inactive {
+					activation["active"] = false
+					scim("SCIM's removal", http.StatusOK, "PUT", path)
+					activation["active"] = true
+				}
+				h.send(c.event, annBody(2, false, "Ann", c.more))
+				switch {
+				case c.gone && path != "": // the account itself is gone
+				case path == "":
+					want := http.StatusCreated
+					if c.gone {
+						want = http.StatusForbidden
+					}
+					scim("SCIM's late creation", want, "POST", "/scim/v2/Users")
+				default:
+					scim("SCIM's late activation", http.StatusOK, "PUT", path)
+				}
+			}
+			if signIn("before") != nil {
+				t.Fatal("the sign-in from before the removal has a session")
+			}
+			if h.idp.onToken != nil {
+				t.Fatal("the removal never arrived")
+			}
+			if c.gone {
+				return
+			}
+			issued = issued.Add(time.Second)
+			h.idp.authTime = h.now.Add(-time.Hour)
+			if in := signIn("after"); in == nil || !signedIn(h.Server, in) {
+				t.Error("a sign-in from after the removal was refused")
+			}
+		})
+	}
+}

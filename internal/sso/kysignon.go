@@ -52,6 +52,10 @@ func (k *KySignOnClient) ApplyDirectory(ctx context.Context, ev DirectoryEvent) 
 	if errors.Is(err, store.ErrSubjectExists) { // a first sign-in made the account meanwhile: apply it to that
 		err = k.apply(ctx, bound, ev)
 	}
+	if errors.Is(err, store.ErrBindingChanged) { // the message was for the old one: sending it again helps nobody
+		log.Printf("[SSO] directory webhook %q ignored: the sign-in binding changed meanwhile", ev.Type)
+		return nil
+	}
 	return err
 }
 
@@ -71,6 +75,7 @@ func (k *KySignOnClient) apply(ctx context.Context, bound string, ev DirectoryEv
 		log.Printf("[SSO] directory webhook %q for user %s ignored: the account belongs to another sign-in binding", ev.Type, existing.ID)
 		return nil
 	}
+	account := users.BoundTo(bound) // it may be another binding's by the time of the write
 	deleted := ev.Type == "user.deleted" || ev.Type == "user.erased"
 	removal := deleted || ev.Type == "user.deactivated" || (ev.Type != "user.mfa_reset" && !ev.Active)
 	ev.Order.Final = true
@@ -79,7 +84,7 @@ func (k *KySignOnClient) apply(ctx context.Context, bound string, ev DirectoryEv
 		if unknown {
 			return nil
 		}
-		return ignoreMissing(users.EndSSOSignIns(ctx, existing.ID, ev.At))
+		return ignoreMissing(account.EndSSOSignIns(ctx, existing.ID, ev.At))
 	case unknown && removal: // a first sign-in may be under way
 		return users.EndUnknownSubject(ctx, bound, ev.Subject, store.DefaultOrg, deleted, ev.Order)
 	case unknown:
@@ -101,8 +106,10 @@ func (k *KySignOnClient) apply(ctx context.Context, bound string, ev DirectoryEv
 	case ev.Type == "user.erased" || deleted && existing.SSOProvider != "scim":
 		// Deleting a user deletes their personal calendars. For a SCIM-owned user that is SCIM's decision,
 		// so user.deleted only takes their access away; user.erased asks for their data to go, whoever owns them.
-		if err := users.RevokeErasedSSOUser(ctx, existing.ID); err != nil { // no sign-in under way makes it anew
-			return err
+		// From RevokeErasedSSOUser on no sign-in under way makes the account anew, and none is reattached to
+		// another binding: the rest of the deletion needs no second look.
+		if err := account.RevokeErasedSSOUser(ctx, existing.ID); err != nil {
+			return ignoreMissing(err)
 		}
 		if k.BeforeDelete != nil {
 			if err := k.BeforeDelete(ctx, existing.ID); err != nil {
@@ -111,18 +118,18 @@ func (k *KySignOnClient) apply(ctx context.Context, bound string, ev DirectoryEv
 		}
 		return users.DeleteUser(ctx, existing.ID)
 	case removal && ev.Paused:
-		err = users.PauseSSOUser(ctx, existing.ID, ev.Order)
+		err = account.PauseSSOUser(ctx, existing.ID, ev.Order)
 	case removal:
-		err = users.EndSSOUser(ctx, existing.ID, ev.Order)
+		err = account.EndSSOUser(ctx, existing.ID, ev.Order)
 	default:
 		// The admin grant comes from the `roles` claim at login and SCIM `roles`, never from
 		// this webhook. It cannot see app roles, so an admin re-proves the role at the next
 		// sign-in: their grants end here, before the profile write.
 		if existing.Role == "admin" {
-			err = users.RevokeSSOUser(ctx, existing.ID, false)
+			err = account.RevokeSSOUser(ctx, existing.ID, false)
 		}
 		if err == nil {
-			err = users.ResumeSSOUser(ctx, existing.ID, ev.Order)
+			err = account.ResumeSSOUser(ctx, existing.ID, ev.Order)
 		}
 	}
 	// ErrNotFound: something newer was applied, or the account goes with its deletion's next delivery.
@@ -130,7 +137,7 @@ func (k *KySignOnClient) apply(ctx context.Context, bound string, ev DirectoryEv
 	if err != nil || ev.Username == "" || existing.SSOProvider == "scim" {
 		return ignoreMissing(err)
 	}
-	return ignoreMissing(users.UpdateKySignOnProfile(ctx, existing.ID, ev.DisplayName, ev.Email, ev.Order.Revision))
+	return ignoreMissing(account.UpdateKySignOnProfile(ctx, existing.ID, ev.DisplayName, ev.Email, ev.Order.Revision))
 }
 
 func ignoreMissing(err error) error {

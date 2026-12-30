@@ -718,3 +718,36 @@ func TestSignInWaitsWhileTheOrgIsUnknown(t *testing.T) {
 	h.signIn(st, "nina", nil, time.Now())
 	decodeNative(t, h.exchange(st, st.verifier, st.pk))
 }
+
+// An app's sign-in is refused as a browser's is when its ID token is from before a final removal, although
+// the account is active again; a token from after it signs in.
+func TestNativeSignInFromBeforeARemoval(t *testing.T) {
+	h := newNativeHarness(t)
+	ctx := t.Context()
+	signIn := func() *httptest.ResponseRecorder {
+		st := h.start(false)
+		h.signIn(st, "alice", nil, time.Now())
+		return h.exchange(st, st.verifier, st.pk)
+	}
+	decodeNative(t, signIn())
+	alice, err := h.st.Users().GetUserBySSO(ctx, "kysignon", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := time.Now()
+	h.idp.onToken = func() {
+		h.idp.onToken = nil
+		if err := h.st.Users().BoundTo(alice.SSOIssuer).EndSSOUser(ctx, alice.ID, store.DirectoryOrder{Revision: 1 << 50, Signed: removed, Final: true}); err != nil {
+			t.Error(err)
+		}
+		if err := h.st.Users().UpdateUser(ctx, alice); err != nil {
+			t.Error(err)
+		}
+	}
+	h.idp.iat = removed
+	if w := signIn(); w.Code != http.StatusUnauthorized {
+		t.Fatalf("a token from before the removal: %d %s", w.Code, w.Body)
+	}
+	h.idp.iat = removed.Add(time.Second)
+	decodeNative(t, signIn())
+}

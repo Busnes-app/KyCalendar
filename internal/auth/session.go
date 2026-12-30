@@ -125,12 +125,13 @@ var ErrSignedOutByHand = errors.New("signed out by hand")
 // cookie: the raw token goes to the app in the exchange response. The session has the native
 // caps (store.NativeSessionTTL hard, store.NativeSessionIdleTTL idle), is dated from
 // authenticatedAt, and records mfaAt when the sign-in met the fresh-MFA contract.
-func (sm *SessionManager) IssueNativeSession(ctx context.Context, user *store.User, binding, sid string, authenticatedAt time.Time, mfaAt *time.Time, handoff *store.CalendarHandoff) (*store.Session, string, error) {
+func (sm *SessionManager) IssueNativeSession(ctx context.Context, user *store.User, binding, sid string, tokenIssuedAt, authenticatedAt time.Time, mfaAt *time.Time, handoff *store.CalendarHandoff) (*store.Session, string, error) {
 	now := sm.now().UTC()
 	rawToken := crypto.RandomHex(32)
 	sess := &store.Session{
 		TokenHash:     crypto.SHA256Hex([]byte(rawToken)),
 		Handoff:       handoff,
+		TokenIssuedAt: tokenIssuedAt,
 		UserID:        user.ID,
 		CreatedAt:     authenticatedAt.UTC(),
 		ExpiresAt:     now.Add(store.NativeSessionIdleTTL),
@@ -203,11 +204,12 @@ func (sm *SessionManager) IssueSession(ctx context.Context, w http.ResponseWrite
 // A non-empty binding must still be the stored sign-in binding and the account's when the
 // session is written (store.ErrBindingChanged otherwise).
 func (sm *SessionManager) IssueSSOSession(ctx context.Context, w http.ResponseWriter, r *http.Request, user *store.User, binding, sid string, issuedAt time.Time, unproven, exportOnly bool) (*store.Session, string, error) {
-	return sm.IssueSSOSessionWithHandoff(ctx, w, r, user, binding, sid, issuedAt, unproven, exportOnly, nil)
+	return sm.IssueSSOSessionWithHandoff(ctx, w, r, user, binding, sid, time.Time{}, issuedAt, unproven, exportOnly, nil)
 }
 
-// IssueSSOSessionWithHandoff commits the callback binding before exposing the session cookie.
-func (sm *SessionManager) IssueSSOSessionWithHandoff(ctx context.Context, w http.ResponseWriter, r *http.Request, user *store.User, binding, sid string, issuedAt time.Time, unproven, exportOnly bool, handoff *store.CalendarHandoff) (*store.Session, string, error) {
+// IssueSSOSessionWithHandoff commits the callback binding before exposing the session cookie. The directory's
+// removal of the person ends a login whose ID token is from before it: tokenIssuedAt is the token's iat.
+func (sm *SessionManager) IssueSSOSessionWithHandoff(ctx context.Context, w http.ResponseWriter, r *http.Request, user *store.User, binding, sid string, tokenIssuedAt, issuedAt time.Time, unproven, exportOnly bool, handoff *store.CalendarHandoff) (*store.Session, string, error) {
 	now := sm.now().UTC()
 	authenticatedAt := issuedAt.UTC()
 	rawToken := crypto.RandomHex(32)
@@ -229,9 +231,10 @@ func (sm *SessionManager) IssueSSOSessionWithHandoff(ctx context.Context, w http
 	}
 
 	sess := &store.Session{
-		TokenHash: tokenHash,
-		Handoff:   handoff,
-		UserID:    user.ID,
+		TokenHash:     tokenHash,
+		Handoff:       handoff,
+		TokenIssuedAt: tokenIssuedAt,
+		UserID:        user.ID,
 		// Decision #2: never persist raw IP addresses or User-Agents on active sessions.
 		UserAgent:     "",
 		IPAddress:     "",
