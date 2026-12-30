@@ -1,6 +1,6 @@
 import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
-import { calendarCrypto, wipeCalendarAccount, type ChangedMember, type ShareStep } from './calendarWasm';
+import { calendarCrypto, wipeCalendarAccount, type CalendarMember, type ChangedMember, type ShareStep } from './calendarWasm';
 import { shownText } from './calendarApi';
 import { inTime, sharedLoads, sharedMost, sharedOpenLimit, sideBySide, unless } from './sideBySide';
 import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
@@ -19,12 +19,16 @@ function base64(value: unknown): value is string {
 
 /** The server gave no answer, which says nothing about what was asked for: trying again may work. */
 class Unanswered extends Error {}
+/** The server knows nothing by that name. */
+class NotServed extends Unanswered {}
 
 async function get(path: string, signal: AbortSignal): Promise<unknown> {
   try {
     const response = await secureFetch(path, { signal, cache: 'no-store', mode: 'same-origin', redirect: 'error' });
     if (response.ok) return await response.json();
+    if (response.status === 404) throw new NotServed('Calendar key records are unavailable.');
   } catch (error) {
+    if (error instanceof NotServed) throw error;
     signal.throwIfAborted();
     throw new Unanswered('Calendar key records are unavailable.', { cause: error });
   }
@@ -163,6 +167,8 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
 export type ItemKind = 'VEVENT' | 'VTODO';
 export type PersonalCalendar = {
   id: string; name: string; components: ItemKind[]; readOnly: boolean;
+  // The name is the calendar's own, not a stand-in for one this browser can't show.
+  named?: true;
   // An outside calendar: the server refreshes it from a link and seals each version (EE15).
   subscribed?: true;
   // Set when this browser cannot open the collection's key or name; shown, never opened.
@@ -180,6 +186,10 @@ export type PersonalCalendar = {
   due?: true;
   // The newest version of its key, as its signed records say.
   keyVersion?: number;
+  // One of the user's own whose key change, or giving a member its keys, is still to be done
+  // (finishAccess). `keyDue` is the server's word that it takes no writes until the key changes.
+  unfinished?: true;
+  keyDue?: true;
   // The owner of an unreadable shared calendar, not accepted by this account yet.
   newOwner?: ChangedMember;
   snapshot: {
@@ -212,10 +222,11 @@ function keyWraps(wraps: unknown[], id: string) {
 /** Fetch members' public chains. The browser verifies them before sealing or pinning. */
 type Chains = { Bundles: string[]; Devices: string[] };
 // One load shares this cache: a member granted several calendars is fetched once.
-type ContactCache = Map<string, Promise<Chains>>;
+type ContactCache = Map<string, Promise<Chains | null>>;
 const contactFetches = 6;
 
-async function readContacts(ids: string[], signal: AbortSignal, cache: ContactCache = new Map()): Promise<Contacts> {
+/** With `goneToo`, an account the server no longer knows is left out: it gets no key. Any other failure throws. */
+async function readContacts(ids: string[], signal: AbortSignal, cache: ContactCache = new Map(), goneToo = false): Promise<Contacts> {
   for (const id of ids) if (!accountID.test(id)) throw new Error('Invalid Calendar member.');
   const contacts: Contacts = {};
   // A few at a time: parallel, without one request per member at once.
@@ -225,19 +236,24 @@ async function readContacts(ids: string[], signal: AbortSignal, cache: ContactCa
       if (!chains) {
         const base = '/api/e2ee/v1/accounts/' + encodeURIComponent(id) + '/chains/';
         chains = Promise.all([readChain(base + 'bundle', signal), readChain(base + 'device', signal)])
-          .then(([Bundles, Devices]) => ({ Bundles, Devices }));
+          .then(([Bundles, Devices]) => ({ Bundles, Devices }))
+          .catch((error) => { if (error instanceof NotServed) return null; throw error; });
         cache.set(id, chains);
       }
-      contacts[id] = await chains;
+      const found = await chains;
+      if (found) contacts[id] = found;
+      else if (!goneToo) throw new NotServed('Calendar key records are unavailable.');
     }));
   }
   return contacts;
 }
 
+/** The signed records of one of the user's own calendars, and the public chains of everybody they name. */
 async function readSharing(id: string, signal: AbortSignal, extra: string[] = [], cache?: ContactCache) {
-  const grants = await readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/grant', signal);
-  const ids = [...new Set([...await calendarCrypto.grantTargets(grants), ...extra])];
-  return { grants, contacts: await readContacts(ids, signal, cache) };
+  const path = '/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/';
+  const [chain, grants] = await Promise.all([readChain(path + 'calendar', signal), readChain(path + 'grant', signal)]);
+  const ids = [...new Set([...await calendarCrypto.grantTargets(grants, chain), ...extra])];
+  return { chain, grants, contacts: await readContacts(ids, signal, cache, true) };
 }
 
 /** Whether the server knows `account` by the address its own signed identity claims. Nobody else
@@ -297,7 +313,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
         const owner = await calendarCrypto.chainOwner(rows);
         sharing = { grants, contacts: await unless(limited, () => common((s) => readContacts([owner], s, contacts))) };
       } else {
-        [chain, sharing] = await Promise.all([readChain(path + 'calendar', signal), readSharing(id, signal, [], contacts)]);
+        ({ chain, ...sharing } = await readSharing(id, signal, [], contacts));
       }
       members = sharing.contacts;
       if (Object.keys(sharing.contacts).length > 0) {
@@ -311,12 +327,15 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       const meta = shared ? await calendarCrypto.sharedMetadata(snapshot) : undefined;
       const own = meta ? undefined : await calendarCrypto.personalMetadata(snapshot);
       // A name nobody with the right to give one vouches for isn't shown.
-      const name = shownText((meta ?? own!).name) || (shared ? 'Shared calendar' : 'Unnamed calendar');
+      const given = shownText((meta ?? own!).name);
+      const name = given || (shared ? 'Shared calendar' : 'Unnamed calendar');
       const due = calendar.rotate_required === true && calendar.role !== 'reader' || (meta ?? own!).due;
-      return { id, name, snapshot, components, keyVersion: (meta ?? own!).version,
+      return { id, name, ...(given ? { named: true as const } : {}), snapshot, components, keyVersion: (meta ?? own!).version,
         ...(typeof calendar.sync_token === 'string' ? { head: calendar.sync_token } : {}),
         readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false || due,
         ...(due ? { due: true as const } : {}),
+        ...(own && (calendar.rotate_required === true || own.unfinished) ? { unfinished: true as const } : {}),
+        ...(own && calendar.rotate_required === true ? { keyDue: true as const } : {}),
         ...(meta ? { shared: { owner: shownText(meta.owner) } } : {}), ...(calendar.subscribed === true ? { subscribed: true as const } : {}) };
     } catch (error) {
       // One collection this browser can't open (a rotation in progress, a damaged record)
@@ -444,17 +463,63 @@ export async function confirmMember(session: CalendarSession, account: string, h
 /** Another page or device of this account wrote first: read again and sign anew. */
 export class StepConflict extends Error {}
 
-/** Post signed writes in order, up to the first the server refuses. */
-export async function postSteps(session: CalendarSession, steps: ShareStep[], stopped: string) {
-  for (const step of steps) {
+/** Post signed writes in order, up to the first the server refuses. `stopped` words that, or makes the
+ * words from how many were stored before it and what the server says when a limit is reached. */
+export async function postSteps(session: CalendarSession, steps: ShareStep[], stopped: string | ((stored: number, full?: string) => string)) {
+  const words = (stored: number, full?: string) => (typeof stopped === 'string' ? full ?? stopped : stopped(stored, full));
+  for (const [stored, step] of steps.entries()) {
     await session.guard();
     const response = await secureFetch(step.path, {
       method: 'POST', signal: session.lifetime.signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
       headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': step.proof }, body: step.body,
+    }).catch((error) => {
+      session.lifetime.signal.throwIfAborted();
+      throw new Error(words(stored), { cause: error }); // it may be stored all the same
     });
-    if (response.status === 409) throw new StepConflict(stopped);
-    if (!response.ok) throw new Error(await fullMessage(response) ?? stopped);
+    if (response.status === 409) throw new StepConflict(words(stored));
+    if (!response.ok) throw new Error(words(stored, await fullMessage(response)));
   }
+}
+
+/** One of the user's own calendars as served now, for a request that signs something in it. */
+async function ownRequest(calendar: PersonalCalendar, signal: AbortSignal, extra: string[] = []) {
+  const [{ chain, grants, contacts }, pins, wraps] = await Promise.all([
+    readSharing(calendar.id, signal, extra), readPins(signal), get(api + '/wraps', signal),
+  ]);
+  if (!row(wraps) || !Array.isArray(wraps.calendar_wraps)) throw new Error('Invalid Calendar collections.');
+  return {
+    // Grants and contacts travel once, outside the calendar snapshot: the Wasm input is capped.
+    Calendar: { ...calendar.snapshot, ...keyWraps(wraps.calendar_wraps, calendar.id), Chain: chain, Grants: [], Contacts: {} },
+    Grants: grants, Pins: pins, Contacts: contacts,
+  };
+}
+
+/** Whom the user shares one of their own calendars with, by their own signed grants. */
+export async function calendarMembers(session: CalendarSession, calendar: PersonalCalendar): Promise<CalendarMember[]> {
+  await session.guard();
+  const { chain, grants, contacts } = await readSharing(calendar.id, session.lifetime.signal);
+  await session.guard();
+  return calendarCrypto.calendarMembers({ Calendar: { ID: calendar.id, Chain: chain }, Grants: grants, Contacts: contacts });
+}
+
+/** End a member's access to one of the user's own calendars ('' as the role), or lower it to viewing. The
+ * signed record goes first, so they are out at once; a calendar somebody left then gets a new key for the others. `keep` is the name the user
+ * just agreed to: a member could have sealed the one it has, so without it the calendar has none under that key. */
+export async function changeAccess(session: CalendarSession, calendar: PersonalCalendar, account: string, role: '' | 'reader', keep = '') {
+  await session.guard();
+  const request = await ownRequest(calendar, session.lifetime.signal);
+  const { steps } = await session.accessRequest({ ...request, Target: account, Role: role, Name: keep });
+  await postSteps(session, steps, (stored, full) => (stored === 0 ? full ?? 'Calendar could not confirm the change. Try again.'
+    : 'Their access was changed, but the calendar stays read-only until its new key is saved. '
+      + (full ?? 'Reload the page to finish.')));
+}
+
+/** Finish what an interrupted stop or share left open. Nobody is asked, so no name goes with a new key. */
+export async function finishAccess(session: CalendarSession, calendar: PersonalCalendar) {
+  await session.guard();
+  const request = await ownRequest(calendar, session.lifetime.signal);
+  const { steps } = await session.accessRequest({ ...request, Rotate: calendar.keyDue === true });
+  await postSteps(session, steps, 'The key change stopped before it finished.');
 }
 
 /** Who has these addresses in this organization now, and their public chains. `absent` are the addresses the
@@ -506,20 +571,13 @@ export async function shareCalendar(session: CalendarSession, calendar: Personal
   }
   if (!row(found) || typeof found.user_id !== 'string' || !accountID.test(found.user_id)) throw new Error(retry);
   const target = found.user_id;
-  const [sharing, pins, chain] = await Promise.all([
-    readSharing(calendar.id, signal, [target]), readPins(signal),
-    readChain('/api/e2ee/v1/calendars/' + encodeURIComponent(calendar.id) + '/chains/calendar', signal),
-  ]);
+  const request = await ownRequest(calendar, signal, [target]);
+  if (!request.Contacts[target]) throw new Error('No Calendar member uses that address.');
   await session.guard();
-  const result = await session.shareRequest({
-    // Grants and contacts travel once, outside the calendar snapshot: the Wasm input is capped. Only
-    // the newest key is shared, so the older ones aren't needed.
-    Calendar: { ...calendar.snapshot, Older: [], Chain: chain, Grants: [], Contacts: {} },
-    Grants: sharing.grants, Pins: pins, Contacts: sharing.contacts, Target: target, Role: role, Email: email.trim(),
-  });
+  const result = await session.shareRequest({ ...request, Target: target, Role: role, Email: email.trim() });
   if (result.mismatch) throw new Error('That address does not match this member\'s encryption identity yet. Nothing was shared.');
   if (result.blocked) return { shared: false, blocked: true, safetyNumber: result.safetyNumber ?? '', member: target, head: result.head ?? '' };
-  if (result.downgrade) throw new Error('This member can already edit. Lowering access isn\'t available yet. Nothing was changed.');
+  if (result.downgrade) throw new Error('This member can already edit. To lower their access, change it in the list. Nothing was changed.');
   if (result.full || !result.steps) throw new Error('You can share with up to 50 people from this browser. Nothing was shared.');
   await postSteps(session, result.steps, 'Sharing stopped before it finished. Try again to complete it.');
   return { shared: true, safetyNumber: result.safetyNumber };

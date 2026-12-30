@@ -2,9 +2,12 @@ import { useState } from 'react';
 import { shareCalendar, type PersonalCalendar, type ShareOutcome } from '../calendarAccount';
 import type { CalendarSession } from '../calendarSession';
 import { ConfirmKeyChange } from './ConfirmKeyChange';
+import { SharedWith } from './SharedWith';
 
-export function ShareCalendar({ calendar, session, onMembersChanged }: {
-  calendar: PersonalCalendar; session: CalendarSession; onMembersChanged?: () => void;
+/** Share a calendar of the user's own and see whom it is shared with. Without `canShare` nobody gets more
+ * access here; what was given can still be lowered or ended. */
+export function ShareCalendar({ calendar, session, canShare, onMembersChanged }: {
+  calendar: PersonalCalendar; session: CalendarSession; canShare: boolean; onMembersChanged: () => void;
 }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'reader' | 'editor'>('reader');
@@ -20,7 +23,9 @@ export function ShareCalendar({ calendar, session, onMembersChanged }: {
     setOutcome(undefined);
     setError(undefined);
     try {
-      setOutcome(await shareCalendar(session, calendar, email, role));
+      const done = await shareCalendar(session, calendar, email, role);
+      setOutcome(done);
+      if (done.shared) onMembersChanged();
     } catch (e) {
       if (!session.lifetime.signal.aborted) setError(e instanceof Error ? e.message : 'Sharing failed.');
     } finally {
@@ -28,7 +33,7 @@ export function ShareCalendar({ calendar, session, onMembersChanged }: {
     }
   }
 
-  return <form onSubmit={e => { e.preventDefault(); void submit(); }}>
+  return <div className="stack">{canShare && <form onSubmit={e => { e.preventDefault(); void submit(); }}>
     <fieldset className="card stack" disabled={busy || confirming}>
       <legend>Share “{calendar.name}”</legend>
       <label className="field">Member's email<input type="email" required maxLength={255} autoComplete="off" value={email} onChange={e => { setEmail(e.target.value); setOutcome(undefined); setError(undefined); }} /></label>
@@ -41,9 +46,10 @@ export function ShareCalendar({ calendar, session, onMembersChanged }: {
       {outcome && !outcome.shared && <>
         <p role="status">Nothing was shared.</p>
         <ConfirmKeyChange session={session} member={outcome.member} head={outcome.head} name={email} safetyNumber={outcome.safetyNumber} onBusy={setConfirming}
-          onConfirmed={async () => { onMembersChanged?.(); await submit(); }} />
+          onConfirmed={async () => { onMembersChanged(); await submit(); }} />
       </>}
       {error && <p role="alert">{error}</p>}
     </fieldset>
-  </form>;
+  </form>}
+  <SharedWith calendar={calendar} session={session} canShare={canShare} onChanged={onMembersChanged} /></div>;
 }

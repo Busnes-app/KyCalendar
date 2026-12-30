@@ -37,7 +37,8 @@ your Krotri Emergency Kit). In the web app you can:
 - take bookings through booking pages, which seal the visitor's details in their browser. Hosted
   booking stays off until a release pins KyPost's sending key.
 
-Not yet in the browser: sharing a calendar of your own (it comes with a way to stop) and group calendars.
+Not yet in the browser: sharing a calendar of your own with somebody new (one shared already can be stopped
+there) and group calendars.
 Also:
 
 - **Server-side CalDAV, app passwords and the `/mcp` endpoint were removed in every mode**

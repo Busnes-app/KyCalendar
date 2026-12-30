@@ -93,6 +93,7 @@ type e2eeAppendChainRequest struct {
 	PinsUpdate         *e2eePinsUpdateBody  `json:"pins_update,omitempty"`
 	AccountKey         *e2eeKeyVersionBody  `json:"account_key,omitempty"`
 	CalendarKey        *e2eeKeyVersionBody  `json:"calendar_key,omitempty"`
+	SealedMetadata     []byte               `json:"sealed_metadata,omitempty"`
 	GroupKey           *e2eeKeyVersionBody  `json:"group_key,omitempty"`
 	CalendarWraps      []e2eeWrapBody       `json:"calendar_wraps,omitempty"`
 	CalendarGroupWraps []e2eeWrapBody       `json:"calendar_group_wraps,omitempty"`
@@ -110,7 +111,7 @@ func (s *Server) decodeChainAppend(w http.ResponseWriter, r *http.Request, body 
 	// Org Admin authority alone cannot write content keys.
 	if s.hosted() && approvalOnly &&
 		(body.CalendarKey != nil || body.GroupKey != nil || len(body.CalendarWraps)+len(body.CalendarGroupWraps)+len(body.GroupWraps) > 0 ||
-			body.MarkCalendarRotate || body.MarkGroupRotate || len(body.Sealed) > 0 || body.AccountKeyVersion != 0) {
+			body.MarkCalendarRotate || body.MarkGroupRotate || len(body.Sealed)+len(body.SealedMetadata) > 0 || body.AccountKeyVersion != 0) {
 		s.writeError(w, http.StatusForbidden, "Unexpected content in approval")
 		return false
 	}
@@ -128,6 +129,7 @@ func buildAppendRequest(kind, scopeID, userID, deviceID string, b e2eeAppendChai
 		Record:             b.Record,
 		Sealed:             b.Sealed,
 		AccountKeyVersion:  b.AccountKeyVersion,
+		SealedMetadata:     b.SealedMetadata,
 		MarkCalendarRotate: b.MarkCalendarRotate,
 		MarkGroupRotate:    b.MarkGroupRotate,
 		ActorUserID:        userID,
@@ -1052,6 +1054,10 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 		if formerOnly && string(rec.Field("reason")) != "handover" {
 			s.auditE2EERefusal(r, caller.ID, "e2ee.share_refused", cal.ID, "former holder may only submit handover")
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Former holder may only submit handover", "code": "share_refused"})
+			return
+		}
+		if len(body.SealedMetadata) != 0 && !access.CanSealName(cal, role) { // as PUT …/metadata
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient calendar authority", "code": "forbidden"})
 			return
 		}
 		w1OK, werr := s.verifyWrapsSignedByDevice(r.Context(), org, caller.ID, devID, body.CalendarWraps)

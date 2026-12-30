@@ -201,6 +201,12 @@ export class CalendarSession {
     return calendarCrypto.shareCalendar({ ...request, Binding: this.session.proofBinding });
   }
 
+  async accessRequest(request: object) {
+    await this.guard(true);
+    if (!this.session) throw new Error('Calendar locked.');
+    return calendarCrypto.changeAccess({ ...request, Binding: this.session.proofBinding });
+  }
+
   /** An operation on an event with guests. The ones that only read don't ask for the session again. */
   async guestRequest(op: GuestOperation, snapshot: object, item: object, request: object) {
     await this.guard(op !== 'openInboxItem' && op !== 'guestPeople');

@@ -190,8 +190,11 @@ type AppendChainRequest struct {
 	// Optional atomic pins update committed with a device chain append (EE13).
 	PinsUpdate *E2EEPinsUpdate
 	// Optional key material committed atomically with the chain record.
-	AccountKey         *E2EEKeyVersion // updates account_keys (user_id, key_version, public_key)
-	CalendarKey        *E2EEKeyVersion
+	AccountKey  *E2EEKeyVersion // updates account_keys (user_id, key_version, public_key)
+	CalendarKey *E2EEKeyVersion
+	// SealedMetadata (only beside a CalendarKey that replaces another) is the calendar's name sealed
+	// again under it, stored with it: a name under a replaced key doesn't count.
+	SealedMetadata     []byte
 	GroupKey           *E2EEKeyVersion
 	CalendarWraps      []E2EECalendarWrap
 	CalendarGroupWraps []E2EECalendarGroupWrap
@@ -1538,6 +1541,20 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 			return ErrChainConflict
 		}
 	}
+	replaces := false
+	if rec.Type == contentkey.TypeChain {
+		reason := string(rec.Field("reason"))
+		replaces = reason == "rotate" || reason == "reset" || reason == "resolve"
+	}
+	if len(req.SealedMetadata) != 0 {
+		v, ok := contentkey.CalendarMetaVersion(req.SealedMetadata)
+		if !ok {
+			return ErrPlaintextRefused
+		}
+		if req.CalendarKey == nil || !replaces || v != req.CalendarKey.Version {
+			return ErrInvalidParts
+		}
+	}
 	if req.GroupKey != nil {
 		if req.ChainKind != "group" || req.GroupKey.ScopeID != req.ScopeID ||
 			req.GroupKey.Version != rec.FieldInt("version") ||
@@ -1598,9 +1615,13 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 ON CONFLICT (calendar_id, version) DO NOTHING`), req.ScopeID, req.CalendarKey.Version, req.CalendarKey.PublicKey); err != nil {
 			return err
 		}
-		reason := string(rec.Field("reason"))
-		if reason == "rotate" || reason == "reset" || reason == "resolve" {
+		if replaces {
 			if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.ScopeID, org); err != nil {
+				return err
+			}
+		}
+		if len(req.SealedMetadata) != 0 {
+			if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ? AND org_id = ?`), req.SealedMetadata, req.ScopeID, org); err != nil {
 				return err
 			}
 		}
@@ -1613,8 +1634,7 @@ ON CONFLICT (calendar_id, version) DO NOTHING`), req.ScopeID, req.CalendarKey.Ve
 ON CONFLICT (group_id, version) DO NOTHING`), req.ScopeID, req.GroupKey.Version, req.GroupKey.PublicKey); err != nil {
 			return err
 		}
-		reason := string(rec.Field("reason"))
-		if reason == "rotate" || reason == "reset" || reason == "resolve" {
+		if replaces {
 			if _, err := tx.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.ScopeID, org); err != nil {
 				return err
 			}

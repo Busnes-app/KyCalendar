@@ -209,7 +209,7 @@ func TestShareCalendarWithMember(t *testing.T) {
 		t.Fatal("the wrap to bob opened with another account key")
 	}
 
-	if ids, err := grantTargets([][]byte{mustJSON(t, [][]byte{grantRec})}); err != nil || ids != "bob" {
+	if ids, err := grantTargets([][]byte{mustJSON(t, [][]byte{grantRec}), []byte("[]")}); err != nil || ids != "bob" {
 		t.Fatalf("grant targets: %v %v", ids, err)
 	}
 	// A retry after a partial commit signs only what is missing.

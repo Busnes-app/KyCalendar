@@ -124,7 +124,7 @@ func personalMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"name": name, "due": collection.Due, "version": float64(collection.Key.Version())}, nil
+	return map[string]any{"name": name, "due": collection.Due, "unfinished": collection.Due || collection.Waiting, "version": float64(collection.Key.Version())}, nil
 }
 
 // sharedMetadata opens a calendar somebody else shares with this account: its name, and the

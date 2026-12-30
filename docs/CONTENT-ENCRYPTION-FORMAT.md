@@ -314,7 +314,12 @@ The parts of one entry must be one hand's, else it stays closed: in the order of
 never goes down, and a calendar-key part that is not the holder's word (under a Rule 2 version, or late, see
 below) never stands beside one that is. Whoever lost access keeps the older keys, and could otherwise add to
 an entry in the holder's name. A Rule 2 version never vouches for the calendar's name either: the
-calendar then opens without one. The description that marks a subscription counts only while every record of the
+calendar then opens without one. The same holds for a name under a superseded version. The owner's
+client seals a name under the new key in the same upload: the one the calendar has only while every record of
+its key chain lists the owner alone as holder, since anybody else who was given a key could have sealed it;
+otherwise only a name the owner confirmed for this change. Without one the calendar has no name until its owner
+gives it one. The server takes a personal calendar's name from its owner alone, whatever role somebody else
+holds; a group's calendar takes it from its managers. The description that marks a subscription counts only while every record of the
 calendar's key chain lists its owner alone as holder, and a rename doesn't carry it on otherwise.
 
 **The newest key only.** The server refuses a write with a part under a calendar key that is not the

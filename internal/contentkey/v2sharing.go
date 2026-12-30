@@ -1097,6 +1097,51 @@ func AccountLacksVersions(kc *KeyChain, targetAccount string, acct *Account, pre
 	return lacks
 }
 
+// UnwrappedVersions returns the sorted versions no accepted record wraps to account's current
+// account key, from the signed chain alone: what a sharer that never sees the account's own wrap
+// rows still has to give it.
+func (kc *KeyChain) UnwrappedVersions(account string, bundles *BundleChain) []uint64 {
+	head, ok := bundles.Head()
+	if !ok {
+		return nil
+	}
+	has := map[uint64]bool{}
+	for _, r := range kc.Accepted {
+		// A record's holder entry names the bundle its own wraps were made for.
+		current := slices.ContainsFunc(holderEntries(r), func(h holderEntry) bool {
+			if h.kind != "account" || h.id != account || h.pending || len(h.head) != 32 {
+				return false
+			}
+			b, ok := bundles.Accepted[[32]byte(h.head)]
+			return ok && b.FieldInt("account key version") == head.FieldInt("account key version") &&
+				bytes.Equal(b.Field("account public key"), head.Field("account public key"))
+		})
+		if !current {
+			continue
+		}
+		wraps, _ := decList(r.Field("wrap list"))
+		for _, w := range wraps {
+			t, err := unbind(w, 4)
+			if err != nil || len(t[3]) != 32 {
+				continue
+			}
+			for _, b := range kc.Wraps[[32]byte(t[3])] {
+				if b.TargetKind == "account" && b.TargetID == account {
+					has[b.Version] = true
+				}
+			}
+		}
+	}
+	var lacks []uint64
+	for v := range kc.Versions {
+		if !has[v] {
+			lacks = append(lacks, v)
+		}
+	}
+	slices.Sort(lacks)
+	return lacks
+}
+
 // GroupLacksVersions returns the sorted calendar key versions in calChain that groupID lacks
 // (Sharing step 3, round 16 Opus N4): a group lacks a calendar key version unless it holds a
 // verified calendar-group wrap to a group key version for which at least one current member

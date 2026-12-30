@@ -36,7 +36,8 @@ func (w *p6World) opens(c, owner *p4Client, calID string, others ...*p4Client) *
 			w.t.Fatal("opened with an earlier key as the newest")
 		}
 	}
-	if name, _, err := col.Metadata(); err != nil || name == "" || col.Owner != owner.user.ID {
+	v, _ := contentkey.CalendarMetaVersion(row.Metadata)
+	if name, err := col.Name(); err != nil || (name != "") != (v == uint64(col.Key.Version())) || col.Owner != owner.user.ID {
 		w.t.Fatalf("name %q of %s's calendar: %v", name, col.Owner, err)
 	}
 	return col
@@ -217,7 +218,7 @@ func sealEvent(t *testing.T, org string, key *contentkey.CalendarKey, uid, title
 	return skel, sealed
 }
 
-// rotate gives calID a new key made by c.
+// rotate gives calID a new key made by c, and its name again under it if c is who names it.
 func (w *p6World) rotate(c, owner *p4Client, calID string) *contentkey.CalendarKey {
 	w.t.Helper()
 	gc := c.fetchGrants(calID, owner.user.ID, nil, nil, w.dir)
@@ -226,7 +227,13 @@ func (w *p6World) rotate(c, owner *p4Client, calID string) *contentkey.CalendarK
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if res := c.postCalPlan(calID, plan); res.StatusCode != http.StatusCreated {
+	var name []byte
+	if c == owner {
+		if name, err = plan.CalendarKey.SealCalendarMeta(string(w.env.org), "Work", ""); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	if res := c.postCalPlan(calID, plan, name...); res.StatusCode != http.StatusCreated {
 		w.t.Fatalf("rotate: %d", res.StatusCode)
 	}
 	return plan.CalendarKey
@@ -497,18 +504,20 @@ func TestEntriesUnderEarlierKeysOpen(t *testing.T) {
 	}
 	w.reads(col, first, "First", "bring the form", true)
 	closed(col, "an entry under a key that isn't there", third)
-	// The marker of an outside calendar means nothing once somebody else held a key, whichever it is under.
+	// A name under a replaced key, which a former member may hold, doesn't count, nor does its marker. The
+	// marker means nothing under the newest either once somebody else held a key.
 	for _, key := range []*contentkey.CalendarKey{v1, v2, v4} {
 		row := named(key, "Work", clientcore.FeedMarker)
-		if older := row.ForName().Older; len(row.Older) != 3 || (len(older) == 1) != (key != v4) || len(older) > 1 {
-			t.Fatalf("key %d: %d of %d older wraps for the name", key.Version(), len(older), len(row.Older))
+		want := ""
+		if key == v4 {
+			want = "Work"
 		}
 		for _, row := range []clientcore.CollectionSnapshot{row, row.ForName()} {
 			col, err := w.openRow(w.alice, row)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if name, err := col.Name(); err != nil || name != "Work" || col.Feed() {
+			if name, err := col.Name(); err != nil || name != want || col.Feed() {
 				t.Fatalf("key %d: name %q, feed %v: %v", key.Version(), name, col.Feed(), err)
 			}
 			renamed(col)

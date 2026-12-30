@@ -78,3 +78,18 @@ func TestCanEditEventsRefusesReadOnlyCalendars(t *testing.T) {
 		t.Error("a reader edits events")
 	}
 }
+
+func TestOnlyTheOwnerNamesAPersonalCalendar(t *testing.T) {
+	for _, c := range []struct {
+		kind string
+		role access.Role
+		want bool
+	}{
+		{"user", access.Owner, true}, {"user", access.Manager, false}, {"user", access.Editor, false},
+		{"group", access.Manager, true}, {"group", access.Editor, false}, {"", access.Manager, false},
+	} {
+		if got := access.CanSealName(&store.Calendar{OwnerKind: c.kind}, c.role); got != c.want {
+			t.Errorf("%q calendar, role %v: %t", c.kind, c.role, got)
+		}
+	}
+}
