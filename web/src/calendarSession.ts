@@ -61,6 +61,7 @@ export async function dropEndedKey(kept: CachedKek) {
 }
 
 /** What a write sends beside its method and path. */
+export type SignedMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type SignedWrite = { body?: string; query?: string; ifMatch?: string; ifNoneMatch?: string };
 
 // A single document owns the Wasm instance. Aborting its lifetime also fences
@@ -220,9 +221,9 @@ export class CalendarSession {
     return calendarCrypto.guests(op, snapshot, item, { ...request, Binding: this.session.proofBinding, ...(this.mailCell ? { Cell: this.mailCell } : {}) });
   }
 
-  /** A device proof of one whole sealed object or metadata write: `path` decoded, as the server reads
-   * it, and the rest exactly as it is sent. */
-  async writeProof(method: 'PUT' | 'DELETE', path: string, { body = '', query = '', ifMatch = '', ifNoneMatch = '' }: SignedWrite) {
+  /** A device proof of one whole write, of a sealed object, its calendar's name, an inbox message or an outside calendar: `path` decoded,
+   * as the server reads it, and the rest exactly as it is sent. */
+  async writeProof(method: SignedMethod, path: string, { body = '', query = '', ifMatch = '', ifNoneMatch = '' }: SignedWrite = {}) {
     await this.guard(true);
     if (!this.session) throw new Error('Calendar locked.');
     return calendarCrypto.writeProof({ Method: method, Path: path, Query: query, IfMatch: ifMatch, IfNoneMatch: ifNoneMatch,

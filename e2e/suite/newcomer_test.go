@@ -1,7 +1,7 @@
 package suite
 
 import (
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -35,7 +35,7 @@ func TestNewcomer(t *testing.T) {
 	s.buildBrowser(t)
 	s.startCalendarWeb(t)
 	admin := s.secondAdmin(t, sink)
-	s.startDrive(t, admin, billing) // for no org yet: the new one is made with it
+	s.startDrive(t, admin, billing, nil) // for no org yet: the new one is made with it
 	withVault := s.startVault(t, admin)
 	withBilling := s.startBilling(t)
 
@@ -75,14 +75,15 @@ func (s *suite) newcomers(t *testing.T, billing, portal platform, withBilling, w
 		"apps": appsOn(apps...), "billing_ref": "e2e-try-" + random(4), "revision": 1,
 		"onboarding_grant_hash": hex.EncodeToString(sum[:]), "onboarding_deadline": time.Now().Add(25 * time.Minute).Unix()})
 	orgID := str(t, made, "id")
-	s.appsKnow(t, orgID, 1)
+	s.appsKnow(t, orgID)
 
 	run := s.newcomerScript(t, first, second, append(more, "NEWCOMER_START="+issuer+"/onboarding#grant="+grant)...)
 	run("first")
+	s.peopleArrived(t, orgID, 1)
 	portal.holder = s.portalToken(s.newcomer(t, "first", mailbox))
 	portal.must(201, "POST", "/orgs/"+orgID+"/members", map[string]any{"email": second + "@people.e2e.test", "name": "Try second", "mailbox_address": second + "@" + suiteMail})
-	s.appsKnow(t, orgID, 2)
 	run("second")
+	s.peopleArrived(t, orgID, 2)
 	run("together")
 	run("again")
 	notRun(t, "the trial page and the members page: no billing service in this install")
@@ -163,23 +164,26 @@ func (s *suite) newcomerScript(t *testing.T, first, second string, more ...strin
 	}
 }
 
-// appsKnow has each app hear of the org and of its people now, not at its next poll.
-func (s *suite) appsKnow(t *testing.T, org string, people int) {
+// appsKnow has each app hear of the org now, not at its next poll. Nobody in it is active yet: KyIdentity
+// tells the apps of its people as each finishes signing up (peopleArrived).
+func (s *suite) appsKnow(t *testing.T, org string) {
 	t.Helper()
 	s.restartServices("kymessages", "kypost", "kynotes")
 	waitUntil(t, 60*time.Second, "KyPost and KyNotes hold the new org", func() bool {
 		return s.sql("kypost", "SELECT count(*) FROM kypost_tenancy.orgs WHERE id = '"+org+"' AND status = 'active'") == "1" &&
 			s.sql("kynotes", "SELECT count(*) FROM orgs WHERE id = '"+org+"' AND status = 'active' AND enabled = 1") == "1"
 	})
-	for _, system := range s.systems {
-		s.staff.admin(s.adminPass, 200, "POST", issuer+"/api/admin/systems/"+system+"/resync", nil)
-	}
-	waitUntil(t, 60*time.Second, "KyPost has the new org's people", func() bool {
-		return s.sql("kypost", "SELECT count(*) >= "+strconv.Itoa(people)+" FROM kypost_tenancy.user_orgs WHERE org_id = '"+org+"'") == "t"
-	})
 	waitUntil(t, 120*time.Second, "KyDrive and KyNotes have storage for the new org", func() bool {
 		return s.sql("kydrive", "SELECT count(*) FROM drive_orgs WHERE id = '"+org+"' AND enabled = 1 AND grant_ceiling IS NOT NULL AND grant_expires > EXTRACT(EPOCH FROM now())::bigint") == "1" &&
 			s.sql("kynotes", "SELECT count(*) FROM org_pool WHERE org_id = '"+org+"' AND granted_at > 0") == "1"
+	})
+}
+
+// peopleArrived expects exactly so many of the org's people at KyPost, from KyIdentity's own messages.
+func (s *suite) peopleArrived(t *testing.T, org string, people int) {
+	t.Helper()
+	waitUntil(t, 60*time.Second, "KyPost has the new org's people: "+strconv.Itoa(people), func() bool {
+		return s.sql("kypost", "SELECT count(*) FROM kypost_tenancy.user_orgs WHERE org_id = '"+org+"'") == strconv.Itoa(people)
 	})
 }
 
@@ -205,10 +209,11 @@ func (s *suite) newcomer(t *testing.T, key, email string) *browser {
 		t.Fatal("the passkey can't be read")
 	}
 	private, err := x509.ParsePKCS8PrivateKey(der)
-	if err != nil {
+	signer, ok := private.(crypto.Signer)
+	if err != nil || !ok {
 		t.Fatal("the passkey can't be read")
 	}
-	s.passkeys[email] = &passkey{id: id, key: private.(*ecdsa.PrivateKey), count: p.Count + 5000}
+	s.passkeys[email] = &passkey{id: id, key: signer, count: p.Count + 5000}
 	b := s.browser()
 	b.signIn(email, p.Password)
 	return b

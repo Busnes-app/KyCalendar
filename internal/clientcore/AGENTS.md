@@ -86,7 +86,13 @@ the formats and their checks.
   - The caller names a new entry (`plainUID`: printable ASCII that iCalendar doesn't escape), so a retry can't make a second one.
   - A task's parent is refused: checking it takes the whole list.
   - A subscribed calendar isn't refused here; the server refuses the write. An adapter that offers writing checks `Feed()` first.
+  - `PhoneRefusal` is the phone's narrower rule, the server's own (`phone_writer_scope`) seen from the client: the account's calendar that
+    nobody else ever held, and no subscription; metadata that doesn't open could hide the mark of one and refuses with `failed`.
+    `PhoneEntryRefusal` is its rule for an entry: no meeting and no mark of one, also the
+    holder's own.
   - A calendar opened from kept keys seals as one opened at a sign-in does (`TestSealingFromEitherSide`, `TestSealingNeedsAWritableCalendar`).
+- A phone's own key (`writer.go`): `UnlockedAccount.RegisterWriter` vouches for it with the payload's web signer and keeps nothing of
+  the payload; `NewWriteProof` covers one request. Both give the bytes to sign first and what the server takes after. Only `mobile` calls them.
 - Kept keys (`kept.go`): `UnlockedAccount.Keep` makes two versioned binary records from which `OpenKept` opens calendars after a
   restart, without the payload: the keys, and a floor (organisation, account, identity, the heads of the three account chains and of
   each calendar's key chain). The app reads neither.

@@ -391,7 +391,9 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   }
 
   async function drop(id: string) {
-    const response = await request('/api/e2ee/v1/accounts/me/inbox/' + segment(id), { method: 'DELETE' });
+    const path = '/api/e2ee/v1/accounts/me/inbox/';
+    const proof = await session.writeProof('DELETE', path + id);
+    const response = await request(path + segment(id), { method: 'DELETE', headers: { 'X-Ky-Device-Proof': proof } });
     if (!response.ok && response.status !== 404) throw new Error(UNCLEAR);
   }
 

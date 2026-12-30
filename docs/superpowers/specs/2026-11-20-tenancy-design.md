@@ -1,7 +1,7 @@
 # Tenancy: single-tenant and multi-tenant (SaaS), KyCalendar design
 
 Date: 2026-11-20. Status: implementation in progress. Step 6's startup requirements, D1 recording,
-the staff bootstrap, cells and backup copies to object storage are built (2026-11-24); hosted startup
+the staff bootstrap and cells are built (2026-11-24); hosted startup
 stays refused at its last gate (`multiTenantStartup`, `internal/config/config.go`) until the
 end-to-end run with KyIdentity, KyPost and KyMessages passes.
 As-built audit against `origin/main` at `03ee886` (2026-11-23): schema and isolation (1–2), identity
@@ -9,7 +9,7 @@ and peers (3), lifecycle/quota/export/scheduling/groups/freshness (4a–g, 4j), 
 reconciliation, staff routes (5), and 4i's handover/revocation are merged through `d44eca3`.
 This phase adds 4h's shared-database report state and write admission. Remaining: 4i's
 slug-collision decision (question 12), the 4h transport/worker and operator CLI integration,
-object-store backup wiring (D15), content encryption after CE1, and hosted startup plus two-replica
+content encryption after CE1, and hosted startup plus two-replica
 and suite acceptance (6). KyIdentity's pool contract is now published in its tenancy spec at
 `95305c4` ("POST /api/suite/storage"); ky-primitives `b1501fc` has no storage-report client yet.
 Those dependencies do not block the local lifecycle work here.
@@ -69,7 +69,7 @@ as **T**). "Unverified" marks a claim this spec did not check in code.
 | D12 | A `deleted` org is purged by the elected worker in short, resumable batches behind a fail-closed audit row (Lifecycle, Deleted). It is never one transaction, which would hold `calendar-total` and block every other org's writes. Its `orgs` mirror row stays as a tombstone, so a late token or peer message naming it is refused. | Downstream contract 5. T keeps the same tombstone rule for its own `orgs` rows. |
 | D13 | **KyCalendar has no per-plan or per-kind rule.** It never reads an org's plan, kind (`person`, `household`, `business`) or seat cap. A Business org of N seats runs on exactly the rules a Personal org of 1 does; size changes only how many accounts and rows it has. Seats are enforced by KyIdentity when it adds a member (T "Entitlements"); KyCalendar never refuses an account for its org's size. | Owner decision 2026-11-23 puts every plan on one install. A rule keyed on a plan would drift from KyIdentity's plans and need a release for each plan change. Every rule written with households in mind is checked against a Business org of N seats below (Plans and org size). |
 | D14 | **One storage pool per org, across apps, held by KyIdentity.** KyCalendar counts `orgUsed` (objects, pending outbox bodies, cancellation reservations and pending cancellation growth), reports it to `POST /api/suite/storage`, and stores the returned reserved-byte `ceiling_bytes` plus expiry in the shared `orgs` row. A growing write must fit both D11 and the last grant, checked inside its own `calendar-total` transaction. A shrink, delete or move adds no usage and always passes this pool check. The report sequence comes from the shared database. Expiry is the database time the report snapshot was prepared plus `ttl_seconds` (at most 900), never receipt time. A grant KyIdentity did not renew is still spent, up to its ceiling, until 24 hours after its report was sent (owner decision 2026-12-22); any answer replaces it at once. A stale sequence fences reporting until an operator advances it; no automatic jump to KyIdentity's sequence is allowed. | Authoritative contract: KyIdentity tenancy spec at `95305c4`, "POST /api/suite/storage" and "The check an app makes". This supersedes the earlier pool-minus-other-apps calculation: a grant reserves capacity, so another app cannot concurrently spend it. Plan sizes are KyIdentity's; KyCalendar reads no plan. Before the first report, D11 alone applies for 15 minutes from `pool_since` (migration/first mirror insert); a poll never resets that date. Once reporting begins, growth needs a grant, answered within the last 24 hours. Default/staff orgs and single-tenant installs have no pool check. Files linked from KyDrive count there, and metadata is outside `orgUsed`. Content-encryption accounting must be extended when sealed copies are written. |
-| D15 | **Multi-tenant mode keeps no file on a disk volume** (owner decision 2026-11-23, `Busnes-app/ky-launch#4`: object storage only in multi-tenant mode, with no disk-volume fallback). Every byte of content is already a PostgreSQL row (D14 lists them), so `KY_DATA_DIR` holds only these, each handled here: **(1)** `encryption.key`: `KY_ENCRYPTION_KEY` is required, and the fallback to a file in `KY_DATA_DIR` (`internal/config/config.go:235-243`) is a startup error. **(2)** `initial-admin-password`: on an empty database `KY_ADMIN_PASSWORD` is required (`cmd/server/bootstrap.go:33`), and no password is generated into a file. **(3)** `recovery.pub`: rebuilt from the sealed record in the database at every start (`SyncRecoveryKey`, `internal/backup/recoverykey.go:207`), so it is a cache. **(4)** The backup scratch directory (`internal/backup/scratch.go`): emptied at the end of every run. **(5)** The backup's local copies (`KYCALENDAR_BACKUP_KEEP`): written to object storage through the ky-primitives S3 type, under `platform/backups/`, never to `KY_DATA_DIR`. Startup in multi-tenant mode refuses without the object storage settings. | A replica's disk can be lost with the host (D2: replicas across hosts), so state there either is rebuilt from the database or lives in object storage. Single-tenant installs keep their volume and every file on it, unchanged. |
+| D15 | **Multi-tenant mode keeps no file on a disk volume** (owner decision 2026-11-23, `Busnes-app/ky-launch#4`: object storage only in multi-tenant mode, with no disk-volume fallback). Every byte of content is already a PostgreSQL row (D14 lists them), so `KY_DATA_DIR` holds only these, each handled here: **(1)** `encryption.key`: `KY_ENCRYPTION_KEY` is required, and the fallback to a file in `KY_DATA_DIR` (`internal/config/config.go:235-243`) is a startup error. **(2)** `initial-admin-password`: on an empty database `KY_ADMIN_PASSWORD` is required (`cmd/server/bootstrap.go:33`), and no password is generated into a file. **(3)** `recovery.pub`: rebuilt from the sealed record in the database at every start (`SyncRecoveryKey`, `internal/backup/recoverykey.go:207`), so it is a cache. **(4)** The backup scratch directory (`internal/backup/scratch.go`): emptied at the end of every run. **(5)** The backup's local copies (`KYCALENDAR_BACKUP_KEEP`). (3) to (5) arise only in a single-tenant install: a multi-tenant server makes no capsule at all (`backup.Refused`, since 2026-12-29), the hosting operator backs up the database and object storage, and a pairing, key or schedule already stored does nothing. Object storage holds the restore marks. Startup in multi-tenant mode refuses without the object storage settings. | A replica's disk can be lost with the host (D2: replicas across hosts), so state there either is rebuilt from the database or lives in object storage. Single-tenant installs keep their volume and every file on it, unchanged. |
 | D16 | **Delete everything hands shared calendars over** (owner decision 2026-11-23: shared content passes to the longest-standing admin, then an editor, then any member). When `user.erased` deletes an account (`internal/api/tenant_directory.go:133`), each calendar it owns (`owner_kind = 'user'`) that a grant shares with another active account of the same org passes to one of them, in the same transaction as the deletion: the longest-standing account whose highest role on the calendar, across its groups' grants, is `manager` (earliest `users.created_at`, then ID), else the longest-standing `editor`, else the longest-standing `reader`. Only `owner_id` changes. The grants, objects, sync history and ETags stay, so every member's clients keep syncing with no change. Each handover is audited `calendar.owner_transferred` with the calendar and both account IDs. A calendar nobody else can read is deleted, as today. Group calendars already belong to their group and are untouched. Nothing other accounts wrote is deleted: copies of the erased person's invitations in other calendars, and their replies, stay. The handover never fails for the new owner's calendar cap (`KY_CALENDAR_MAX_CALENDARS_PER_USER`) or quota, since it moves bytes within one org and adds none. | Deleting a calendar other people use would delete their data with the leaver's. A manager already runs the calendar, so they get it first. With content encryption on (content encryption spec, E13), the new owner reads it through the key they already hold. A calendar whose key no other holder has yet keeps only its times. |
 | D17 | **No automatic version pruning at launch** (owner decision 2026-11-23). KyCalendar keeps no object versions: a write replaces the object's one row. Its pruning jobs remove expired records, never a version of content: sync history past its window (`PruneChanges`, `internal/store/calendars.go:579`), task completion history (`PruneTasks`), delivered outbox rows, ended bookings and old audit rows. They stay as they are, and nothing in this spec adds a version or a pruning job. | The decision is suite-wide. For KyCalendar it confirms the current behaviour. |
 
@@ -544,9 +544,10 @@ state only to the account's own holder, as T owner answer 4 does.
     hosted mailboxes as aligned is unverified (open question 6).
 - **Free/busy** answers every address outside the caller's org like a stranger's (L5, L6), so
   it reveals nothing about another org's accounts, or whether an address is a customer.
-- **Scheduling switch**: until the device gate passes, launch deployments pin
-  `KYCALENDAR_SCHEDULING=false` (`AGENTS.md:323`). With scheduling off, nothing is delivered
-  internally or by mail, so nothing crosses orgs at all.
+- **Scheduling switch**: the device gate (real calendar apps over CalDAV) does not apply to hosted,
+  which offers no CalDAV, so it is no reason to keep `KYCALENDAR_SCHEDULING=false` there (decided
+  30 Dec 2026). It stays for self-hosted. With scheduling off, nothing is delivered internally or
+  by mail, so nothing crosses orgs at all.
 
 ### Public and subscription links
 
@@ -761,7 +762,8 @@ collision also refuses the erasure rather than renaming or dropping a calendar. 
 case while retaining D16's "only owner_id changes" needs question 12 answered before hosted
 acceptance; this implementation does not waive that gate.
 
-**Restore:** a capsule is the whole install (`internal/backup/payload.go:45-143`), so a restore
+**Restore:** a multi-tenant server makes no capsule (D15); this is for one made before 2026-12-29, and
+the reset is the same after PostgreSQL's own backup (below). A capsule is the whole install (`internal/backup/payload.go:45-143`), so a restore
 can bring back an org deleted or suspended since the capsule was made. In multi-tenant mode
 `ResetAfterRestore` (`internal/store/sqlstore.go:81-131`) also sets every customer org's mirror row
 to `stale`, apart from tombstones, and its revision and `seen_at` to 0, in the same transaction as the rest of
@@ -945,20 +947,48 @@ This phase preserves the existing first-report grace rule and the in-flight admi
 expiring (within two minutes), or partial grants and changed demand, but skips recently
 reconciled orgs whose demand was met. A newer org revision marks a refresh. The five-second
 path for marked and ambiguous reports is unchanged. A stable, unmarked org is reconciled at
-four minutes of snapshot age, so changes not marked on the write path (such as releasing a
-completed scheduling message's bytes) reach the next snapshot within five minutes under normal
+ten minutes of snapshot age, so changes not marked on the write path (such as releasing a
+completed scheduling message's bytes) reach the next snapshot within eleven minutes under normal
 operation. This may delay releasing unneeded storage to other apps; it does not extend a grant,
 change charge calculation, or relax admission. The reporter selects only customers in the
 configured cells and defers reports while restore erasures are pending.
 
-**Still unbuilt/unchecked:** failed-write demand signalling beyond the base requested headroom,
-reservation fairness, renewal refusal latency, backlog/batch scale and real suite recovery.
-These remain explicit startup/acceptance prerequisites; neither scheduled reporting nor early
-renewal proves hosted readiness. No claim of completed 4h
-or hosted rollout follows from the scheduled reporting integration. The
-methods remain behind the existing multi startup gate until those phases and phase 6 acceptance
-are complete. `TestStorage*` covers the local contract on both databases and two independent
-PostgreSQL replicas. Snapshot/copy preserve the new columns through existing catalog-driven code.
+**Demand after a refused save.** The refusal itself records nothing. An org whose grant is used up
+was marked by the save that passed half of it, so the five-second pass asks for more than the
+64 MiB at rest. An org that got only part of what it asked for is due in every minute pass until
+KyIdentity grants the whole amount. Either way the same save passes once there is room
+(`TestARefusedSaveAsksForMoreRoom`). Two full orgs saving at the same moment ask in one pass, and
+each gets the room of its own pool (`TestTwoOrgsAskingAtOnceGetTheirOwnRoom`). A refresh of a
+subscribed calendar is the one save that could be larger than that room, so it is limited to 48 MiB
+as stored (`store.MaxSealedSubscription`).
+
+**Measured (29 Dec 2026).** Apple M5, PostgreSQL 18 on the same machine with `fsync` on, a
+KyIdentity double that answers at once. `TestStorageBacklogMeasure` and `TestStorageRefusalMeasure`
+(`internal/api/storage_measure_internal_test.go`) repeat it; both are skipped unless asked for.
+
+- *Backlog.* KyIdentity was away for two hours and every org is due. One full pass, in batches of
+  200, renews them all while one person keeps saving:
+
+  | Round trip to the database | 2,000 orgs | 10,000 orgs | Slowest save meanwhile |
+  |---|---|---|---|
+  | local | 0.2 s | 0.9 s | 38 ms |
+  | 0.4 ms more | 0.8 s | 3.5 s | 42 ms |
+  | 2.7 ms more | 3.3 s | 17 s | 205 ms |
+
+  Up to a minute passes before the pass starts, and KyIdentity's own time for each batch comes on
+  top. No save was refused.
+- *Renewal refused.* KyIdentity answers with no room. The answer applies at once. What the org can
+  still store is the flight reservation, at most 16 MiB: ten orgs writing as fast as they could used
+  it up within 0.35 s, and every further save got `507`. A quiet org is asked for its renewal within
+  eleven minutes (`storageReconcileAge` and one pass), so a decision at KyIdentity takes that long
+  to arrive, unless it comes with a new revision of the org.
+- *No answer at all.* Saves go on for 24 hours after the last answered report and then get `503`, to
+  the second.
+- Reading went on in both cases: all of about 5,800 reads were answered.
+
+Not covered here: KyIdentity's own time under such a backlog, and a recovery of the whole suite.
+`TestStorage*` covers the local contract on both databases and two independent PostgreSQL replicas.
+Snapshot/copy preserve the new columns through existing catalog-driven code.
 
 ## Downstream contract (T "Tokens and suite contracts"), KyCalendar's half
 
@@ -995,7 +1025,7 @@ home region with a finer slug; every org lives in one. KyCalendar's part of C1�
   checks each credential type; `TestCellsDecideWhichOrgsServe` checks the mirror and the move.
 - **Object storage prefix.** The first multi-tenant start records the first of `KY_CELLS` as the
   install's storage cell (`tenancy_storage_cell`); later starts refuse a `KY_CELLS` without it.
-  Every object key is under `<KYCALENDAR_S3_PREFIX>/cells/<storage cell>/` (prefix default `kycalendar`; backup copies: `kycalendar/cells/<cell>/platform/backups/`),
+  Every object key is under `<KYCALENDAR_S3_PREFIX>/cells/<storage cell>/` (prefix default `kycalendar`; restore marks: `kycalendar/cells/<cell>/platform/restore/`),
   so deployments sharing a bucket never list or prune each other's keys, and adding or reordering
   cells never moves them.
 - **Not built:** the check of `KY_CELLS` against KyIdentity's region map for KyCalendar. KyCalendar
@@ -1107,11 +1137,9 @@ refused at startup until PR 6. Until then multi-tenant code runs only in tests.
    - Tests: the authorization matrix with staff personas in multi-tenant mode, every off route
      `404`, and the existing browser admin flows in single-tenant (`AGENTS.md:281`).
 6. **Enable multi-tenant mode.** Startup accepts `multi` with its requirements (D1, D2, D15,
-   `KYCALENDAR_STAFF_ORG_ID`). D15's backup copies to object storage are built
-   (`internal/backup/objects.go`, ky-primitives `s3` at `b5f5853`): `platform/backups/` in the
-   `KYCALENDAR_S3_*` bucket, pruned to `KYCALENDAR_BACKUP_KEEP` with every old version erased. A test starts multi-tenant mode without `KY_ENCRYPTION_KEY`, without
-   `KY_ADMIN_PASSWORD` on an empty database, and without object storage, and each refuses to start. A backup run writes its local copy to object storage and
-   nothing under `KY_DATA_DIR` survives it. `ensureOrgs` must insert the staff org `active` and `enabled` (Org
+   `KYCALENDAR_STAFF_ORG_ID`). A multi-tenant
+   server makes no backup of its own (D15). A test starts multi-tenant mode without `KY_ENCRYPTION_KEY`, without
+   `KY_ADMIN_PASSWORD` on an empty database, and without object storage, and each refuses to start. `ensureOrgs` must insert the staff org `active` and `enabled` (Org
    model, step 1): since PR 4b every accepted staff credential reads
    that row, and no poll ever writes it. A test starts a fresh multi-tenant install, checks the
    bootstrap record and verifies that password sign-in is refused (30 November update). Startup
@@ -1155,8 +1183,8 @@ refused at startup until PR 6. Until then multi-tenant code runs only in tests.
   colleagues' calendars, as on a single-tenant install today. It never reaches another org.
 - **Shared pair secrets.** A compromised KyPost or KyMessages can speak for any account in any org,
   since D10's `org_id` is only as honest as the peer. All peers are platform-run.
-- **Backups hold deleted orgs** until the capsules and local copies (object storage in multi-tenant mode, D15) age out (`KYCALENDAR_BACKUP_KEEP`,
-  `internal/config/config.go:257`, plus KyRecovery's own retention, unverified). A restore rolls
+- **Backups hold deleted orgs** until the operator's database and object storage backups age out
+  (single-tenant: capsules and local copies, `KYCALENDAR_BACKUP_KEEP`, plus KyRecovery's own retention). A restore rolls
   back every org, then re-purges deleted ones.
 - **Mirror lag.** A suspension reaches KyCalendar's DAV and MCP tokens within one poll, about 60 s.
   T's back-channel logout makes KyCalendar read the status sooner.

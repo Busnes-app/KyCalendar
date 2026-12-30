@@ -124,6 +124,62 @@ func TestPhoneWriterRoleInTheWrite(t *testing.T) {
 	}
 }
 
+// An owner who is erased leaves a calendar a group has to a member of it: what their phone had under way is
+// a stranger's by then.
+func TestPhoneWriteOfAnErasedOwner(t *testing.T) {
+	w := newP6World(t)
+	mid := &midWriteStore{Store: w.st}
+	w.srv = api.NewServer(w.env.cfg, mid)
+	t.Cleanup(w.srv.Close)
+	w.env.srv = w.srv
+	if err := w.st.Groups().CreateGroup(w.ctx, &store.Group{ID: "grp-heirs", DisplayName: "Heirs", OrgID: w.env.org}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.st.Org(w.env.org).AddGroupMember(w.ctx, "grp-heirs", w.bob.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i, what := range []string{"create", "change", "delete"} {
+		t.Run(what, func(t *testing.T) {
+			carol := w.env.enrollHosted(isolationUser(t, w.st, fmt.Sprintf("carol%d", i), "user", w.env.org))
+			phone := w.newPhone(carol, 0)
+			phone.mustRegister()
+			calID := fmt.Sprintf("5b0c1d5e-7a35-4c1b-9d53-2f6a1e0c6b%02d", i)
+			key := carol.createPersonalCalendar(calID, carol.fetchDir(carol, w.bob))
+			made := phone.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "one", 0), newEntry)
+			wantCode(t, "before", made, http.StatusCreated, "")
+			base := baseOf(t, made)
+			mid.meanwhile = func() {
+				if _, err := w.raw().ExecContext(w.ctx, `INSERT INTO calendar_grants (calendar_id, group_id, role, org_id) VALUES ('`+calID+`', 'grp-heirs', 'reader', 'org-a')`); err != nil {
+					t.Error(err)
+				}
+				if err := w.st.Users().DeleteUser(w.ctx, carol.user.ID); err != nil {
+					t.Error(err)
+				}
+			}
+			match := map[string]string{"If-Match": base.ETag}
+			var rec *httptest.ResponseRecorder
+			switch what {
+			case "create":
+				rec = phone.write("PUT", objectPath(calID, "e2.ics"), w.eventBody(key, "e2", "two", 0), newEntry)
+			case "change":
+				rec = phone.write("PUT", objectPath(calID, "e1.ics"), w.eventBody(key, "e1", "two", base.PartsVersion), match)
+			case "delete":
+				rec = phone.write("DELETE", deletePath(objectPath(calID, "e1.ics"), base), "", match)
+			}
+			wantCode(t, what, rec, http.StatusNotFound, "not_found")
+			if mid.meanwhile != nil {
+				t.Fatal("the write never reached the store")
+			}
+			if cal, err := w.st.Calendars().GetCalendarByID(w.ctx, calID); err != nil || cal.OwnerID != w.bob.user.ID {
+				t.Fatalf("the calendar wasn't handed over: %v", err)
+			}
+			if got := w.objects(calID); len(got) != 1 || got["e1.ics"] == nil || got["e1.ics"].ETag != base.ETag {
+				t.Error("the entries changed")
+			}
+		})
+	}
+}
+
 // The role and the limit are read under the lock a share takes: a write that began first waits for a share
 // under way, and is then refused by it.
 func TestPhoneWriteWaitsForAShare(t *testing.T) {

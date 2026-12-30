@@ -156,10 +156,21 @@ func peekDeviceID(hdr string) string {
 	return proof.DeviceID
 }
 
+// hostedProofless are the sealed routes with an unsafe method that a hosted server answers without a
+// device proof. The enrollment is what makes the device, a phone writer's registration carries its own
+// proof, and the other two only read.
+var hostedProofless = map[string]bool{
+	enrollWebPattern:                    true,
+	phoneWriterPattern:                  true,
+	"POST /api/e2ee/v1/outbox/states":   true,
+	"POST /api/e2ee/v1/mail/recipients": true,
+}
+
 // requireE2EE authenticates the session, checks active org + served KY_CELLS, rejects XML bodies
 // (EE13), and validates X-Ky-Device-Proof when present (refusing revoked devices immediately,
 // EE9(1)). If requireDevice is true, requests without a valid verified-device proof are refused
-// with 403 verified_device_required (P2 L1507-1510).
+// with 403 verified_device_required (P2 L1507-1510). On a hosted server so is every request that
+// changes something, except hostedProofless: a session alone can't write there.
 func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if isXMLContentType(r.Header.Get("Content-Type")) {
@@ -231,8 +242,13 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 		}
 		protectIdentity := s.hosted() && (r.Pattern == "POST /api/e2ee/v1/accounts/me/reset" || r.Pattern == "PUT /api/e2ee/v1/accounts/me/slots/{slotId}")
 		if hdr == "" {
-			if requireDevice || protectIdentity {
+			if requireDevice {
 				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
+				return
+			}
+			// Of the pages only one from before the update leaves it out here, and some show this text to the person.
+			if s.hosted() && isUnsafeMethod(r.Method) && !hostedProofless[r.Pattern] {
+				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar was updated. Reload the page", "code": "verified_device_required"})
 				return
 			}
 			h(w, r)
@@ -807,17 +823,17 @@ func (s *Server) resolveE2EECalendarRole(ctx context.Context, org store.OrgID, c
 }
 
 // writerCheck is user's right to write to cal, for the store to decide again inside the write: a body
-// can take its time to arrive, and role is what was true before it. An owner stays one, so nil.
-func writerCheck(user *store.User, cal *store.Calendar, role access.Role, may func(*store.Calendar, access.Role) bool) *store.WriterCheck {
-	if role == access.Owner {
-		return nil
-	}
-	return &store.WriterCheck{UserID: user.ID, Allow: func(grants []store.CalendarGrant, accounts []store.CalendarAccountGrant) error {
-		now := access.ResolveE2EE(user, cal, grants, accounts)
+// can take its time to arrive, and cal is from before it. An owner is asked too: an erasure hands
+// their calendar over.
+func writerCheck(user *store.User, cal *store.Calendar, may func(*store.Calendar, access.Role) bool) *store.WriterCheck {
+	return &store.WriterCheck{UserID: user.ID, CalendarID: cal.ID, Allow: func(ownerKind, ownerID string, grants []store.CalendarGrant, accounts []store.CalendarAccountGrant) error {
+		stored := *cal
+		stored.OwnerKind, stored.OwnerID = ownerKind, ownerID
+		now := access.ResolveE2EE(user, &stored, grants, accounts)
 		switch {
 		case !now.CanRead():
 			return store.ErrNotFound
-		case !may(cal, now):
+		case !may(&stored, now):
 			return store.ErrForbidden
 		}
 		return nil

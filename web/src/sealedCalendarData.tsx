@@ -8,7 +8,7 @@ import type { Status, Task, TaskBody } from './tasksApi';
 import { filterTasks } from './taskFilter';
 import type { CalendarData, Late } from './calendarData';
 import { closedName, createCollection, finishAccess, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
-import type { CalendarSession } from './calendarSession';
+import type { CalendarSession, SignedMethod } from './calendarSession';
 import { seenGrant } from './grantMarks';
 import { ReloadRequired, secureFetch } from './api';
 import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
@@ -656,11 +656,12 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
 
   let pendingSubscribe: { id: string; name: string } | undefined;
 
-  async function subscriptionRoute(path: string, method: string, body?: object) {
-    await session.guard(true);
+  async function subscriptionRoute(path: string, method: SignedMethod, content?: object) {
+    const body = content && JSON.stringify(content);
+    const proof = await session.writeProof(method, decodeURIComponent(path), { body });
     return secureFetch(path, {
       method, signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
-      ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      headers: { 'X-Ky-Device-Proof': proof, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body,
     });
   }
 

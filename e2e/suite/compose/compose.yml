@@ -1,8 +1,7 @@
 # The suite end-to-end topology (docs/superpowers/specs/2026-11-24-multi-tenant-e2e-design.md,
 # Topology). The driver (e2e/suite/smoke_test.go) sets every ${...}; only the driver's loopback
 # ports are published. dockerd starts these outside any kslot scope, so each has its own memory
-# limit, and the driver refuses a service without one or a total over 5 GiB. KyRecovery joins
-# with the scenarios that need it.
+# limit, and the driver refuses a service without one or a total over 5 GiB.
 name: ${E2E_PROJECT:?}
 
 x-kycalendar: &kycalendar

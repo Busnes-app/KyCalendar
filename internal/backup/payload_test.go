@@ -30,7 +30,7 @@ func payloadConfig(t *testing.T) (*config.Config, []byte) {
 func TestCollectCarriesTheEncryptionKey(t *testing.T) {
 	t.Parallel()
 	cfg, key := payloadConfig(t)
-	payload, err := backup.Collect(context.Background(), cfg, nil, "1.0.0")
+	payload, err := backup.Collect(context.Background(), cfg, noStore{}, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestCollectCarriesTheRecoveryPublicKeyWhenPaired(t *testing.T) {
 	cfg, _ := payloadConfig(t)
 	ctx := context.Background()
 
-	unpaired, err := backup.Collect(ctx, cfg, nil, "1.0.0")
+	unpaired, err := backup.Collect(ctx, cfg, noStore{}, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestCollectCarriesTheRecoveryPublicKeyWhenPaired(t *testing.T) {
 	if err := os.WriteFile(pubPath, pub, 0600); err != nil {
 		t.Fatal(err)
 	}
-	paired, err := backup.Collect(ctx, cfg, nil, "1.0.0")
+	paired, err := backup.Collect(ctx, cfg, noStore{}, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestCollectRefusesAShortKey(t *testing.T) {
 	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	cfg.Security.EncryptionKey = cfg.Security.EncryptionKey[:16]
-	if _, err := backup.Collect(context.Background(), cfg, nil, "1.0.0"); err == nil {
+	if _, err := backup.Collect(context.Background(), cfg, noStore{}, "1.0.0"); err == nil {
 		t.Fatal("a 16-byte encryption key was accepted")
 	}
 }
@@ -128,7 +128,7 @@ func TestSnapshotSeesUncheckpointedCommit(t *testing.T) {
 	if err := st.Settings().SetSetting(ctx, "canary", "still-in-the-wal"); err != nil {
 		t.Fatal(err)
 	}
-	payload, err := backup.Collect(ctx, cfg, nil, "1.0.0")
+	payload, err := backup.Collect(ctx, cfg, noStore{}, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestCollectRefusesAnUnknownDriver(t *testing.T) {
 	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	cfg.Database.Driver = "mysql"
-	if _, err := backup.Collect(context.Background(), cfg, nil, "1.0.0"); !errors.Is(err, backup.ErrNoDatabaseSnapshot) {
+	if _, err := backup.Collect(context.Background(), cfg, noStore{}, "1.0.0"); !errors.Is(err, backup.ErrNoDatabaseSnapshot) {
 		t.Fatalf("got %v, want ErrNoDatabaseSnapshot", err)
 	}
 }
@@ -169,7 +169,7 @@ func TestCollectRefusesADatabaseOutsideTheDefaultPath(t *testing.T) {
 	t.Parallel()
 	cfg, _ := payloadConfig(t)
 	cfg.Database.DSN = config.SQLiteDSN(filepath.Join(t.TempDir(), "kycalendar.db"))
-	_, err := backup.Collect(context.Background(), cfg, nil, "1.0.0")
+	_, err := backup.Collect(context.Background(), cfg, noStore{}, "1.0.0")
 	if !errors.Is(err, backup.ErrNoDatabaseSnapshot) || !strings.Contains(err.Error(), "KY_DB_DSN") {
 		t.Fatalf("got %v, want ErrNoDatabaseSnapshot naming KY_DB_DSN", err)
 	}
@@ -193,7 +193,7 @@ func TestCapsuleCarriesTheDatabaseTheServerOpens(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	p, err := backup.Collect(context.Background(), cfg, nil, "test")
+	p, err := backup.Collect(context.Background(), cfg, noStore{}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestCollectRecordsCalendarCounts(t *testing.T) {
 	seedCalendars(t, cfg.Database.DSN, map[string]map[string]string{
 		"cal-a": {"a1.ics": fmt.Sprintf(validEvent, "a1"), "a2.ics": fmt.Sprintf(validEvent, "a2")},
 	})
-	p, err := backup.Collect(context.Background(), cfg, nil, "test")
+	p, err := backup.Collect(context.Background(), cfg, noStore{}, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestCollectAcceptsAnAbsoluteDSNForARelativeDataDir(t *testing.T) {
 	cfg, _ := payloadConfig(t)
 	t.Chdir(filepath.Dir(cfg.Database.DataDir))
 	cfg.Database.DataDir = "./" + filepath.Base(cfg.Database.DataDir)
-	if _, err := backup.Collect(context.Background(), cfg, nil, "1.0.0"); err != nil {
+	if _, err := backup.Collect(context.Background(), cfg, noStore{}, "1.0.0"); err != nil {
 		t.Fatalf("Collect: %v", err)
 	}
 }

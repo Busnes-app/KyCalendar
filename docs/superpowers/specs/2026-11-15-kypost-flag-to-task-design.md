@@ -79,8 +79,9 @@ It rides the existing KyPost↔KyCalendar pair: same pairing, same shared secret
 
 ## Owner questions (defaults in force)
 
-1. KyCalendar links KyPost only with scheduling on or automatic, and launch deployments pin
-   scheduling off until the device gate passes, so flag-to-task is off there too. Default: keep
-   that (no second link path); the alternative is linking KyPost whatever the scheduling mode.
+1. KyCalendar links KyPost only with scheduling on or automatic, and self-hosted launch
+   deployments pin scheduling off until the device gate passes (it does not apply to hosted), so
+   flag-to-task is off there too. Default: keep that (no second link path); the alternative is
+   linking KyPost whatever the scheduling mode.
 2. A task completed in Tasks.org or Apple Reminders does not clear the flag. Default: web and MCP
    only; the alternative is a periodic sweep of `kypost` tasks whose STATUS changed.

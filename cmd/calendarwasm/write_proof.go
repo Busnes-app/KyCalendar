@@ -12,16 +12,20 @@ import (
 )
 
 // writePaths are the hosted writes the page may have signed: a sealed object's PUT or DELETE, the PUT of
-// one with guests, and a calendar's sealed name. Path is the decoded request path the server verifies.
+// one with guests, a calendar's sealed name, the DELETE of a message in the inbox, and what is done with an
+// outside calendar: subscribe, change its link, refresh and unsubscribe. Path is the decoded request path the server verifies.
 var (
-	objectPath   = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/objects/[^/?#]+$`)
-	guestsPath   = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/objects/[^/?#]+/guests$`)
-	metadataPath = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/metadata$`)
-	// deleteQuery is the one query such a write has: a DELETE names the parts version there.
+	objectPath       = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/objects/[^/?#]+$`)
+	guestsPath       = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/objects/[^/?#]+/guests$`)
+	inboxPath        = regexp.MustCompile(`^/api/e2ee/v1/accounts/me/inbox/[^/?#]+$`)
+	metadataPath     = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/metadata$`)
+	subscriptionPath = regexp.MustCompile(`^/api/subscriptions/[^/?#]+$`)
+	refreshPath      = regexp.MustCompile(`^/api/calendars/[^/?#]+/refresh$`)
+	// deleteQuery is the one query such a write has: an object's DELETE names the parts version there.
 	deleteQuery = regexp.MustCompile(`^expect_parts_version=[0-9]+$`)
 )
 
-// writeProof signs one whole sealed object or metadata write for the session binding: its method, path,
+// writeProof signs one whole write of writePaths for the session binding: its method, path,
 // query and preconditions, and as the second argument its body.
 func writeProof(in [][]byte) (any, error) {
 	a := &activeAccount
@@ -32,12 +36,15 @@ func writeProof(in [][]byte) (any, error) {
 	if b, err := hex.DecodeString(req.Binding); err != nil || len(b) != 32 {
 		return nil, errInput
 	}
-	if req.Query != "" && (req.Method != "DELETE" || !deleteQuery.MatchString(req.Query)) {
+	if req.Query != "" && (req.Method != "DELETE" || !objectPath.MatchString(req.Path) || !deleteQuery.MatchString(req.Query)) {
 		return nil, errInput
 	}
 	switch {
 	case (req.Method == "PUT" || req.Method == "DELETE") && objectPath.MatchString(req.Path):
 	case req.Method == "PUT" && (metadataPath.MatchString(req.Path) || guestsPath.MatchString(req.Path)):
+	case req.Method == "DELETE" && inboxPath.MatchString(req.Path):
+	case req.Method == "POST" && (req.Path == "/api/subscriptions" || refreshPath.MatchString(req.Path)):
+	case (req.Method == "PATCH" || req.Method == "DELETE") && subscriptionPath.MatchString(req.Path):
 	default:
 		return nil, errInput
 	}

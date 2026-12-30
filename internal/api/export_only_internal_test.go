@@ -217,9 +217,9 @@ func (c servedChain) rows() (out [][]byte) {
 	return out
 }
 
-// open reads the account and its collections through landing's session alone, with the calls the
-// page makes, and opens them with payload.
-func (w *exportWorld) open(landing *httptest.ResponseRecorder, u *store.User, payload []byte) (*clientcore.UnlockedAccount, map[string]*clientcore.Collection) {
+// served reads the account and its collections through landing's session alone, with the calls the
+// page makes.
+func (w *exportWorld) served(landing *httptest.ResponseRecorder, u *store.User) (account []byte, collections []clientcore.CollectionSnapshot) {
 	w.t.Helper()
 	t := w.t
 	const me = "/api/e2ee/v1/accounts/me"
@@ -249,11 +249,7 @@ func (w *exportWorld) open(landing *httptest.ResponseRecorder, u *store.User, pa
 	for _, p := range chains["pins"].Records {
 		snapshot.Pins = append(snapshot.Pins, clientcore.PinSnapshot{Record: p.Record, Sealed: p.Sealed, AccountKeyVersion: p.Version})
 	}
-	raw, _ := json.Marshal(snapshot)
-	account, err := clientcore.Unlock(raw, payload)
-	if err != nil {
-		t.Fatal(err)
-	}
+	account, _ = json.Marshal(snapshot)
 	var list struct {
 		Calendars []struct {
 			ID       string `json:"id"`
@@ -269,7 +265,6 @@ func (w *exportWorld) open(landing *httptest.ResponseRecorder, u *store.User, pa
 		} `json:"calendar_wraps"`
 	}
 	w.read(landing, me+"/wraps", &wraps)
-	out := map[string]*clientcore.Collection{}
 	for _, c := range list.Calendars {
 		row := clientcore.CollectionSnapshot{ID: c.ID, Metadata: c.Metadata}
 		var chain, grants servedChain
@@ -281,8 +276,23 @@ func (w *exportWorld) open(landing *httptest.ResponseRecorder, u *store.User, pa
 				row.WrapRecord, row.WrappedSeed = wrap.Record, wrap.Seed
 			}
 		}
-		if out[c.ID], err = account.OpenCollection(row); err != nil {
-			t.Fatalf("open %s: %v", c.ID, err)
+		collections = append(collections, row)
+	}
+	return account, collections
+}
+
+// open opens what landing's session is served with payload.
+func (w *exportWorld) open(landing *httptest.ResponseRecorder, u *store.User, payload []byte) (*clientcore.UnlockedAccount, map[string]*clientcore.Collection) {
+	w.t.Helper()
+	raw, rows := w.served(landing, u)
+	account, err := clientcore.Unlock(raw, payload)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	out := map[string]*clientcore.Collection{}
+	for _, row := range rows {
+		if out[row.ID], err = account.OpenCollection(row); err != nil {
+			w.t.Fatalf("open %s: %v", row.ID, err)
 		}
 	}
 	return account, out
@@ -297,7 +307,7 @@ func (w *exportWorld) binding(landing *httptest.ResponseRecorder) string {
 	return live.Binding
 }
 
-func (w *exportWorld) proof(u *store.User, payload []byte, binding, method, path, body string) string {
+func (w *exportWorld) proof(u *store.User, payload []byte, binding, method, path, body, ifMatch string) string {
 	w.t.Helper()
 	_, _, signer, err := clientcore.BrowserKeys(payload)
 	if err != nil {
@@ -305,7 +315,7 @@ func (w *exportWorld) proof(u *store.User, payload []byte, binding, method, path
 	}
 	p := DeviceProof{DeviceID: clientcore.WebDeviceID, TS: time.Now().Unix(), Nonce: base64.RawURLEncoding.EncodeToString(random(w.t, 16))}
 	signed := contentkey.DeviceRequest{Org: "org-a", Account: u.ID, Device: p.DeviceID, Binding: binding, Method: method, Path: path,
-		Body: sha256.Sum256([]byte(body)), TS: p.TS, Nonce: p.Nonce}
+		Body: sha256.Sum256([]byte(body)), IfMatch: ifMatch, TS: p.TS, Nonce: p.Nonce}
 	if p.Sig, err = signer.Sign(contentkey.DeviceProofLabel, signed.Message()); err != nil {
 		w.t.Fatal(err)
 	}
@@ -349,7 +359,7 @@ func TestExportOnlySignInReadsEverythingAndWritesNothing(t *testing.T) {
 	}
 	object := "/api/e2ee/v1/calendars/" + calID + "/objects/e1.ics"
 	put, _ := json.Marshal(map[string]any{"skeleton": string(skel), "sealed": wire})
-	if got := w.as(first, "PUT", object, string(put), HeaderDeviceProof, w.proof(u, payload, w.binding(first), "PUT", object, string(put))); got.Code != 201 {
+	if got := w.as(first, "PUT", object, string(put), HeaderDeviceProof, w.proof(u, payload, w.binding(first), "PUT", object, string(put), "")); got.Code != 201 {
 		t.Fatalf("write: %d %s", got.Code, got.Body)
 	}
 
@@ -577,7 +587,7 @@ func (w *exportWorld) walk(out *httptest.ResponseRecorder, pattern string, u *st
 		return
 	}
 	// With the proof of the member's own device, which an ordinary session writes with.
-	got := w.as(out, method, path, "{}", HeaderDeviceProof, w.proof(u, payload, binding, method, path, "{}"))
+	got := w.as(out, method, path, "{}", HeaderDeviceProof, w.proof(u, payload, binding, method, path, "{}", ""))
 	refused := got.Code == 403 && strings.Contains(got.Body.String(), `"export_only"`) ||
 		strings.Contains(got.Body.String(), `"sign_in_fixed"`) || got.Code == 404 && pattern == "POST /api/itip/respond" // closed to everybody here
 	switch {
