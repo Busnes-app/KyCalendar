@@ -19,7 +19,9 @@ There is one fixed cryptographic suite:
 - **KEM:** X-Wing, ML-KEM-768 with X25519 (`MLKEM768X25519`, HPKE KEM ID `0x647a`), via
   `github.com/Busnes-app/ky-primitives/xwing`.
 - **Signatures:** hybrid ML-DSA-65 + Ed25519 via `github.com/Busnes-app/ky-primitives/hybridsig`
-  (both halves must verify).
+  (both halves must verify). Every signed record uses it. One request proof doesn't: the Android app's
+  phone writer signs its own writes with ECDSA P-256 over SHA-256, because Android's keystore can't hold a
+  hybrid key. That key protects no content and signs no record (E2EE spec, EE20).
 - **KDF:** HKDF-SHA256.
 - **AEAD:** AES-256-GCM, 12-byte random nonce and 16-byte tag (`nonce(12) ‖ AES-256-GCM(key, aad, plaintext)`).
 

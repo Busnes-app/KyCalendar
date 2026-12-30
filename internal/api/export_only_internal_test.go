@@ -406,6 +406,9 @@ func TestExportOnlySignInReadsEverythingAndWritesNothing(t *testing.T) {
 	}
 	var item clientcore.PersonalItem
 	w.read(out, object, &item)
+	if got := w.as(out, "GET", object, "", HeaderPhoneWriterProof, "x"); got.Code != 200 {
+		t.Fatalf("reading with a phone writer's proof: %d %s", got.Code, got.Body)
+	}
 	got, err := read[calID].ExportItem(item)
 	if err != nil || string(got) != exportedEvent {
 		t.Fatalf("exported %q, %v", got, err)

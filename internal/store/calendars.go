@@ -460,6 +460,7 @@ type putOpts struct {
 	refuseGuests       bool // delete: ErrEventHasGuests for a meeting or its mark, a booking aside
 	serverParts        bool // the parts are the server's own, checked by the caller (storedOrOwnParts)
 	writer             *WriterCheck
+	phone              *PhoneWriteAuth // the request came with a phone writer's proof: beside writer, only what checkPhoneWriter and checkPhoneEntry allow
 }
 
 // sharedEvent reports whether data is a meeting or the mark of one. What doesn't decode is treated
@@ -602,6 +603,11 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 	if err := opts.writer.ask(ctx, c.store, tx, calOrg); err != nil {
 		return false, err
 	}
+	if opts.phone != nil {
+		if err := c.checkPhoneWriter(ctx, tx, calOrg, *opts.phone, o.CalendarID); err != nil {
+			return false, err
+		}
+	}
 
 	installLimits := lim
 	lim, guard, err := c.orgLimitsForOrg(ctx, tx, calOrg, lim)
@@ -647,6 +653,11 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 	}
 	if o.RefuseGuests && sharedEvent(prev.data) {
 		return false, ErrEventHasGuests
+	}
+	if opts.phone != nil {
+		if err := c.checkPhoneEntry(ctx, tx, o.CalendarID, o.Name, prev); err != nil {
+			return false, err
+		}
 	}
 	if opts.forceV2 {
 		if len(o.Sealed) == 0 && !o.SkeletonOnly {
@@ -957,6 +968,11 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 	if err := opts.writer.ask(ctx, c.store, tx, calOrg); err != nil {
 		return err
 	}
+	if opts.phone != nil {
+		if err := c.checkPhoneWriter(ctx, tx, calOrg, *opts.phone, calendarID); err != nil {
+			return err
+		}
+	}
 	_, guard, err := c.orgLimitsForOrg(ctx, tx, calOrg, lim)
 	if err != nil {
 		return err
@@ -982,6 +998,11 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 	}
 	if opts.refuseGuests && sharedEvent(prev.data) && !bookedEvent(prev.sealed) {
 		return ErrEventHasGuests
+	}
+	if opts.phone != nil {
+		if err := c.checkPhoneEntry(ctx, tx, calendarID, name, prev); err != nil {
+			return err
+		}
 	}
 	var rows []*OutboxMessage
 	if plan != nil {

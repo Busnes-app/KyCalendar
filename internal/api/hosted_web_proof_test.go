@@ -299,6 +299,7 @@ func TestHostedKeyWritesPerHour(t *testing.T) {
 		{"PUT", "/api/e2ee/v1/accounts/me/slots/keyring"}, {"PUT", "/api/e2ee/v1/accounts/me/previous-keys/1"},
 		{"POST", "/api/e2ee/v1/calendars/x/chains/calendar"}, {"POST", "/api/e2ee/v1/groups/x/chains/group"},
 		{"POST", "/api/e2ee/v1/org/root"}, {"POST", "/api/e2ee/v1/calendars/x/bootstrap-group-grant"},
+		{"POST", "/api/e2ee/v1/accounts/me/phone-writer"},
 	}
 	alice, bob := member("alice"), member("bob")
 	// record adds or revokes a device, as another device of the account signs it.

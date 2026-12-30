@@ -106,6 +106,7 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(s.hosted(), s.handleE2EEUpdateCalendarMetadata))
 	handle("GET /api/e2ee/v1/calendars/{id}/changes", s.requireE2EE(false, s.handleE2EECalendarChanges))
 	if s.hosted() {
+		handle(phoneWriterPattern, s.requireE2EE(false, s.keyWrite(s.handleRegisterPhoneWriter)))
 		handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}/guests", s.requireE2EE(true, s.handleE2EEPutGuests))
 		handle("POST /api/e2ee/v1/outbox/states", s.requireE2EE(false, s.handleE2EEOutboxStates))
 		handle("POST /api/e2ee/v1/mail/recipients", s.requireE2EE(false, s.handleMailRecipients))
@@ -182,6 +183,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "The key bundle names another address than your account has", "code": "address_changed"})
 	case errors.Is(err, store.ErrDeviceRevoked):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device has been revoked", "code": "device_revoked"})
+	case errors.Is(err, store.ErrPhoneWriterScope), errors.Is(err, store.ErrPhoneWriterInactive), errors.Is(err, store.ErrPhoneWriterTaken), errors.Is(err, store.ErrPhoneWriterMoved):
+		s.refusePhoneWriter(w, err)
 	case errors.Is(err, store.ErrEventHasGuests):
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "This event has guests: change it where they can be told", "code": "event_has_guests"})
 	case errors.Is(err, store.ErrMessageIDUsed):
@@ -679,17 +682,35 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
 		return
 	}
+	by, phone := phoneWrite(r.Context())
+	if phone && !access.CanEditEvents(cal, role) {
+		s.refusePhoneWriter(w, store.ErrPhoneWriterScope)
+		return
+	}
 	if !access.CanEditEvents(cal, role) {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Write permission required", "code": "forbidden"})
 		return
 	}
 	var req e2eePutObjectRequest
-	if !decodeE2EEJSON(w, r, &req) {
+	if phone {
+		if !decodePhonePut(r, &req) {
+			s.refusePhoneWriter(w, store.ErrPhoneWriterScope)
+			return
+		}
+	} else if !decodeE2EEJSON(w, r, &req) {
 		return
 	}
 	obj, parsed := s.sealedObject(w, cal.ID, name, user, &req)
 	if obj == nil {
 		return
+	}
+	var base store.PhoneBase
+	if phone {
+		var exact bool
+		if base, exact = phoneBase(r, req.ExpectPartsVersion); !exact {
+			s.phoneBaseRequired(w)
+			return
+		}
 	}
 	obj.RefuseGuests = s.hosted()
 	obj.Writer = writerCheck(user, cal, role, access.CanEditEvents)
@@ -722,6 +743,10 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 	var created bool
 	err = store.RetryStorageRefresh(r.Context(), func() error {
 		var perr error
+		if phone {
+			created, perr = s.store.E2EE().PutPhoneObject(r.Context(), org, by, obj, base, s.objectLimits())
+			return perr
+		}
 		created, perr = s.store.E2EE().PutSealedObject(r.Context(), org, obj, ifMatch, ifNoneMatch, req.ExpectPartsVersion, s.objectLimits())
 		return perr
 	})
@@ -760,6 +785,11 @@ func (s *Server) handleE2EEDeleteObject(w http.ResponseWriter, r *http.Request) 
 		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
 		return
 	}
+	by, phone := phoneWrite(r.Context())
+	if phone && !access.CanEditEvents(cal, role) {
+		s.refusePhoneWriter(w, store.ErrPhoneWriterScope)
+		return
+	}
 	if !access.CanEditEvents(cal, role) {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Write permission required", "code": "forbidden"})
 		return
@@ -778,7 +808,18 @@ func (s *Server) handleE2EEDeleteObject(w http.ResponseWriter, r *http.Request) 
 		}
 		expectVer = &v
 	}
-	if err := s.store.E2EE().DeleteSealedObject(r.Context(), org, cal.ID, name, ifMatch, expectVer, writerCheck(user, cal, role, access.CanEditEvents)); err != nil {
+	writer := writerCheck(user, cal, role, access.CanEditEvents)
+	if phone {
+		base, exact := phoneBase(r, expectVer)
+		if !exact {
+			s.phoneBaseRequired(w)
+			return
+		}
+		err = s.store.E2EE().DeletePhoneObject(r.Context(), org, by, cal.ID, name, base, writer)
+	} else {
+		err = s.store.E2EE().DeleteSealedObject(r.Context(), org, cal.ID, name, ifMatch, expectVer, writer)
+	}
+	if err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}

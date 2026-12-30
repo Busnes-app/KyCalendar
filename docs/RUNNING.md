@@ -289,7 +289,7 @@ What a server from before a migration does wrongly on a newer database, on every
   The phone hears only that its session ended, and keeps its copy.
 - **People removed before their first sign-in (66).** It forgets the removal, so a sign-in under way can still
   make an account.
-- **Backups (66).** The ones it takes fail.
+- **Backups (66, 72).** The ones it takes fail.
 
 On a multi-tenant server also:
 
@@ -307,6 +307,8 @@ On a multi-tenant server also:
   asks KyPost what became of mail to guests, so that stays open in the event.
 - **Groups (71).** When somebody leaves a group through it, the next key of the group's calendars gets no room
   beyond the ordinary limit on key data.
+- **Changes made on a phone (72).** It refuses them, and it can't register a phone's key. What phones saved before
+  stays and opens everywhere.
 
 Two things can be repaired:
 
