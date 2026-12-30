@@ -39,7 +39,7 @@ your Krotri Emergency Kit). In the web app you can:
 
 - share a calendar of your own with a member of your organization, to view or to edit, change that and stop it,
   once the server allows it ([`KYCALENDAR_SHARING`](RUNNING.md#sharing-calendars-on-a-multi-tenant-server)).
-  Stopping gives the calendar a new key; the person may keep what they opened before. Which of its people wrote an
+  They are found only by their main mailbox address, not by an alias. Stopping gives the calendar a new key; the person may keep what they opened before. Which of its people wrote an
   entry in a shared calendar can't be proven.
 
 Not yet in the browser: group calendars. Also:

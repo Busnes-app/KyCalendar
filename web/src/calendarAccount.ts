@@ -193,6 +193,8 @@ export type PersonalCalendar = {
   keyDue?: true;
   // The owner of an unreadable shared calendar, not accepted by this account yet.
   newOwner?: ChangedMember;
+  // It has such an owner, but the server knows somebody else, or nobody, by the address they signed.
+  ownerMoved?: true;
   // The newest grant record in `snapshot`, '' without one. Once this browser has seen a newer one, Wasm
   // refuses `snapshot`, and the calendar is read again.
   mark?: string;
@@ -261,12 +263,12 @@ async function readSharing(id: string, signal: AbortSignal, extra: string[] = []
 }
 
 /** Whether the server knows `account` by the address its own signed identity claims. Nobody else
- * vouches for that address, so without this a member could offer a calendar under another's name. */
+ * vouches for that address, so without this a member could offer a calendar under another's name.
+ * Undefined when the server gave no answer. */
 async function addressBelongs(account: string, address: string, signal: AbortSignal) {
   // No real address holds characters that turn the text around it.
   if (shownText(address) !== address) return false;
-  const found = await get('/api/e2ee/v1/accounts/lookup?email=' + encodeURIComponent(address), signal).catch(() => undefined);
-  return row(found) && found.user_id === account;
+  return lookUp(address, signal).then((id) => id === account, () => undefined);
 }
 
 /** What a calendar that doesn't open is called. */
@@ -288,7 +290,7 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
   // Shared collections are opened only with members matching the account's pins, so load the
   // current pins once, the first time a collection has members.
   let pinsLoaded: Promise<unknown> | undefined;
-  const vouched = new Map<string, Promise<boolean>>();
+  const vouched = new Map<string, Promise<boolean | undefined>>();
   const calendarWraps = wraps.calendar_wraps;
   type Row = { calendar: Record<string, unknown>; id: string; shared: boolean; components: ItemKind[] };
   const closed = ({ id, shared, components }: Row): PersonalCalendar => ({ id, name: closedName(shared), components,
@@ -367,17 +369,19 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       // Someone new is named only when their signed grant really shares this calendar.
       const signed = snapshot;
       let newOwner = shared && signed ? await ask(null, () => calendarCrypto.newSharedOwner(signed)) : null;
+      let ownerMoved = false;
       if (newOwner) {
         const { account, email } = newOwner;
-        const known = await ask(false, () => {
+        const known = await ask(undefined, () => {
           const asked = vouched.get(account) ?? common((s) => addressBelongs(account, email, s));
           vouched.set(account, asked);
           return asked;
         });
+        ownerMoved = known === false;
         if (!known) newOwner = null;
       }
       return { ...closed(r), changedMembers, ...(error instanceof Unanswered ? { unanswered: true as const } : {}),
-        ...(shared ? { shared: { owner: shownText((newOwner ?? changedMembers[0])?.email ?? '') } } : {}), ...(newOwner ? { newOwner } : {}) };
+        ...(shared ? { shared: { owner: shownText((newOwner ?? changedMembers[0])?.email ?? '') } } : {}), ...(newOwner ? { newOwner } : {}), ...(ownerMoved ? { ownerMoved: true as const } : {}) };
     }
   };
   const rows: Row[] = [], unusable: Row[] = [];
@@ -461,9 +465,10 @@ export async function confirmMember(session: CalendarSession, account: string, h
   const first = shared !== undefined;
   await session.guard();
   const path = first ? '/api/e2ee/v1/calendars/' + encodeURIComponent(shared) + '/chains/' : '';
-  const [contacts, pins, Chain, Grants, theirs] = await Promise.all([readContacts([account], signal), readPins(signal),
+  const [contacts, pins, Chain, Grants, theirs, mine] = await Promise.all([readContacts([account], signal), readPins(signal),
     first ? readChain(path + 'calendar', signal) : [], first ? readChain(path + 'grant', signal) : [],
-    address === undefined || addressBelongs(account, address, signal)]);
+    address === undefined || addressBelongs(account, address, signal), !first || ownAddressHolds(session)]);
+  if (!mine) throw new Error("Your address changed after your calendar was set up, so you can't accept calendars from others for now. Nothing was changed.");
   if (!theirs) throw new Error('Calendar could not confirm that this address is theirs. Nothing was changed. Reload, then try again.');
   await session.guard();
   // Wasm pins only the head whose number was shown, which also signs the address; a different key
@@ -570,6 +575,14 @@ async function lookUp(address: string, signal: AbortSignal) {
   return body.user_id;
 }
 
+/** Whether the server still knows this account by the address its own keys name. Whoever gets a calendar
+ * looks that address up, and couldn't open what is shared once it changed. */
+async function ownAddressHolds(session: CalendarSession) {
+  const me = await get('/api/auth/me', session.lifetime.signal).catch(() => session.lifetime.signal.throwIfAborted());
+  if (!row(me) || !row(me.user) || typeof me.user.email !== 'string') throw new Error('Calendar could not check your address. Try again.');
+  return me.user.email.toLowerCase() === session.identity?.email.toLowerCase();
+}
+
 /** Share one of the owner's calendars with a member. The browser signs each write in order:
  * the first-use pin of the member's key, the grant, then the key wrap. A key change stops it. */
 export async function shareCalendar(session: CalendarSession, calendar: PersonalCalendar, email: string, role: 'reader' | 'editor'): Promise<ShareOutcome> {
@@ -589,7 +602,8 @@ export async function shareCalendar(session: CalendarSession, calendar: Personal
   }
   if (!row(found) || typeof found.user_id !== 'string' || !accountID.test(found.user_id)) throw new Error(retry);
   const target = found.user_id;
-  const request = await ownRequest(calendar, signal, [target]);
+  const [request, holds] = await Promise.all([ownRequest(calendar, signal, [target]), ownAddressHolds(session)]);
+  if (!holds) throw new Error("Your address changed after your calendar was set up, so others couldn't open what you share. Nothing was shared.");
   if (!request.Contacts[target]) throw new Error('No Calendar member uses that address.');
   await session.guard();
   const result = await session.shareRequest({ ...request, Target: target, Role: role, Email: email.trim() });

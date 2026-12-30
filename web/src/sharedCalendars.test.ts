@@ -12,12 +12,13 @@ vi.mock('./calendarWasm', () => ({
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 const collection = (id: string, role: string, extra = {}) => ({ id, role, kind: 'personal', components: ['VEVENT'], sealed_metadata: 'AQ==', ...extra });
-function server(calendars: object[], lookup = async () => Response.json({ user_id: 'usr_ann' })) {
+function server(calendars: object[], lookup = async () => Response.json({ user_id: 'usr_ann' }), me = 'me@example.test') {
   const paths: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     paths.push(path);
     if (path === '/api/e2ee/v1/calendars') return Response.json({ calendars });
     if (path.startsWith('/api/e2ee/v1/accounts/lookup?')) return lookup();
+    if (path === '/api/auth/me') return Response.json({ authenticated: true, user: { email: me } });
     if (path.endsWith('/wraps')) {
       return Response.json({ calendar_wraps: calendars.flatMap((c) => 'id' in c ? [
         { calendar_id: c.id, version: 1, wrap_record: 'AQ==', wrapped_seed: 'AQ==' }, { calendar_id: c.id, version: 2, wrap_record: 'Ag==', wrapped_seed: 'Ag==' },
@@ -122,8 +123,11 @@ it('offers a new owner only under an address the server knows them by', async ()
   const paths = server(two);
   expect((await load()).map((r) => r.newOwner)).toEqual([ann, ann]);
   expect(paths.filter((p) => p.includes('/lookup'))).toEqual(['/api/e2ee/v1/accounts/lookup?email=boss%2B1%40example.test']);
-  for (const lookup of [async () => Response.json({ user_id: 'usr_boss' }), async () => new Response(null, { status: 404 }), async () => new Response(null, { status: 503 })]) {
+  // `moved` only on a clear answer: an outage says nothing about their address.
+  for (const [lookup, moved] of [[async () => Response.json({ user_id: 'usr_boss' }), true], [async () => new Response(null, { status: 404 }), true],
+      [async () => new Response(null, { status: 503 }), undefined]] as const) {
     server(two, lookup);
+    expect((await load()).map((r) => r.ownerMoved)).toEqual([moved, moved]);
     for (const r of await load()) expect(r).toMatchObject({ unreadable: true, shared: { owner: '' } });
     expect((await load()).some((r) => r.newOwner)).toBe(false);
   }
@@ -301,7 +305,7 @@ it('accepts a new owner as a first contact, and writes nothing when that is refu
   const posts = server([], async () => Response.json({ user_id: user }));
   const steps = [{ path: '/api/e2ee/v1/accounts/me/chains/pins', body: '{}', proof: 'p' }];
   const confirmRequest = vi.fn(async (_request: object): Promise<object> => ({ steps, safetyNumber: '1 2' }));
-  const session = { lifetime: new AbortController(), guard: async () => {}, confirmRequest } as unknown as CalendarSession;
+  const session = { identity: { email: 'Me@example.test' }, lifetime: new AbortController(), guard: async () => {}, confirmRequest } as unknown as CalendarSession;
   const first = { address: 'ann@example.test', shared: 'cal a' };
   await confirmMember(session, 'usr_ann', 'ab', first);
   // The calendar's records are read again now, for Wasm to check their grant once more.
@@ -325,6 +329,12 @@ it('accepts a new owner as a first contact, and writes nothing when that is refu
   await expect(confirmMember(session, 'usr_ann', 'ab', { address: 'boss@example.test' })).rejects.toThrow(/could not confirm that this address is theirs/);
   expect(confirmRequest).toHaveBeenCalledTimes(signed);
   expect(written()).toBe(2);
+  // Nor is anything accepted once the user's own address isn't the one their keys name. A key change is.
+  const later = server([], undefined, 'mine@example.test');
+  await expect(confirmMember(session, 'usr_ann', 'ab', first)).rejects.toThrow(/^Your address changed .* Nothing was changed\.$/);
+  expect(confirmRequest).toHaveBeenCalledTimes(signed);
+  await confirmMember(session, 'usr_ann', 'ab', { address: 'ann@example.test' });
+  expect(later.filter((p) => p === steps[0].path)).toHaveLength(1);
 });
 
 it('a new event goes to an own calendar, and to nobody else\'s unless the user picks it', () => {

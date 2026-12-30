@@ -13,13 +13,14 @@ const steps = ['/api/e2ee/v1/accounts/me/chains/pins', '/api/e2ee/v1/calendars/c
   .map(path => ({ path, body: '{}', proof: 'proof-' + path }));
 
 function session(result: object) {
-  return { lifetime: new AbortController(), guard: vi.fn(async () => {}), shareRequest: vi.fn(async () => result), accessRequest: vi.fn(async () => result) } as unknown as CalendarSession;
+  return { identity: { safetyNumber: '', defaultCalendarID: '', email: 'ann@example.test' }, lifetime: new AbortController(), guard: vi.fn(async () => {}), shareRequest: vi.fn(async () => result), accessRequest: vi.fn(async () => result) } as unknown as CalendarSession;
 }
 
-function server(fail?: string, refusal = () => new Response(null, { status: 403 })) {
+function server(fail?: string, refusal = () => new Response(null, { status: 403 }), me = () => Response.json({ authenticated: true, user: { email: 'Ann@example.test' } })) {
   const posts: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path.startsWith('/api/e2ee/v1/accounts/lookup?email=')) return Response.json({ user_id: 'usr_bob' });
+    if (path === '/api/auth/me') return me();
     if (path.includes('/chains/pins?')) return Response.json({ records: [{ seq: 1, record: 'Ag==', sealed: 'Aw==', account_key_version: 1 }] });
     if (path.endsWith('/wraps')) return Response.json({ calendar_wraps: [1, 3, 2].map(version => ({ calendar_id: 'cal-1', version, wrap_record: 'Rg' + version, wrapped_seed: 'Uw' + version })) });
     if (path.includes('/chains/') && init?.method !== 'POST') return Response.json({ records: [] });
@@ -115,6 +116,25 @@ it('writes nothing when the browser cannot verify another member', async () => {
   const posts = server();
   await expect(shareCalendar(session({ full: true, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/up to 50 people/);
   expect(posts).toHaveLength(0);
+});
+
+it('shares nothing once the address its own keys name has changed, and takes access away all the same', async () => {
+  const moved = () => Response.json({ authenticated: true, user: { email: 'anna@example.test' } });
+  let posts = server(undefined, undefined, moved);
+  const s = session({ steps, safetyNumber: 'x' });
+  await expect(shareCalendar(s, calendar, 'bob@example.test', 'reader')).rejects.toThrow(/^Your address changed .* Nothing was shared\.$/);
+  expect(s.shareRequest).not.toHaveBeenCalled();
+  expect(posts).toEqual([]);
+  // No answer is no change of address.
+  for (const me of [() => new Response(null, { status: 503 }), () => Response.json({ authenticated: false })]) {
+    posts = server(undefined, undefined, me);
+    await expect(shareCalendar(s, calendar, 'bob@example.test', 'reader')).rejects.toThrow('Calendar could not check your address. Try again.');
+    expect(posts).toEqual([]);
+  }
+  posts = server(undefined, undefined, moved);
+  await changeAccess(session({ steps: steps.slice(1) }), calendar, 'usr_bob', 'reader');
+  await changeAccess(session({ steps: steps.slice(1) }), calendar, 'usr_bob', '');
+  expect(posts).toHaveLength(4);
 });
 
 it('refuses to lower access without writing', async () => {

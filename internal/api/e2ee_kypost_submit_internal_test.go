@@ -31,7 +31,7 @@ func TestKyPostSubmitFailsClosedOnALookupError(t *testing.T) {
 			Sealed: []byte("sealed"), KyPost: &e2eeKyPostFields{Cell: "us-east-1", KeyVersion: 1, Class: contentkey.ClassOutside, Expires: now.Add(time.Hour).Unix()}}
 		msg := &store.OutboxMessage{}
 		rec := httptest.NewRecorder()
-		to, err := mailMessage(req, msg, now)
+		to, err := mailMessage(req, msg)
 		if err == nil {
 			err = s.outsideOrg(context.Background(), "org-a", to)
 		}

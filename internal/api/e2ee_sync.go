@@ -1119,7 +1119,10 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 		ExpiresAt:   &exp,
 	}
 	if req.KyPost != nil {
-		to, err := mailMessage(&req, msg, now)
+		to, err := mailMessage(&req, msg)
+		if err == nil {
+			err = mailInTime(msg, now)
+		}
 		if event := req.UID + req.RecurrenceID; err == nil && (strings.TrimSpace(req.UID) == "" || len(event) > maxEventUID || strings.ContainsFunc(event, unicode.IsControl)) {
 			err = outboxRefused("bad_kypost", "The UID of the event is required")
 		}
@@ -1153,10 +1156,10 @@ func (s *Server) handleE2EESubmitOutbox(w http.ResponseWriter, r *http.Request) 
 }
 
 // mailMessage checks external mail sealed to KyPost (EE10) and completes msg with it: sealed bytes and
-// nothing readable, a pinned key version, an expiry at most 24 hours (and KyPost's 5 minutes) ahead and
-// one of KyPost's methods. The server never re-seals; KyPost refuses the payload if any field the client
-// bound changes. The caller checks that the recipient is outside (outsideOrg).
-func mailMessage(req *e2eeOutboxRequest, msg *store.OutboxMessage, now time.Time) (itip.Address, error) {
+// nothing readable, a pinned key version and one of KyPost's methods; its expiry is mailInTime's. The
+// server never re-seals; KyPost refuses the payload if any field the client bound changes. The caller
+// checks that the recipient is outside (outsideOrg).
+func mailMessage(req *e2eeOutboxRequest, msg *store.OutboxMessage) (itip.Address, error) {
 	k := req.KyPost
 	if len(req.Sealed) == 0 || req.Skeleton != "" || len(req.EnvelopeRecord) != 0 {
 		return "", outboxRefused("plaintext_refused", "External mail is sealed to KyPost and carries nothing readable")
@@ -1165,9 +1168,6 @@ func mailMessage(req *e2eeOutboxRequest, msg *store.OutboxMessage, now time.Time
 		return "", outboxRefused("bad_kypost", "A KyPost cell, key version and class are required")
 	}
 	expires := time.Unix(k.Expires, 0).UTC()
-	if !expires.After(now) || expires.After(now.Add(store.E2EEOutboxTTL+store.KyPostExpirySlack)) {
-		return "", outboxRefused("bad_kypost", "The expiry must be in the next 24 hours")
-	}
 	switch req.Method {
 	case itip.MethodRequest, itip.MethodCancel, itip.MethodReply:
 	default:
@@ -1180,6 +1180,14 @@ func mailMessage(req *e2eeOutboxRequest, msg *store.OutboxMessage, now time.Time
 	msg.Kind, msg.Recipient, msg.Cell, msg.KeyVersion, msg.Class, msg.ExpiresAt = store.OutboxKyPost, string(to), k.Cell, k.KeyVersion, k.Class, &expires
 	msg.Method, msg.Sealed, msg.Body = req.Method, req.Sealed, []byte{} // nothing readable
 	return to, nil
+}
+
+// mailInTime refuses mail to KyPost that expires by now, or later than 24 hours (and KyPost's 5 minutes) on.
+func mailInTime(msg *store.OutboxMessage, now time.Time) error {
+	if !msg.ExpiresAt.After(now) || msg.ExpiresAt.After(now.Add(store.E2EEOutboxTTL+store.KyPostExpirySlack)) {
+		return outboxRefused("bad_kypost", "The expiry must be in the next 24 hours")
+	}
+	return nil
 }
 
 // outsideOrg refuses an org's own address as external mail, whatever a client says (EE23): only a lookup
