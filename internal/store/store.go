@@ -620,6 +620,8 @@ type CalendarStore interface {
 	// ClaimSubscriptionCheck is ClaimDueSubscription for a check somebody asks for: due or not, but only
 	// when the last check is older than notAfter (or there was none). It sets checked_at to now.
 	ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (bool, error)
+	// ClaimSubscription is ClaimDueSubscription for a change of the link: due or not.
+	ClaimSubscription(ctx context.Context, calendarID string, now time.Time) (bool, error)
 	// ReleaseSubscription ends a claim whose check recorded nothing.
 	ReleaseSubscription(ctx context.Context, calendarID string) error
 	// RecordSubscriptionCheck stores the outcome of one fetch for sub.OwnerID: validators, times, failures, error.

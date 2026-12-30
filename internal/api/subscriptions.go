@@ -67,14 +67,14 @@ func (s *Server) loadLink(w http.ResponseWriter, r *http.Request, calendarID, ra
 	return link, host, f, objs, true
 }
 
-// feedBusy reports whether err is feed.ErrBusy, and then answers 503: nothing was stored, and the link is
-// not to blame.
+// feedBusy reports whether err is feed.ErrBusy or a write that waited too long for another one, and then
+// answers 503: the request can be repeated, and the link is not to blame.
 func (s *Server) feedBusy(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, feed.ErrBusy) {
+	if !errors.Is(err, feed.ErrBusy) && !store.LockTimeout(err) {
 		return false
 	}
 	w.Header().Set("Retry-After", "60")
-	s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": feed.Message(err), "code": "unavailable"})
+	s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": feed.Message(feed.ErrBusy), "code": "unavailable"})
 	return true
 }
 
@@ -111,6 +111,13 @@ func (s *Server) notTheirs(w http.ResponseWriter, err error, msg string) bool {
 	}
 	s.writeError(w, http.StatusNotFound, msg)
 	return true
+}
+
+// linkNotChanged answers why a change of the link was not stored.
+func (s *Server) linkNotChanged(w http.ResponseWriter, r *http.Request, err error) {
+	if !s.notTheirs(w, err, noSubscription) {
+		s.feedNotStored(w, r, err)
+	}
 }
 
 const noSubscription, noCalendar = "No such subscription", "No such calendar"
@@ -181,9 +188,7 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}
-	now := time.Now().UTC()
-	sub := &store.Subscription{URLSealed: sealed, URLHost: host, ETag: f.ETag, LastModified: f.LastModified,
-		RefreshedAt: &now, CheckedAt: &now, NextCheckAt: now.Add(feed.Interval)}
+	sub := newSubscription(sealed, host, f)
 	ctx := context.WithoutCancel(r.Context())
 	switch err := s.store.Calendars().AttachSubscription(ctx, store.OrgOf(user), user.ID, c.ID, sub, feed.MaxPerUser); {
 	case errors.Is(err, store.ErrNotFound):
@@ -193,10 +198,10 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "You have reached the subscription limit", "code": "quota"})
 		return
 	case err != nil:
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		s.feedNotStored(w, r, err)
 		return
 	}
-	if err := s.feed.Replace(ctx, user.ID, c.ID, objs); err != nil {
+	if err := s.storeFirst(ctx, user.ID, c.ID, objs); err != nil {
 		_ = s.store.Calendars().DetachSubscription(ctx, user.ID, c.ID)
 		if !s.notTheirs(w, err, noCalendar) {
 			s.feedNotStored(w, r, err)
@@ -207,6 +212,26 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 	v := s.viewOf(user, c, access.Owner)
 	v.Subscription = subscriptionViewOf(sub)
 	s.writeJSON(w, http.StatusCreated, v)
+}
+
+// newSubscription is one whose events storeFirst stores next: claimed until then, so nothing else loads it or
+// changes its link.
+func newSubscription(sealed, host string, f *feed.Fetched) *store.Subscription {
+	now := time.Now().UTC()
+	claimed := now.Add(store.SubscriptionClaim)
+	return &store.Subscription{URLSealed: sealed, URLHost: host, ETag: f.ETag, LastModified: f.LastModified,
+		RefreshedAt: &now, CheckedAt: &now, NextCheckAt: now.Add(feed.Interval), ClaimedUntil: &claimed}
+}
+
+// storeFirst stores the first events of a newSubscription and ends its claim.
+func (s *Server) storeFirst(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject) error {
+	ctx, cancel := context.WithTimeout(ctx, feed.CheckTime)
+	defer cancel()
+	err := s.feed.Replace(ctx, ownerID, calendarID, objs)
+	if err == nil {
+		s.feed.Release(ctx, calendarID)
+	}
+	return err
 }
 
 func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request) {
@@ -252,9 +277,7 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}
-	now := time.Now().UTC()
-	sub := &store.Subscription{URLSealed: sealed, URLHost: host, ETag: f.ETag, LastModified: f.LastModified,
-		RefreshedAt: &now, CheckedAt: &now, NextCheckAt: now.Add(feed.Interval)}
+	sub := newSubscription(sealed, host, f)
 	// Detached: a dropped connection must not leave a calendar without its events.
 	ctx := context.WithoutCancel(r.Context())
 	err = s.store.Calendars().CreateSubscribedCalendar(ctx, c, sub, s.config.Calendar.MaxCalendarsPerUser, feed.MaxPerUser)
@@ -263,10 +286,10 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "You have reached the calendar or subscription limit", "code": "quota"})
 		return
 	case err != nil:
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		s.feedNotStored(w, r, err)
 		return
 	}
-	if err := s.feed.Replace(ctx, user.ID, c.ID, objs); err != nil {
+	if err := s.storeFirst(ctx, user.ID, c.ID, objs); err != nil {
 		_ = s.store.Calendars().DeleteCalendar(ctx, c.ID)
 		s.feedNotStored(w, r, err)
 		return
@@ -302,7 +325,34 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	link, host, f, objs, ok := s.loadLink(w, r, c.ID, b.URL)
+	// Claimed as a check is, and bounded as one: a check of the old link, on any server, would store its
+	// events over the new link's.
+	now := time.Now().UTC()
+	claimed, err := s.store.Calendars().ClaimSubscription(r.Context(), c.ID, now)
+	if err == nil && !claimed {
+		err = feed.ErrBusy
+	}
+	if err != nil {
+		s.linkNotChanged(w, r, err)
+		return
+	}
+	recorded := false
+	defer func() {
+		if !recorded {
+			s.feed.Release(r.Context(), c.ID)
+		}
+	}()
+	// Again: another change may have come before the claim.
+	if sub, err = s.store.Calendars().GetSubscription(r.Context(), c.ID); err == nil && sub.OwnerID != c.OwnerID {
+		err = store.ErrNotFound
+	}
+	if err != nil {
+		s.linkNotChanged(w, r, err)
+		return
+	}
+	loading, cancel := context.WithDeadline(r.Context(), now.Add(feed.CheckTime))
+	defer cancel()
+	link, host, f, objs, ok := s.loadLink(w, r.WithContext(loading), c.ID, b.URL)
 	if !ok {
 		return
 	}
@@ -311,39 +361,30 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(r.Context()), now.Add(feed.CheckTime))
+	defer cancel()
 	// The old link without its validators first: if a stop or a failure comes between the events and the
 	// new link, the next check fetches the old link's events again instead of hearing "not modified".
 	if err := s.store.Calendars().SetSubscriptionSource(ctx, c.OwnerID, c.ID, sub.URLSealed, sub.URLHost); err != nil {
-		if s.ownerPaused(w, r, err) || s.notTheirs(w, err, noSubscription) {
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		s.linkNotChanged(w, r, err)
 		return
 	}
 	if err := s.feed.Replace(ctx, c.OwnerID, c.ID, objs); err != nil {
-		if !s.notTheirs(w, err, noSubscription) {
-			s.feedNotStored(w, r, err)
-		}
+		s.linkNotChanged(w, r, err)
 		return
 	}
 	if err := s.store.Calendars().SetSubscriptionSource(ctx, c.OwnerID, c.ID, sealed, host); err != nil {
-		if s.ownerPaused(w, r, err) || s.notTheirs(w, err, noSubscription) {
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		s.linkNotChanged(w, r, err)
 		return
 	}
-	now := time.Now().UTC()
+	now = time.Now().UTC()
 	sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified = sealed, host, f.ETag, f.LastModified
 	sub.RefreshedAt, sub.CheckedAt, sub.NextCheckAt, sub.Failures, sub.Error = &now, &now, now.Add(feed.Interval), 0, ""
 	if err := s.store.Calendars().RecordSubscriptionCheck(ctx, sub); err != nil {
-		if s.ownerPaused(w, r, err) || s.notTheirs(w, err, noSubscription) { // the new link and its events are stored; the next check comes after the return
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		s.linkNotChanged(w, r, err) // the new link and its events are stored; the next check comes when it can
 		return
 	}
+	recorded = true
 	s.auditAction(ctx, r, "subscription.url_change", c.ID, "")
 	v := s.viewOf(sessionUser(r.Context()), c, access.Owner)
 	v.Subscription = subscriptionViewOf(sub)
@@ -381,7 +422,9 @@ func (s *Server) handleRefreshSubscription(w http.ResponseWriter, r *http.Reques
 	// request beside the refresh loop.
 	claimed, err := s.store.Calendars().ClaimSubscriptionCheck(r.Context(), c.ID, now, now.Add(-refreshSpacing))
 	if err != nil {
-		s.writeError(w, http.StatusInternalServerError, "Failed to refresh the subscription")
+		if !s.feedBusy(w, err) {
+			s.writeError(w, http.StatusInternalServerError, "Failed to refresh the subscription")
+		}
 		return
 	}
 	if !claimed {
@@ -393,7 +436,10 @@ func (s *Server) handleRefreshSubscription(w http.ResponseWriter, r *http.Reques
 	// place. The outcome, failure included, is recorded on sub and shown in the view.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), feed.CheckTime)
 	defer cancel()
-	if err := s.feed.Check(ctx, sub, now); s.feedBusy(w, err) || s.ownerPaused(w, r, err) || s.notTheirs(w, err, noSubscription) {
+	if err := s.feed.Check(ctx, sub, now); err != nil {
+		if !s.feedBusy(w, err) && !s.ownerPaused(w, r, err) && !s.notTheirs(w, err, noSubscription) {
+			s.writeError(w, http.StatusInternalServerError, "Failed to refresh the subscription")
+		}
 		return
 	}
 	v := s.viewOf(sessionUser(r.Context()), c, access.Owner)

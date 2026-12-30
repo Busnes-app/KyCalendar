@@ -465,4 +465,21 @@ func TestASubscriptionIsClaimed(t *testing.T) {
 		t.Fatal(err)
 	}
 	claim("recorded and due again", now, true)
+	link := func(what string, at time.Time, want bool) {
+		t.Helper()
+		if ok, err := cs.ClaimSubscription(ctx, c.ID, at); err != nil || ok != want {
+			t.Errorf("%s: claimed for a new link %v %v, want %v", what, ok, err, want)
+		}
+	}
+	link("a check runs", now.Add(time.Minute), false)
+	if err := cs.ReleaseSubscription(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	link("free, not due", now.Add(-24*time.Hour), true)
+	if err := cs.ReleaseSubscription(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	link("free", now, true)
+	claim("a new link is loading", now.Add(time.Minute), false)
+	byHand("a new link is loading", now.Add(time.Minute), false)
 }

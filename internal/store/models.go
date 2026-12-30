@@ -184,6 +184,8 @@ type Subscription struct {
 	Failures                                int
 	Error                                   string // short message for the last failure; "" after a success
 	FeedMark                                string // keyed fingerprint of the content a hosted refresh stored last; "" for none
+	// ClaimedUntil makes a new subscription a claimed one (ClaimDueSubscription). Reads leave it nil.
+	ClaimedUntil *time.Time
 }
 
 // WorkerWrap is one worker run's AES key wrapped to a calendar key version's public key

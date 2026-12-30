@@ -5,5 +5,7 @@ Changed
   or refreshed by hand, and a link has 15 seconds to answer, so slow links no longer delay the calendars of
   others. Several servers never load the same link twice. If all places are taken, adding or refreshing a link
   asks to try again in a minute, and the link isn't marked as failed. Adds database migration 73.
+- Outside calendars: a new link can no longer be overwritten by a check of the old one that was still running.
+  While a calendar is being checked, a change of its link asks to try again in a minute.
 - Multi-tenant: a refresh of an outside calendar now writes only the entries that changed, so apps no longer
   fetch the whole calendar again after one change.

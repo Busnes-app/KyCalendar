@@ -47,9 +47,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`), cal.ID, cal.OwnerKind, cal.OwnerID, cal.Sl
 	cal.Components = []string{"VEVENT"} // the column default: a feed mirrors events only
 	sub.CalendarID, sub.OwnerID = cal.ID, cal.OwnerID
 	if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO calendar_subscriptions
-(calendar_id, url_sealed, url_host, etag, last_modified, refreshed_at, checked_at, next_check_at, failures, error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
-		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error); err != nil {
+(calendar_id, url_sealed, url_host, etag, last_modified, refreshed_at, checked_at, next_check_at, failures, error, claimed_until)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
+		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error, utcPtr(sub.ClaimedUntil)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -199,6 +199,11 @@ func (c *calendarStore) ClaimSubscriptionCheck(ctx context.Context, calendarID s
 	return c.claim(ctx, `UPDATE calendar_subscriptions SET checked_at = ?, claimed_until = ?
 WHERE calendar_id = ? AND (checked_at IS NULL OR checked_at <= ?) AND (claimed_until IS NULL OR claimed_until <= ?)`,
 		now.UTC(), now.Add(SubscriptionClaim).UTC(), calendarID, notAfter.UTC(), now.UTC())
+}
+
+func (c *calendarStore) ClaimSubscription(ctx context.Context, calendarID string, now time.Time) (bool, error) {
+	return c.claim(ctx, `UPDATE calendar_subscriptions SET claimed_until = ? WHERE calendar_id = ? AND (claimed_until IS NULL OR claimed_until <= ?)`,
+		now.Add(SubscriptionClaim).UTC(), calendarID, now.UTC())
 }
 
 func (c *calendarStore) ReleaseSubscription(ctx context.Context, calendarID string) error {
@@ -595,9 +600,9 @@ WHERE c.owner_kind = 'user' AND c.owner_id = ?`), ownerID).Scan(&n); err != nil 
 	}
 	sub.CalendarID, sub.OwnerID = calendarID, ownerID
 	if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO calendar_subscriptions
-(calendar_id, url_sealed, url_host, etag, last_modified, refreshed_at, checked_at, next_check_at, failures, error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
-		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error); err != nil {
+(calendar_id, url_sealed, url_host, etag, last_modified, refreshed_at, checked_at, next_check_at, failures, error, claimed_until)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
+		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error, utcPtr(sub.ClaimedUntil)); err != nil {
 		return err
 	}
 	return tx.Commit()

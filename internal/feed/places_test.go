@@ -132,6 +132,18 @@ func (d *due) ReleaseSubscription(_ context.Context, id string) error {
 	return nil
 }
 
+func (d *due) GetSubscription(_ context.Context, id string) (*store.Subscription, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, s := range d.subs {
+		if s.CalendarID == id {
+			c := *s
+			return &c, nil
+		}
+	}
+	return nil, store.ErrNotFound
+}
+
 func (d *due) SubscriptionPaused(_ context.Context, id string) (bool, error) {
 	if d.paused == nil {
 		return false, nil
@@ -333,6 +345,27 @@ func TestAClaimedLinkIsLeftAlone(t *testing.T) {
 	f.r.checkDue(t.Context(), f.d.subs[0])
 	if f.hits != 0 || f.d.released["c"] != 0 {
 		t.Errorf("%d fetches, released %d times, want none", f.hits, f.d.released["c"])
+	}
+}
+
+// A check works on the subscription as it is once claimed, not as it was when somebody read it: with the link
+// it has now, and not at all for a former owner.
+func TestACheckReadsTheLinkAgain(t *testing.T) {
+	f := newFeeds(t)
+	f.add(t, "o", "c", "/quick")
+	read := *f.d.subs[0]
+	read.URLSealed, read.ETag = "the link before", "its validator"
+	if err := f.r.Check(t.Context(), &read, time.Now()); err != nil || f.hits != 1 {
+		t.Errorf("%d fetches %v, want one", f.hits, err)
+	}
+	if got := f.d.checked["c"]; got == nil || got.Error != "" || got.ETag != "" || got.URLSealed != f.d.subs[0].URLSealed {
+		t.Errorf("recorded %+v, want the link of now", got)
+	}
+	delete(f.d.checked, "c")
+	read = *f.d.subs[0]
+	read.OwnerID = "former"
+	if err := f.r.Check(t.Context(), &read, time.Now()); !errors.Is(err, store.ErrNotFound) || f.hits != 1 || f.d.checked["c"] != nil || f.d.released["c"] != 1 {
+		t.Errorf("for a former owner: %v, %d fetches, recorded %+v, released %d times", err, f.hits, f.d.checked["c"], f.d.released["c"])
 	}
 }
 

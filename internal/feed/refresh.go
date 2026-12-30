@@ -189,22 +189,34 @@ func backoff(n int) time.Duration {
 // so that a claim never ends before its check.
 const CheckTime = 90 * time.Second
 
-// Check fetches sub's link once and mirrors it, for a caller who claimed sub. The outcome is recorded on sub
-// and in the store whether it succeeds or not; the error returned is the failure, recorded if it is the
-// fetch's. If the owner isn't active, before the fetch or during it, it is store.ErrOwnerPaused; then, and
-// when that can't be read, the stored subscription stays as it was, and due. So it does, with
-// store.ErrNotFound, if the calendar has another owner by then: the next check is theirs. And with ErrBusy,
-// if no place was free or other writes took too long.
+// Release ends the claim of calendarID, also when ctx has ended. If it fails, the claim ends by itself.
+func (r *Refresher) Release(ctx context.Context, calendarID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = r.Store.Calendars().ReleaseSubscription(ctx, calendarID)
+}
+
+// Check fetches sub's link once and mirrors it, for a caller who claimed sub. The outcome, the link's failure
+// included, is recorded on sub and in the store. An error means that nothing is on record: the stored
+// subscription stays as it was, and due. It is store.ErrOwnerPaused if the owner isn't active, before the
+// fetch or during it; store.ErrNotFound if the calendar has another owner by then: the next check is theirs;
+// ErrBusy if no place was free or other writes took too long; else the store's.
 func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time.Time) error {
 	recorded := false
 	defer func() {
 		if !recorded {
-			// Also when ctx has ended. If it fails, the claim ends by itself.
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = r.Store.Calendars().ReleaseSubscription(ctx, sub.CalendarID)
+			r.Release(ctx, sub.CalendarID)
 		}
 	}()
+	// sub was read before the claim: its link may have been changed since.
+	fresh, err := r.Store.Calendars().GetSubscription(ctx, sub.CalendarID)
+	if err != nil {
+		return err
+	}
+	if fresh.OwnerID != sub.OwnerID {
+		return store.ErrNotFound
+	}
+	*sub = *fresh
 	var unread error // the owner's state
 	admit := func() error {
 		paused, err := r.Store.Calendars().SubscriptionPaused(ctx, sub.CalendarID)
@@ -234,11 +246,11 @@ func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time
 		// Jitter spreads many subscriptions to one host over the interval.
 		sub.NextCheckAt = now.Add(Interval + rand.N(2*time.Minute))
 	}
-	if rerr := r.Store.Calendars().RecordSubscriptionCheck(ctx, sub); rerr != nil {
-		return rerr // the fetch's error is not on record: owner stopped meanwhile, or not stored
+	if err := r.Store.Calendars().RecordSubscriptionCheck(ctx, sub); err != nil {
+		return err
 	}
 	recorded = true
-	return err
+	return nil
 }
 
 // Load fetches link and parses it into calendarID's objects. objs is nil when the server
@@ -358,7 +370,13 @@ func (r *Refresher) checkDue(ctx context.Context, sub *store.Subscription) {
 	if !claimed {
 		return
 	}
-	if err := r.Check(ctx, sub, now); err != nil && !errors.Is(err, store.ErrOwnerPaused) {
+	switch err := r.Check(ctx, sub, now); {
+	case errors.Is(err, store.ErrOwnerPaused):
+	case errors.Is(err, ErrBusy):
 		log.Printf("[FEED] %s: %s", sub.CalendarID, Message(err))
+	case err != nil:
+		log.Printf("[FEED] %s: the check is not on record: %s", sub.CalendarID, store.Cause(err))
+	case sub.Error != "":
+		log.Printf("[FEED] %s: %s", sub.CalendarID, sub.Error)
 	}
 }

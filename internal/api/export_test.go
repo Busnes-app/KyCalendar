@@ -267,6 +267,13 @@ func SetOrgAdminClaimForTest(s *Server, org store.OrgID, userID, sessionID strin
 	s.orgSigning = testOrgAdminGrant{org, userID, sessionID}
 }
 
+// ForgetAttemptsForTest empties the limiter of a server on SQLite.
+func ForgetAttemptsForTest(s *Server) {
+	s.attemptsMu.Lock()
+	defer s.attemptsMu.Unlock()
+	clear(s.attempts)
+}
+
 // WindowKeysForTest lists every live rate window key, per-IP and per-account, as stored: the
 // database rows on PostgreSQL, the process maps on SQLite. Test-only.
 func WindowKeysForTest(s *Server) []string {

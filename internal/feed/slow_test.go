@@ -39,12 +39,16 @@ func TestParseStopsAtItsDeadline(t *testing.T) {
 type unread struct {
 	store.Store
 	store.CalendarStore
-	t *testing.T
+	t   *testing.T
+	sub store.Subscription
 }
 
 func (u unread) Calendars() store.CalendarStore { return u }
 func (unread) SubscriptionPaused(context.Context, string) (bool, error) {
 	return false, context.DeadlineExceeded
+}
+func (u unread) GetSubscription(context.Context, string) (*store.Subscription, error) {
+	return &u.sub, nil
 }
 func (unread) ReleaseSubscription(context.Context, string) error { return nil }
 func (u unread) RecordSubscriptionCheck(_ context.Context, s *store.Subscription) error {
@@ -56,12 +60,14 @@ func (u unread) RecordSubscriptionCheck(_ context.Context, s *store.Subscription
 func TestCheckRecordsNothingWhileTheOwnerIsUnread(t *testing.T) {
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("fetched") }))
 	defer ts.Close()
-	r := &Refresher{Store: unread{t: t}, Key: make([]byte, 32), Client: tlsClient(ts, allowAll)}
+	r := &Refresher{Key: make([]byte, 32), Client: tlsClient(ts, allowAll)}
 	sealed, err := Seal(r.Key, ts.URL+"/cal.ics")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Check(context.Background(), &store.Subscription{CalendarID: "c", URLSealed: sealed}, time.Now()); !errors.Is(err, context.DeadlineExceeded) {
+	sub := store.Subscription{CalendarID: "c", URLSealed: sealed}
+	r.Store = unread{t: t, sub: sub}
+	if err := r.Check(context.Background(), &sub, time.Now()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Check: %v, want the store's error", err)
 	}
 }
