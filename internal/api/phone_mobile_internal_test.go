@@ -123,6 +123,22 @@ func TestAndroidLibraryWrites(t *testing.T) {
 		}
 		return rec.Body.Bytes()
 	}
+	// checked is the entry as the app hands it over: with what LateParts says at a first reading.
+	checked := func(target string) []byte {
+		t.Helper()
+		item, err := clientcore.ParseItem(served(target))
+		if err != nil {
+			t.Fatal(err)
+		}
+		late, err := mobile.LateParts(toJSON(t, map[string]any{"Sealed": item.Sealed}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(late, &item.Late); err != nil {
+			t.Fatal(err)
+		}
+		return toJSON(t, item)
+	}
 	// title is what the browser reads there.
 	title := func(calendar, uid string) any {
 		t.Helper()
@@ -206,16 +222,16 @@ func TestAndroidLibraryWrites(t *testing.T) {
 		write(412, "PUT", target, stale, map[string]string{"If-Match": etag})
 		etag = rec.Header().Get("ETag")
 	}
-	etag = write(200, "PUT", target, sealed(calendars[calID].SealEditEvent(served(target), []byte(`{"fields":`+string(event("Three"))+`,"scope":"all"}`), at)), map[string]string{"If-Match": etag})
+	etag = write(200, "PUT", target, sealed(calendars[calID].SealEditEvent(checked(target), []byte(`{"fields":`+string(event("Three"))+`,"scope":"all"}`), at)), map[string]string{"If-Match": etag})
 	if got := title(calID, uid); got != "Three" {
 		t.Fatalf("title %v", got)
 	}
-	etag = write(200, "PUT", target, sealed(calendars[calID].SealDeleteOccurrence(served(target), "20261215T090000Z", at)), map[string]string{"If-Match": etag})
+	etag = write(200, "PUT", target, sealed(calendars[calID].SealDeleteOccurrence(checked(target), "20261215T090000Z", at)), map[string]string{"If-Match": etag})
 	write(204, "DELETE", fmt.Sprintf("%s?expect_parts_version=%d", target, partsOf(target)), nil, map[string]string{"If-Match": etag})
 
 	task := mobile.NewUID()
 	etag = write(201, "PUT", object(listID, task), sealed(calendars[listID].SealNewTask(task, []byte(`{"title":"Pay rent"}`), at)), map[string]string{"If-None-Match": "*"})
-	write(200, "PUT", object(listID, task), sealed(calendars[listID].SealEditTask(served(object(listID, task)), []byte(`{"title":"Pay the rent"}`), "Europe/London", at)), map[string]string{"If-Match": etag})
+	write(200, "PUT", object(listID, task), sealed(calendars[listID].SealEditTask(checked(object(listID, task)), []byte(`{"title":"Pay the rent"}`), "Europe/London", at)), map[string]string{"If-Match": etag})
 	if got := title(listID, task); got != "Pay the rent" {
 		t.Fatalf("title %v", got)
 	}

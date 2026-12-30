@@ -125,12 +125,16 @@ func write(c *Calendar, in [][]byte, op func(*clientcore.Collection) (*clientcor
 	return out, nil
 }
 
-// edit is write for a change to a served object (JSON, clientcore.PersonalItem, its "late" filled in).
+// edit is write for a change to a served object (JSON, clientcore.PersonalItem). Its "late" must be there, also
+// when LateParts found none: without it nobody checked, and that is not "nothing late".
 func (c *Calendar) edit(served []byte, in [][]byte, op func(*clientcore.Collection, clientcore.PersonalItem) (*clientcore.SealedEntry, error)) (*SealedEntry, error) {
 	return write(c, append(in, served), func(core *clientcore.Collection) (*clientcore.SealedEntry, error) {
 		item, err := clientcore.ParseItem(served)
 		if err != nil {
 			return nil, err
+		}
+		if item.Late == nil {
+			return nil, errFailed
 		}
 		if err := clientcore.PhoneEntryRefusal(item); err != nil {
 			return nil, err

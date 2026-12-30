@@ -184,12 +184,12 @@ func TestSealingRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := asJSON(t, f.Task)
+	item := checked(t, f.Task)
 	e, err := own.SealNewEvent("u", []byte(newEvent), at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	meeting := asJSON(t, clientcore.PersonalItem{UID: "u", Component: "VEVENT", Sealed: e.Sealed(),
+	meeting := checked(t, clientcore.PersonalItem{UID: "u", Component: "VEVENT", Sealed: e.Sealed(),
 		Skeleton: strings.Replace(string(e.Skeleton()), "END:VEVENT", "ORGANIZER:mailto:alice@example.test\r\nATTENDEE:mailto:bob@example.test\r\nEND:VEVENT", 1)})
 	calls := func(c *Calendar) map[string]error {
 		out := map[string]error{}
@@ -221,7 +221,8 @@ func TestSealingRefusals(t *testing.T) {
 			return own.SealEditEvent(item, []byte(`{"fields":`+newEvent+`,"scope":"all"}`), at)
 		}, clientcore.RefusedInvalid},
 		"no item":        {func() (*SealedEntry, error) { return own.SealEditTask([]byte(`{`), []byte(newTask), "UTC", at) }, clientcore.RefusedFailed},
-		"another's item": {func() (*SealedEntry, error) { return own.SealEditTask(asJSON(t, f.Event), []byte(newTask), "UTC", at) }, clientcore.RefusedInvalid},
+		"another's item": {func() (*SealedEntry, error) { return own.SealEditTask(checked(t, f.Event), []byte(newTask), "UTC", at) }, clientcore.RefusedInvalid},
+		"never checked for late parts": {func() (*SealedEntry, error) { return own.SealEditTask(asJSON(t, f.Task), []byte(newTask), "UTC", at) }, clientcore.RefusedFailed},
 		"a meeting, edited": {func() (*SealedEntry, error) {
 			return own.SealEditEvent(meeting, []byte(`{"fields":`+newEvent+`,"scope":"all"}`), at)
 		}, clientcore.RefusedNotYours},
@@ -284,6 +285,19 @@ func TestSealedEntries(t *testing.T) {
 	}
 }
 
+// checked is item as an app hands it over at its first reading: with what LateParts says.
+func checked(t *testing.T, item clientcore.PersonalItem) []byte {
+	t.Helper()
+	late, err := LateParts(asJSON(t, map[string]any{"Sealed": item.Sealed}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(late, &item.Late); err != nil {
+		t.Fatal(err)
+	}
+	return asJSON(t, item)
+}
+
 // The last occurrence is deleted with its entry: neither an entry nor an error.
 func TestSealDeleteOfTheLastOccurrence(t *testing.T) {
 	f := loadWebAccount(t)
@@ -298,7 +312,7 @@ func TestSealDeleteOfTheLastOccurrence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := asJSON(t, clientcore.PersonalItem{UID: "last", Component: "VEVENT", Skeleton: string(e.Skeleton), Sealed: e.Sealed})
+	item := checked(t, clientcore.PersonalItem{UID: "last", Component: "VEVENT", Skeleton: string(e.Skeleton), Sealed: e.Sealed})
 	if e, err := c.SealDeleteOccurrence(item, "20261214T090000Z", at); err != nil || e != nil {
 		t.Errorf("%v %v", e, err)
 	}
