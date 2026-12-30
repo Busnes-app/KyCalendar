@@ -195,6 +195,9 @@ replayed. Nothing after S7 uses B except the restore of K.
 | KyRecovery | A synthetic ceremony that a harness can run without a person | Unverified |
 | Harness | `e2e/suite/` itself: images, `apps.lock`, compose file, driver, workflow | Scaffold built 2026-11-25; live KyPost + S6/S7 added 2026-11-27. `TestSmoke` runs all five apps live (KyCalendar X1/X2/Y, KyIdentity, KyMessages, KyPost, and KyNotes since 2026-11-27) and verifies release-gate and non-`.test` issuer refusals. `TestScenarios` exercises S1–S3, S6 (org suspension & resume), and S7 (org deletion & purge) across KyIdentity, KyCalendar, KyMessages, KyPost and KyNotes (with a KyNotes cross-org isolation row), logging checks that require CoreDNS, the other apps' S3 buckets, or KyRecovery as `NOT RUN:`. S3 (SeaweedFS) is in the run for KyNotes. |
 
+Since 2026-12-29 a multi-tenant KyCalendar makes no capsule: S6b's **K** is then a backup of X's PostgreSQL
+database, and S8 restores it and runs `fence-restored-database` ([RESTORE.md](../../RESTORE.md)).
+
 Order: the four gate PRs are independent and small, and each can merge with its release check while
 nothing yet builds with the tag. S1–S3, S6, and S7 now run end-to-end across all four apps
 (excluding native SMTP/IMAP, S3 storage/backups, and KyRecovery). Remaining scenarios: S4

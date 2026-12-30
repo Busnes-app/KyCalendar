@@ -337,7 +337,7 @@ of exempted requests; and each replica's own lookup of the KyPost and KyMessages
 ### Background work
 
 One replica at a time runs the scheduled jobs (deliveries, meetings, suite groups,
-subscriptions, pruning, the backup schedule), elected by a PostgreSQL session lock that is
+subscriptions, pruning, and on a single-tenant server the backup schedule), elected by a PostgreSQL session lock that is
 probed every second; a replica that loses its database connection stops them within about two
 seconds, and the next owner waits three seconds before it starts. This is single ownership,
 not exactly-once: the jobs are already idempotent (copies are written against their ETag, a

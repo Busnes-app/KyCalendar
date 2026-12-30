@@ -142,8 +142,12 @@ func PinRecoveryKey(ctx context.Context, cfg *config.Config, st store.Store, k r
 }
 
 // PinLocked is PinRecoveryKey's body; the caller holds the pin lock. pinned reports that k's
-// pin stands, which is true even when the PostgreSQL record write after it fails.
+// pin stands, which is true even when the PostgreSQL record write after it fails. A
+// multi-tenant server pins nothing, so it cannot be paired either (Refused).
 func PinLocked(ctx context.Context, cfg *config.Config, st store.Store, k recoveryclient.RecoveryKey) (pinned bool, err error) {
+	if err := Refused(ctx, cfg, st); err != nil {
+		return false, err
+	}
 	dir := cfg.Database.DataDir
 	path := recoveryclient.RecoveryKeyPath(dir)
 	_, statErr := os.Lstat(path)

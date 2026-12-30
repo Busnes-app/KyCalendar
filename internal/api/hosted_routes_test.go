@@ -94,6 +94,8 @@ func TestHostedMuxAllowlist(t *testing.T) {
 		"GET /api/encryption", "POST /api/encryption/recovery-code", "POST /api/encryption/setup", "POST /api/encryption/unlock", "POST /api/encryption/end-transition",
 		"/mcp", "/scim/v2", "/scim/v2/",
 		"/api/auth/login", "POST /api/auth/signin-route", "/api/auth/change-password",
+		"POST /api/backup/drill", "POST /api/backup/export-capsule", "POST /api/backup/pair-remote", "POST /api/backup/deposit",
+		"DELETE /api/backup/pairing", "POST /api/backup/pin-key", "PUT /api/backup/schedule", "GET /api/backup/status",
 	}
 	for _, f := range forbidden {
 		if slices.Contains(routes, f) {
@@ -114,6 +116,13 @@ func TestHostedMuxAllowlist(t *testing.T) {
 		{"POST", "/api/tasks/flag"},
 		{"GET", "/api/app-passwords"},
 		{"GET", "/api/encryption"},
+		{"POST", "/api/backup/pair-remote"},
+		{"POST", "/api/backup/pin-key"},
+		{"POST", "/api/backup/deposit"},
+		{"PUT", "/api/backup/schedule"},
+		{"POST", "/api/backup/export-capsule"},
+		{"POST", "/api/backup/drill"},
+		{"GET", "/api/backup/status"},
 	} {
 		req := httptest.NewRequest(probe[0], probe[1], nil)
 		w := httptest.NewRecorder()
