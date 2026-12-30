@@ -298,16 +298,7 @@ func TestANewSubscriptionIsClaimedUntilItsEventsAreStored(t *testing.T) {
 // loads anything. If the first fails, the calendar can be subscribed again.
 func TestTwoServersSubscribeACalendarOnce(t *testing.T) {
 	w := newP6World(t)
-	st, err := store.Open(w.ctx, w.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if err := st.ServeCells([]string{"us-east-1"}); err != nil {
-		t.Fatal(err)
-	}
-	other := api.NewServer(w.env.cfg, st)
-	api.SetFeedClientForTest(other, w.client)
+	other := w.otherServer()
 	calID := api.CalendarIDForTest("cal_p6_twice")
 	w.createFeedCalendar(w.alice, calID, "Feed", "")
 	for _, c := range []struct{ status, want int }{

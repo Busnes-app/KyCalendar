@@ -166,19 +166,30 @@ func (c marksThenChangeCalendars) SubscriptionMarks(ctx context.Context, id stri
 	return m, err
 }
 
-// Several servers on one database, and a refresh by hand beside them, load a due link once.
-func TestTwoServersLoadALinkOnce(t *testing.T) {
-	w := newP6World(t)
-	st, err := store.Open(w.ctx, w.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if err := st.ServeCells([]string{"us-east-1"}); err != nil {
-		t.Fatal(err)
+// otherServer is a second server on w's database: on PostgreSQL with connections of its own. On SQLite, where
+// only one process runs, on the one connection they share, as the loop and the requests of that process do.
+func (w *p6World) otherServer() *api.Server {
+	w.t.Helper()
+	st := w.st
+	if w.db.Driver == "postgres" {
+		var err error
+		if st, err = store.Open(w.ctx, w.db); err != nil {
+			w.t.Fatal(err)
+		}
+		w.t.Cleanup(func() { st.Close() })
+		if err := st.ServeCells([]string{"us-east-1"}); err != nil {
+			w.t.Fatal(err)
+		}
 	}
 	other := api.NewServer(w.env.cfg, st)
 	api.SetFeedClientForTest(other, w.client)
+	return other
+}
+
+// Several servers on one database, and a refresh by hand beside them, load a due link once.
+func TestTwoServersLoadALinkOnce(t *testing.T) {
+	w := newP6World(t)
+	other := w.otherServer()
 
 	const links = 6
 	past := time.Now().Add(-2 * time.Minute)

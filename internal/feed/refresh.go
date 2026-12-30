@@ -331,8 +331,9 @@ func (r *Refresher) RunDue(ctx context.Context) {
 				tried[sub.CalendarID] = true
 				running[party]++
 				n++
+				own := *sub // the check writes to it, while next still reads subs
 				go func() {
-					r.checkDue(ctx, sub)
+					r.checkDue(ctx, &own)
 					done <- party
 				}()
 			}

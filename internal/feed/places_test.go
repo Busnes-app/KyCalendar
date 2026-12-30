@@ -151,7 +151,10 @@ func (d *due) SubscriptionPaused(_ context.Context, id string) (bool, error) {
 	return d.paused(id)
 }
 
-func (d *due) RecordSubscriptionCheck(_ context.Context, s *store.Subscription) error {
+func (d *due) RecordSubscriptionCheck(ctx context.Context, s *store.Subscription) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.checked[s.CalendarID], d.claimed[s.CalendarID] = s, false
@@ -284,6 +287,32 @@ func TestASlowLinkEnds(t *testing.T) {
 	f.r.RunDue(t.Context())
 	if s := f.d.checked["c"]; s == nil || s.Failures != 1 || s.Error != string(errSlow) {
 		t.Errorf("recorded %+v, want one failure, %q", s, errSlow)
+	}
+}
+
+// A server that stops, or no longer runs the jobs, ends the checks under way and starts no other. Their claims go.
+func TestAStopEndsTheRun(t *testing.T) {
+	f := newFeeds(t)
+	for i := range 10 {
+		f.add(t, store.OrgID(fmt.Sprintf("o-%d", i)), fmt.Sprintf("s-%d", i), "/slow")
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); f.r.RunDue(ctx) }()
+	slow := func() int { f.mu.Lock(); defer f.mu.Unlock(); return f.slow }
+	eventually(t, "all places are in use", func() bool { return slow() == maxPlaces })
+	stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the run goes on 5 s after the stop")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.d.mu.Lock()
+	defer f.d.mu.Unlock()
+	if f.hits != maxPlaces || len(f.d.checked) != 0 || len(f.d.released) != maxPlaces {
+		t.Errorf("%d links loaded, %d recorded, %d claims released; want %d, none, %d", f.hits, len(f.d.checked), len(f.d.released), maxPlaces, maxPlaces)
 	}
 }
 
