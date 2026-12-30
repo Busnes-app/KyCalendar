@@ -54,7 +54,8 @@ repository as a copy.
   `front`, with each app's CSRF double submit, KyIdentity sign-in and step-up.
 - `passkey_test.go`: a software passkey for each person. KyIdentity restricts administrators and
   every member of a hosted organization until they have a second factor, so `signIn` enrolls one on
-  the first sign-in, and later sign-ins and step-ups use it.
+  the first sign-in, and later sign-ins and step-ups use it. The driver makes P-256 keys; a passkey
+  Chromium made for a newcomer can be ML-DSA-65, and the driver signs with either.
 - `opaque_test.go`: the client half of KyIdentity's OPAQUE password registration, sign-in and
   step-up. KyIdentity takes no passwords. `github.com/bytemare/opaque` stays at the version the
   pinned KyIdentity uses; the key stretching setting is cheap because the server never checks it.

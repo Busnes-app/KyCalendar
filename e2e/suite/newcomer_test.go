@@ -1,7 +1,7 @@
 package suite
 
 import (
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -209,10 +209,11 @@ func (s *suite) newcomer(t *testing.T, key, email string) *browser {
 		t.Fatal("the passkey can't be read")
 	}
 	private, err := x509.ParsePKCS8PrivateKey(der)
-	if err != nil {
+	signer, ok := private.(crypto.Signer)
+	if err != nil || !ok {
 		t.Fatal("the passkey can't be read")
 	}
-	s.passkeys[email] = &passkey{id: id, key: private.(*ecdsa.PrivateKey), count: p.Count + 5000}
+	s.passkeys[email] = &passkey{id: id, key: signer, count: p.Count + 5000}
 	b := s.browser()
 	b.signIn(email, p.Password)
 	return b
