@@ -36,7 +36,7 @@ func copyBody(replaces, wrapped []byte) string {
 	return string(body)
 }
 
-// anotherCopy is as long as was and has the form of an envelope, as the same seeds under another key have.
+// anotherCopy is as long as was and has the form of an envelope, which is all the server can tell of one.
 func anotherCopy(t *testing.T, was []byte) []byte {
 	return append([]byte{1, 0, 0, 0, 1}, random(t, len(was)-5)...)
 }
@@ -58,8 +58,9 @@ func wantCode(t *testing.T, got *httptest.ResponseRecorder, status int, code str
 	}
 }
 
-// Only the copy changes: the slot's public key, its records, the account's keys and the entries stay, and what
-// the copy holds still opens them. Of two browsers that made one from the same copy, one wins.
+// Only the copy changes: the slot's public key, its records, the account's keys and the entries stay, and the
+// account's seeds still open them. That a copy holds those seeds is the page's part (web/src/storeKeyAgain.test.ts):
+// here it is only something of an envelope's form. Of two browsers that made one from the same copy, one wins.
 func TestKeyringCopyIsReplacedOnce(t *testing.T) {
 	w := newExportWorld(t)
 	first, handoff := w.signIn("alice", false)

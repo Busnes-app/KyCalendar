@@ -7,7 +7,7 @@ import { captureCalendarHandoff, unlockCalendar } from './calendarUnlock';
 import { encodeBytes, openEnvelope, sealEnvelope, type CachedKek, type SeedRow } from './ky-ui/keyring';
 
 // The browser's store, which outlives a page, and the key KyIdentity delivers. The envelopes are real.
-const kept = vi.hoisted(() => ({ kek: undefined as unknown, seeds: new Map<string, unknown>(), puts: 0 }));
+const kept = vi.hoisted(() => ({ kek: undefined as unknown, seeds: new Map<string, unknown>(), puts: 0, stored: async () => {} }));
 const identity = vi.hoisted(() => ({ key: 1, delivers: true, exportOnly: false }));
 vi.mock('./ky-ui/keyring', async importActual => ({
   ...await importActual<typeof import('./ky-ui/keyring')>(),
@@ -15,11 +15,15 @@ vi.mock('./ky-ui/keyring', async importActual => ({
     putSeed: async (row: SeedRow) => { kept.seeds.set(row.keyring_pk, row); },
     getSeed: async (pk: string) => kept.seeds.get(pk), deleteSeed: async (pk: string) => { kept.seeds.delete(pk); },
     purgeSeeds: async () => { kept.seeds.clear(); },
-    putKek: async (row: CachedKek) => { kept.kek = row; kept.puts++; },
+    putKek: async (row: CachedKek) => { kept.kek = row; kept.puts++; await kept.stored(); },
     getKek: async () => kept.kek, deleteKek: async () => { kept.kek = undefined; },
   }),
 }));
-const wasm = vi.hoisted(() => ({ unlockAccount: vi.fn(async () => ({ safetyNumber: '', defaultCalendarID: 'personal' })), writeProof: vi.fn(async () => 'proof') }));
+const wasm = vi.hoisted(() => ({
+  enrollmentIdentity: async () => new Uint8Array(32).fill(7),
+  enrollmentRequest: vi.fn(async (_scope: object, _payload: Uint8Array, _identity: Uint8Array, wrapped: Uint8Array) => wrapped.slice()),
+  unlockAccount: vi.fn(async () => ({ safetyNumber: '', defaultCalendarID: 'personal' })), writeProof: vi.fn(async () => 'proof'),
+}));
 vi.mock('./calendarWasm', () => ({
   calendarXWing: { open: async () => new Uint8Array(32).fill(identity.key) }, wipeCalendarAccount: vi.fn(), calendarCrypto: wasm,
 }));
@@ -27,12 +31,14 @@ vi.mock('./calendarWasm', () => ({
 const issuer = 'https://id.example';
 const user = { id: 'account', email: 'a@example.org' };
 const context = { app: 'kycalendar', orgId: 'org-a', userId: 'member', purpose: 'slot-seed', keyVersion: 1 };
+const packet = encodeBytes(Uint8Array.from({ length: 1169 }, (_, i) => i ? 0 : 1));
 const seeds = new Uint8Array(161).fill(7);
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 const kek = (n: number) => webcrypto.subtle.importKey('raw', new Uint8Array(32).fill(n), 'HKDF', false, ['deriveKey', 'deriveBits']) as Promise<CryptoKey>;
 const sealed = async (n: number) => sealEnvelope(await kek(n), context, seeds.slice());
 
-let wrapped: Uint8Array;
+let wrapped: Uint8Array | undefined; // undefined: not set up yet
+let enroll: (copy: Uint8Array) => Promise<Response>;
 let slots: () => Response | undefined;
 let answer: (body: { replaces: string; wrapped: string }) => Response | Promise<Response>;
 let sent: { init: RequestInit; body: { replaces: string; wrapped: string } }[];
@@ -42,9 +48,10 @@ beforeEach(async () => {
   vi.stubGlobal('crypto', webcrypto);
   vi.stubGlobal('CryptoKey', (await kek(1)).constructor); // jsdom has none, and the cache checks for it
   localStorage.clear();
-  Object.assign(kept, { kek: undefined, puts: 0 });
+  Object.assign(kept, { kek: undefined, puts: 0, stored: async () => {} });
   Object.assign(identity, { key: 1, delivers: true, exportOnly: false });
   wrapped = await sealed(1);
+  enroll = async copy => { if (wrapped) return new Response(null, { status: 409 }); wrapped = copy; return new Response(null, { status: 201 }); };
   slots = () => undefined;
   sent = [];
   answer = body => { wrapped = new Uint8Array(Buffer.from(body.wrapped, 'base64')); return new Response(null, { status: 204 }); };
@@ -52,9 +59,11 @@ beforeEach(async () => {
     const path = String(input);
     if (path.endsWith('/keyring-binding')) return Response.json({
       issuer, org_id: 'org-a', user_id: 'member', client_id: 'kycalendar', code: 'code', nonce: 'nonce', keyring_pk: 'pk',
-      redirect_uri: location.origin + '/api/sso/kysignon/callback', handoff_expected: true, delivered: identity.delivers && !identity.exportOnly, export_only: identity.exportOnly });
+      redirect_uri: location.origin + '/api/sso/kysignon/callback', handoff_expected: true, delivered: identity.delivers && !identity.exportOnly, export_only: identity.exportOnly,
+      ...(identity.exportOnly ? {} : { enrollment_cap_sealed: packet }) });
     if (path.endsWith('/api/auth/session')) return Response.json({ account_id: user.id, org_id: 'org-a', subject: 'member', proof_binding: 'a'.repeat(64) });
-    if (path.endsWith('/slots')) return slots() ?? Response.json({ slots: [{ slot_id: 'keyring', kind: 'keyring', wrapped: b64(wrapped), account_wrap: 'Aw==', account_wrap_record: 'BA==', params: 'BQ' }] });
+    if (path.endsWith('/enroll')) return await enroll(new Uint8Array(await (init.body as Blob).arrayBuffer()));
+    if (path.endsWith('/slots')) return slots() ?? Response.json({ slots: !wrapped ? [] : [{ slot_id: 'keyring', kind: 'keyring', wrapped: b64(wrapped), account_wrap: 'Aw==', account_wrap_record: 'BA==', params: 'BQ' }] });
     if (path.endsWith('/accounts/me/keyring')) {
       const body = JSON.parse(String(init.body));
       sent.push({ init, body });
@@ -66,15 +75,13 @@ beforeEach(async () => {
 });
 afterEach(() => { session?.close(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
-/** The page a sign-in returns to. */
-async function signIn(key: number) {
-  session?.close();
+/** The page a sign-in returns to; another tab stays open. */
+async function signIn(key: number, tab: CalendarSession | undefined | null = session) {
+  tab?.close();
   identity.key = key;
-  const packet = new Uint8Array(1169);
-  packet[0] = 1;
   kept.seeds.set('pk', { seed: new Uint8Array(32).fill(3), expiresAt: Date.now() + 60_000, keyring_pk: 'pk' });
   sessionStorage.setItem(pendingHandoffKey, '1');
-  if (identity.delivers) location.hash = `#kh=${encodeBytes(packet)}&kh_kv=1&kh_pk=xwing%3A1&kh_rv=891e7472-6f51-4579-8fe8-d1f0280be898`;
+  if (identity.delivers) location.hash = `#kh=${packet}&kh_kv=1&kh_pk=xwing%3A1&kh_rv=891e7472-6f51-4579-8fe8-d1f0280be89${key}`;
   captureCalendarHandoff();
   session = new CalendarSession(vi.fn());
   await unlockCalendar(session, user, issuer);
@@ -111,9 +118,72 @@ it('puts a new key that opens the copy in the old one\'s place', async () => {
   expect(await keeps(2)).toBe(true);
 });
 
+// The first tab's setup is under way with the first key when KyIdentity replaces it and a second tab signs in.
+it('keeps the key that another tab is setting the calendar up with', async () => {
+  wrapped = undefined;
+  let commit = () => {};
+  const first = new Promise<void>(reached => {
+    enroll = copy => new Promise(done => {
+      commit = () => { wrapped = copy; done(new Response(null, { status: 201 })); };
+      reached();
+    });
+  });
+  const one = signIn(1);
+  await first;
+  const tab = session;
+  enroll = async () => { expect(await keeps(1)).toBe(true); commit(); return new Response(null, { status: 409 }); };
+  await signIn(2, null);
+  await one;
+  expect(await openEnvelope(await kek(1), context, wrapped!)).toHaveLength(161);
+  expect(await keeps(1)).toBe(true);
+  expect(session.identity).toBeDefined();
+  expect(session.fresh).toBeDefined();
+  await tab.guard();
+  tab.close();
+  await expect(session.storeAgain()).resolves.toBe('stored');
+  expect(await keeps(2)).toBe(true);
+});
+
+it('sees the key that another tab stored while this one was signing in', async () => {
+  await signIn(1);
+  const others = kept.kek;
+  kept.kek = undefined;
+  const answers = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (...args) => {
+    if (String(args[0]).endsWith('/keyring-binding')) kept.kek = others;
+    return answers(...args);
+  });
+  await signIn(2);
+  expect(await keeps(1)).toBe(true);
+  expect(session.fresh).toBeDefined();
+});
+
+it('goes on when the page checks its key just as the new one takes the old one\'s place', async () => {
+  await signIn(1);
+  wrapped = await sealed(2);
+  kept.stored = () => session.guard();
+  await signIn(2);
+  expect(session.lifetime.signal.aborted).toBe(false);
+  expect(session.identity).toBeDefined();
+});
+
+it('sets the calendar up with the new key when the old one opens nothing yet, and keeps the old one until then', async () => {
+  await signIn(1);
+  wrapped = undefined;
+  const commit = enroll;
+  enroll = async () => new Response(null, { status: 503 });
+  await expect(signIn(2)).rejects.toThrow('interrupted');
+  expect(await keeps(1)).toBe(true);
+  enroll = async copy => { expect(await keeps(1)).toBe(true); return commit(copy); };
+  await signIn(2);
+  expect(await keeps(2)).toBe(true);
+  expect(session.fresh).toBeUndefined();
+  await session.guard();
+});
+
 it('stores the copy again under the new key and only then keeps that one', async () => {
   await replaced();
-  const before = wrapped;
+  const before = wrapped!;
   const store = answer;
   answer = async body => { expect(await keeps(1)).toBe(true); return store(body); };
   await expect(session.storeAgain()).resolves.toBe('stored');
@@ -121,7 +191,7 @@ it('stores the copy again under the new key and only then keeps that one', async
   expect(sent[0].body.replaces).toBe(createHash('sha256').update(before).digest('base64'));
   expect(new Headers(sent[0].init.headers).get('X-Ky-Device-Proof')).toBe('proof');
   expect(wasm.writeProof).toHaveBeenCalledWith(expect.objectContaining({ Method: 'PUT', Path: '/api/e2ee/v1/accounts/me/keyring' }), sent[0].init.body);
-  expect(await openEnvelope(await kek(2), context, wrapped)).toEqual(seeds);
+  expect(await openEnvelope(await kek(2), context, wrapped!)).toEqual(seeds);
   expect(await keeps(2)).toBe(true);
   expect(session.fresh).toBeUndefined();
   await session.guard(true);

@@ -115,12 +115,6 @@ async function opens(orgID: string, kek: CachedKek, wrapped: Uint8Array) {
   catch (error) { if (error instanceof CalendarKeyMismatch) return false; throw error; }
 }
 
-/** Whether `kek` is the one to keep: it opens the account's copy, or there is none yet. It throws if that can't be read. */
-export async function keyFits(orgID: string, kek: CachedKek, signal: AbortSignal) {
-  const slot = await readSlot(signal);
-  return !slot || await opens(orgID, kek, slot.wrapped);
-}
-
 /** Stores the account's copy again under `fresh`, the key this sign-in delivered, in the place of the one that only
  * `held`, the key this browser keeps, opens. The server takes it for exactly the copy read here. `fresh` takes the
  * place of `held` only once the server's copy was read again and opens with it, whatever was answered: until then

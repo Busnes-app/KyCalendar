@@ -1,10 +1,10 @@
 import { pendingHandoffKey } from './calendarLogin';
 import { secureFetch } from './api';
 import { withCalendarHandoff, type CalendarBinding } from './calendarHandoff';
-import { CalendarKeyMismatch, CalendarNotSetUp, isCalendarSetUp, keyFits, openCalendarAccount } from './calendarAccount';
+import { CalendarKeyMismatch, CalendarNotSetUp, isCalendarSetUp, openCalendarAccount } from './calendarAccount';
 import { CalendarSession } from './calendarSession';
 import { calendarXWing } from './calendarWasm';
-import { captureFragment, loadCachedKek, restoreReturnHash, wipeSeed, type RawFragment } from './ky-ui/keyring';
+import { captureFragment, loadCachedKek, restoreReturnHash, wipeSeed, type CachedKek, type RawFragment } from './ky-ui/keyring';
 
 let fragment: RawFragment | null = null;
 export function captureCalendarHandoff() {
@@ -73,29 +73,41 @@ export async function unlockCalendar(session: CalendarSession, user: CalendarAcc
       await session.revoke();
       throw new Error('Calendar encryption key was not delivered.');
     }
-    // People export from any browser, also a borrowed one. One that held no key of this account keeps
-    // none: closing or reloading the page is enough to be rid of it.
-    const keep = !binding.export_only || !!existing;
-    // The new key takes the place of the one this browser has only once it opens the account's copy: that
-    // copy may be sealed under a key KyIdentity no longer has, and then the old one is all there is.
-    const held = existing && await loadCachedKek(session.store, scope);
-    const store = session.handoffStore();
-    await withCalendarHandoff(expected, binding, captured, calendarXWing, held ? { ...store, putKek: async () => {} } : store, async (key, cap, proof) => {
+    await withCalendarHandoff(expected, binding, captured, calendarXWing, session.store, async (key, cap, proof) => {
       if (proof.accountID !== user.id || proof.proofBinding !== local.proofBinding) {
         await session.revoke();
         throw new Error('Calendar session changed.');
       }
-      if (held && !await keyFits(local.orgID, key, signal)) {
-        session.use(held);
-        session.identity = await openCalendarAccount(account, held, undefined, signal, () => session.guard());
-        if (!binding.export_only) session.fresh = key;
+      const open = (kek: CachedKek, leave?: Uint8Array) => openCalendarAccount(account, kek,
+        leave && { capability: leave, pk: binding.keyring_pk, code: binding.code }, signal, () => session.guard());
+      // Read here and not before: another tab may have signed in and kept its key meanwhile.
+      const held = await loadCachedKek(session.store, scope);
+      if (!held) {
+        // People export from any browser, also a borrowed one. One that held no key of this account keeps
+        // none: closing or reloading the page is enough to be rid of it.
+        const keep = !binding.export_only;
+        if (keep) await session.handoffStore().putKek(key);
+        session.use(key, keep);
+        session.identity = await open(key, cap);
         return;
       }
-      if (held) await store.putKek(key);
-      session.use(key, keep);
-      session.identity = await openCalendarAccount(account, key, cap && { capability: cap, pk: binding.keyring_pk, code: binding.code },
-        signal, () => session.guard());
-    }, keep);
+      // The new key takes the place of the one this browser has only once it opened the account's copy. That
+      // copy may be sealed under a key KyIdentity no longer has, or another tab may just be setting the
+      // calendar up with that key, and then the old one is all there is.
+      session.use(held);
+      session.fresh = key; // the guard takes either until this is settled
+      let fresh: CachedKek | undefined;
+      try {
+        const identity = await open(key, cap);
+        await session.handoffStore().putKek(key);
+        session.use(key);
+        session.identity = identity;
+      } catch (error) {
+        if (!(error instanceof CalendarKeyMismatch)) throw error;
+        session.identity = await open(held);
+        if (!binding.export_only) fresh = key;
+      } finally { session.fresh = fresh; }
+    });
     return;
   }
   throw new Error('Calendar handoff expired. Sign in again.');
