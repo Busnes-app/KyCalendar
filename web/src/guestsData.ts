@@ -267,10 +267,14 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     return { known, absent };
   }
 
-  type Sending = { c: PersonalCalendar; name: string; etag?: string; body: string; notSetUp: string[] };
+  type Sending = { c: PersonalCalendar; name: string; etag?: string; body: string; notSetUp: string[]; unclear?: boolean };
   // A request whose answer was lost. The same change again sends it again, byte for byte: the server
   // then answers as it did, and tells nobody twice.
   let lost: { key: string; sending: Sending } | undefined;
+  // Refusals that also settle what became of an earlier try: the server looks for the same request before it
+  // gives one, or it is about the bytes themselves. Any other (signed out, no permission, too many requests,
+  // changed meanwhile) can come although the earlier try was stored.
+  const settles = [400, 409, 413, 422, 507];
 
   async function send(s: Sending) {
     const path = `/api/e2ee/v1/calendars/${s.c.id}/objects/${s.name}/guests`;
@@ -285,12 +289,14 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
       });
       if (response?.ok) return;
       if (!response || (response.status >= 500 && response.status !== 507)) {
+        s.unclear = true;
         if (left === 0) throw new Error(UNCLEAR);
         await wait(pause);
         continue;
       }
       const why = await response.json().catch(() => undefined) as { code?: unknown; error?: unknown; guests?: unknown } | undefined;
       const code = typeof why?.code === 'string' ? why.code : '';
+      if (settles.includes(response.status) && code !== 'uid_conflict') s.unclear = false;
       if (response.status === 412 || code === 'uid_conflict') throw host.conflict();
       if (code === keyChanged) {
         host.readAgain();
@@ -323,7 +329,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     try {
       await send(sending);
     } catch (error) {
-      if (error instanceof ApiError || error instanceof GuestsRefused) lost = undefined; // an answer, not a lost one
+      if (!sending.unclear) lost = undefined; // nothing was stored
       throw error;
     }
     lost = undefined;
