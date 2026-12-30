@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
@@ -151,7 +152,7 @@ func TestWebhookWritesNeverActivate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := st.Users().UpdateKySignOnProfile(ctx, off.ID, "Off", "off@example"); err != nil {
+	if err := st.Users().UpdateKySignOnProfile(ctx, off.ID, "Off", "off@example", 0); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := st.Users().GetUserByID(ctx, off.ID); got.Status != "inactive" || got.DisplayName != "Off" {
@@ -174,7 +175,7 @@ func TestWebhookWritesNeverActivate(t *testing.T) {
 		t.Fatalf("local revoke: %v, want ErrNotFound", err)
 	}
 	for _, id := range []string{sc.ID, lo.ID, "usr_missing"} {
-		if err := st.Users().UpdateKySignOnProfile(ctx, id, "X", "x@example"); !errors.Is(err, store.ErrNotFound) {
+		if err := st.Users().UpdateKySignOnProfile(ctx, id, "X", "x@example", 0); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("profile write to %s: %v, want ErrNotFound", id, err)
 		}
 	}
@@ -269,4 +270,47 @@ func TestSSOAccessWritesRevokeInTheSameTransaction(t *testing.T) {
 	if u, _ := st.Users().GetUserByID(ctx, loc.ID); u.Role != "user" {
 		t.Fatalf("a local account changed: %+v", u)
 	}
+}
+
+// EndSSOUser with Final ends an account for good, unless it is active by something newer. A profile from a
+// message with a lower number than the recorded one is not written.
+func TestEndSSOUserFinalAndProfileOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := newTestStore(t)
+	ann := &store.User{ID: "usr_ann", Username: "ann", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "s1"}
+	seedUsers(t, st, ann)
+	seedSession(t, st, ann)
+	at := func(revision, second int64) store.DirectoryOrder {
+		return store.DirectoryOrder{Revision: revision, Signed: time.Unix(second, 0), Final: true}
+	}
+	is := func(when, status, name string, session bool) {
+		t.Helper()
+		u, err := st.Users().GetUserByID(ctx, ann.ID)
+		_, gone := st.Sessions().GetSession(ctx, "tok_"+ann.ID)
+		if err != nil || u.Status != status || u.DisplayName != name || (gone == nil) != session {
+			t.Fatalf("%s: %+v %v, session %v", when, u, err, gone)
+		}
+	}
+	if err := st.Users().ResumeSSOUser(ctx, ann.ID, at(20, 200)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Users().UpdateKySignOnProfile(ctx, ann.ID, "Late", "late@example", 19); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a profile with a lower number: %v, want ErrNotFound", err)
+	}
+	if err := st.Users().UpdateKySignOnProfile(ctx, ann.ID, "Ann", "ann@example", 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Users().EndSSOUser(ctx, ann.ID, at(10, 100)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a late end: %v, want ErrNotFound", err)
+	}
+	is("a late end", "active", "Ann", true)
+	if err := st.Users().EndSSOUser(ctx, ann.ID, at(30, 300)); err != nil {
+		t.Fatal(err)
+	}
+	is("ended", "inactive", "Ann", false)
+	if err := st.Users().ResumeSSOUser(ctx, ann.ID, at(40, 400)); err != nil && !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
+	}
+	is("an activation after it", "inactive", "Ann", false)
 }

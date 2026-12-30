@@ -21,7 +21,6 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
-	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"golang.org/x/oauth2"
@@ -720,11 +719,6 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 		s.handleTenantDirectory(w, r)
 		return
 	}
-	sig := r.Header.Get("X-KySignOn-Signature")
-	if sig == "" {
-		sig = r.Header.Get("X-Signature-SHA256")
-	}
-
 	// The running configuration says so too: without its record the event is still a managed one.
 	if _, err := s.store.Settings().GetSetting(r.Context(), store.InstallerConfigKey); err == nil || (errors.Is(err, store.ErrNotFound) && s.config.InstallerSSO != nil) {
 		s.handleInstallerDirectory(w, r)
@@ -733,33 +727,7 @@ func (s *Server) handleKySignOnSyncWebhook(w http.ResponseWriter, r *http.Reques
 		s.directoryUnavailable(w, "store failed")
 		return
 	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		s.directoryBodyFailed(w, err, "Failed to read request body")
-		return
-	}
-
-	if err := s.kysignon.HandleSyncWebhook(r.Context(), body, sig); err != nil {
-		var refused kymessages.Refused
-		if errors.Is(err, kymessages.ErrRetry) || errors.Is(err, kymessages.ErrNotConnected) || errors.As(err, &refused) {
-			s.directoryUnavailable(w, "meeting clean-up failed")
-			return
-		}
-		// Anything but a refusal is this server's: the same delivery may apply when sent again.
-		switch {
-		case errors.Is(err, sso.ErrWebhookRefused):
-			s.writeError(w, http.StatusUnauthorized, err.Error())
-		case errors.Is(err, sso.ErrWebhookCredential):
-			s.directoryUnavailable(w, "credential unavailable")
-		case errors.Is(err, store.ErrAlreadyExists):
-			s.directoryUnavailable(w, "name held by another account here")
-		default:
-			s.directoryUnavailable(w, "store failed")
-		}
-		return
-	}
-
-	s.writeJSON(w, http.StatusOK, map[string]bool{"synced": true})
+	s.handleConfiguredDirectory(w, r)
 }
 
 // ssoLogoutFence outlives the 5-minute login cookies, so a logout that lands while the browser

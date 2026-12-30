@@ -309,7 +309,7 @@ type UserStore interface {
 	// order, unless the account is active by an update with a higher revision that was not signed in an
 	// earlier second. What RevokeSSOUser ended before stays ended for good. With at.Deleted it applies
 	// always and for good, and frees the username (as RevokeErasedSSOUser), which an empty display name
-	// takes first.
+	// takes first. With at.Final it ends the account for good too, frees nothing, and no app counts as expired.
 	EndSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// PauseSSOUser makes an active non-local account AccountPaused and revokes nothing; any other
 	// status stays. ResumeSSOUser makes one active that is paused or that EndSSOUser ended, and changes no other. Both record the
@@ -328,8 +328,9 @@ type UserStore interface {
 	// An end is taken back only for the org it was kept for.
 	ReviveUnknownSubject(ctx context.Context, issuer, subject string, org OrgID, at DirectoryOrder) error
 	// UpdateKySignOnProfile sets a kysignon account's display name and email and nothing else.
-	// Any other provider or missing, or a deleted person's (its username is "removed:" and the ID): ErrNotFound.
-	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error
+	// revision is the directory event's number. Any other provider or missing, a deleted person's (its username is
+	// "removed:" and the ID), or a number below the recorded one: ErrNotFound.
+	UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string, revision int64) error
 	// UpdateHostedProfile sets a multi-tenant kysignon account's username, display name and calendar address, each
 	// kept where it is "". What another account has is never taken over, and the rest is set. An address then stays,
 	// and the answer is ErrAddressTaken. A username (or a reserved one) doesn't, as people would go on seeing it: it

@@ -2,167 +2,143 @@ package sso
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"time"
 
-	"github.com/Busnes-app/kycalendar/internal/config"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// KySignOnClient receives KyIdentity's signed directory webhooks. Sign-in is Provider's.
+// KySignOnClient applies KyIdentity's directory messages on a single-tenant install that was set up by
+// hand. The API checks the signature and reads the body; sign-in is Provider's.
 type KySignOnClient struct {
-	config config.SSOConfig
-	store  store.Store
+	store store.Store
 	// BeforeDelete runs after deactivation and before DeleteUser (e.g. closing video meetings).
 	BeforeDelete func(ctx context.Context, userID string) error
 }
 
-func NewKySignOnClient(cfg config.SSOConfig, st store.Store) *KySignOnClient {
-	return &KySignOnClient{config: cfg, store: st}
+func NewKySignOnClient(st store.Store) *KySignOnClient {
+	return &KySignOnClient{store: st}
 }
 
-// KySignOnSyncPayload defines the schema received during automatic directory replication webhooks.
-type KySignOnSyncPayload struct {
-	Event       string `json:"event"` // "user.created", "user.updated", "user.deactivated", "user.deleted"
-	ID          string `json:"id"`
-	Username    string `json:"username"`
-	Email       string `json:"email"`
-	DisplayName string `json:"display_name"`
-	Status      string `json:"status"`
-	Timestamp   int64  `json:"timestamp"`
+// DirectoryEvent is one checked directory message about one person.
+type DirectoryEvent struct {
+	Type    string // "user.created", "user.updated", "user.deactivated", "user.deleted", "user.erased", "user.mfa_reset"
+	Subject string
+	Active  bool // read for created and updated only
+	Paused  bool // not Active only because this app is switched off
+	// A message without a Username carries no profile.
+	Username, Email, DisplayName string
+	Order                        store.DirectoryOrder
+	At                           time.Time // when it happened at KyIdentity, zero if it doesn't say
 }
 
-// ErrWebhookRefused is a delivery HandleSyncWebhook did not accept: its signature or body.
-// Any other error is this server's, so the delivery may be sent again.
-var ErrWebhookRefused = errors.New("webhook refused")
-
-// ErrWebhookCredential is a configured secret no delivery can be checked with.
-var ErrWebhookCredential = errors.New("webhook credential unusable")
-
-// HandleSyncWebhook processes inbound HMAC-SHA256 signed user updates from KySignOn server.
-func (k *KySignOnClient) HandleSyncWebhook(ctx context.Context, body []byte, signature string) error {
-	if len(k.config.KySignOnHMACSecret) < crypto.MinHMACKeyBytes {
-		return fmt.Errorf("%w: webhook HMAC secret must contain at least %d bytes", ErrWebhookCredential, crypto.MinHMACKeyBytes)
-	}
-
-	if !crypto.VerifyHMACSHA256(body, k.config.KySignOnHMACSecret, signature) {
-		return fmt.Errorf("%w: invalid webhook signature", ErrWebhookRefused)
-	}
-
-	var payload KySignOnSyncPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return fmt.Errorf("%w: invalid json payload: %w", ErrWebhookRefused, err)
-	}
-	if payload.Timestamp == 0 || time.Since(time.Unix(payload.Timestamp, 0)).Abs() > 5*time.Minute {
-		return fmt.Errorf("%w: webhook timestamp is missing or expired", ErrWebhookRefused)
-	}
-	if payload.ID == "" {
-		return fmt.Errorf("%w: webhook user id is missing", ErrWebhookRefused)
-	}
-	// Only accounts bound to KyIdentity are its directory's: under any other binding a stale
-	// secret would create or re-activate rows another provider's login could adopt.
+// ApplyDirectory applies ev. Only accounts bound to KyIdentity are its directory's: under any other
+// binding a stale secret would create rows another provider's login could adopt, so ev is ignored.
+func (k *KySignOnClient) ApplyDirectory(ctx context.Context, ev DirectoryEvent) error {
 	bound, err := Bound(ctx, k.store.Settings())
 	if err != nil {
 		return err
 	}
 	if kind, _, _ := strings.Cut(bound, " "); kind != KindKyIdentity {
-		log.Printf("[SSO] directory webhook %q ignored: sign-in is not bound to KyIdentity", payload.Event)
+		log.Printf("[SSO] directory webhook %q ignored: sign-in is not bound to KyIdentity", ev.Type)
 		return nil
 	}
 
-	err = k.applySync(ctx, bound, payload)
+	err = k.apply(ctx, bound, ev)
 	if errors.Is(err, store.ErrSubjectExists) { // a first sign-in made the account meanwhile: apply it to that
-		err = k.applySync(ctx, bound, payload)
+		err = k.apply(ctx, bound, ev)
 	}
 	return err
 }
 
-func (k *KySignOnClient) applySync(ctx context.Context, bound string, payload KySignOnSyncPayload) error {
-	// The webhook only takes access away: it never sets an existing row active, so neither a stale
-	// secret nor a write racing BindSignIn can restore a row the binding disabled. Every write is
+func (k *KySignOnClient) apply(ctx context.Context, bound string, ev DirectoryEvent) error {
+	// It only takes access away, or lifts a pause of its own: it never sets an inactive row active, so neither
+	// a stale secret nor a write racing BindSignIn can restore a row the binding disabled. Every write is
 	// column-scoped; the whole-row UpdateUser is never called here.
 	users := k.store.Users()
 	// A row of another binding (or none) is not this directory's: whatever the event, it is left
 	// alone, and a create for its sub makes no second row.
-	existing, err := k.findUser(ctx, payload.ID)
-	if err == nil && existing.SSOIssuer != bound {
-		log.Printf("[SSO] directory webhook %q for user %s ignored: the account belongs to another sign-in binding", payload.Event, existing.ID)
+	existing, err := k.findUser(ctx, ev.Subject)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	unknown := err != nil
+	if !unknown && existing.SSOIssuer != bound {
+		log.Printf("[SSO] directory webhook %q for user %s ignored: the account belongs to another sign-in binding", ev.Type, existing.ID)
 		return nil
 	}
-	order := store.DirectoryOrder{Revision: payload.Timestamp, Signed: time.Unix(payload.Timestamp, 0)}
-	switch payload.Event {
-	case "user.created", "user.updated":
-		if errors.Is(err, store.ErrNotFound) {
-			status := "active"
-			if payload.Status != "" && payload.Status != "active" {
-				status = "inactive"
-			}
-			err := users.CreateDirectoryUser(ctx, &store.User{
-				ID:          fmt.Sprintf("usr_%s", crypto.RandomHex(12)),
-				Username:    payload.Username,
-				Email:       payload.Email,
-				DisplayName: payload.DisplayName,
-				Role:        "user",
-				Status:      status,
-				SSOProvider: "kysignon",
-				SSOSubject:  payload.ID,
-				SSOIssuer:   bound,
-			}, &order)
-			if errors.Is(err, store.ErrSubjectEnded) { // deleted: no later event makes an account
-				return nil
-			}
+	deleted := ev.Type == "user.deleted" || ev.Type == "user.erased"
+	removal := deleted || ev.Type == "user.deactivated" || (ev.Type != "user.mfa_reset" && !ev.Active)
+	switch {
+	case ev.Type == "user.mfa_reset":
+		if unknown {
+			return nil
+		}
+		return ignoreMissing(users.EndSSOSignIns(ctx, existing.ID, ev.At))
+	case unknown && removal: // a first sign-in may be under way
+		return users.EndUnknownSubject(ctx, bound, ev.Subject, store.DefaultOrg, deleted, ev.Order)
+	case unknown:
+		err := users.CreateDirectoryUser(ctx, &store.User{
+			ID:          fmt.Sprintf("usr_%s", crypto.RandomHex(12)),
+			Username:    ev.Username,
+			Email:       ev.Email,
+			DisplayName: ev.DisplayName,
+			Role:        "user",
+			Status:      "active",
+			SSOProvider: "kysignon",
+			SSOSubject:  ev.Subject,
+			SSOIssuer:   bound,
+		}, &ev.Order)
+		if errors.Is(err, store.ErrSubjectEnded) { // deleted: no later event makes an account
+			return nil
+		}
+		return err
+	case deleted && existing.SSOProvider != "scim":
+		// Deleting a user deletes their personal calendars; for a SCIM-owned user that is
+		// SCIM's decision, so the webhook only takes their access away.
+		if err := users.RevokeErasedSSOUser(ctx, existing.ID); err != nil { // no sign-in under way makes it anew
 			return err
 		}
-		if err != nil {
-			return err
+		if k.BeforeDelete != nil {
+			if err := k.BeforeDelete(ctx, existing.ID); err != nil {
+				return err
+			}
 		}
+		return users.DeleteUser(ctx, existing.ID)
+	case removal && ev.Paused:
+		err = users.PauseSSOUser(ctx, existing.ID, ev.Order)
+	case removal:
+		order := ev.Order
+		order.Final = true
+		err = users.EndSSOUser(ctx, existing.ID, order)
+	default:
 		// The admin grant comes from the `roles` claim at login and SCIM `roles`, never from
 		// this webhook. It cannot see app roles, so an admin re-proves the role at the next
 		// sign-in: their grants end here, before the profile write.
-		deactivate := payload.Status != "" && payload.Status != "active"
-		if deactivate || existing.Role == "admin" {
-			if err := users.RevokeSSOUser(ctx, existing.ID, deactivate); err != nil {
-				return err
-			}
+		if existing.Role == "admin" {
+			err = users.RevokeSSOUser(ctx, existing.ID, false)
 		}
-		// SCIM owns a SCIM-provisioned user's profile.
-		if existing.SSOProvider == "scim" {
-			return nil
+		if err == nil {
+			err = users.ResumeSSOUser(ctx, existing.ID, ev.Order)
 		}
-		if err := users.UpdateKySignOnProfile(ctx, existing.ID, payload.DisplayName, payload.Email); !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		return nil // deleted: the account goes with the deletion's next delivery
-
-	case "user.deactivated", "user.deleted":
-		if errors.Is(err, store.ErrNotFound) { // a first sign-in may be under way
-			return users.EndUnknownSubject(ctx, bound, payload.ID, store.DefaultOrg, payload.Event == "user.deleted", order)
-		}
-		if err != nil {
-			return err
-		}
-		// Deleting a user deletes their personal calendars; for a SCIM-owned user that is
-		// SCIM's decision, so the webhook only takes their access away.
-		if payload.Event == "user.deleted" && existing.SSOProvider != "scim" {
-			if err := users.RevokeErasedSSOUser(ctx, existing.ID); err != nil { // no sign-in under way makes it anew
-				return err
-			}
-			if k.BeforeDelete != nil {
-				if err := k.BeforeDelete(ctx, existing.ID); err != nil {
-					return err
-				}
-			}
-			return users.DeleteUser(ctx, existing.ID)
-		}
-		return users.RevokeSSOUser(ctx, existing.ID, true)
 	}
+	// ErrNotFound: something newer was applied, or the account goes with its deletion's next delivery.
+	// SCIM owns a SCIM-provisioned user's profile.
+	if err != nil || ev.Username == "" || existing.SSOProvider == "scim" {
+		return ignoreMissing(err)
+	}
+	return ignoreMissing(users.UpdateKySignOnProfile(ctx, existing.ID, ev.DisplayName, ev.Email, ev.Order.Revision))
+}
 
-	return nil
+func ignoreMissing(err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // findUser resolves a directory ID to the local user. KyIdentity's SCIM externalId is the same

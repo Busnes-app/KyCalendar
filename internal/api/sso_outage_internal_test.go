@@ -24,7 +24,6 @@ import (
 	"github.com/Busnes-app/ky-primitives/applysetup"
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/config"
-	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -72,6 +71,13 @@ func (u ssoDownUsers) RevokeSSOUser(ctx context.Context, id string, deactivate b
 		return err
 	}
 	return u.UserStore.RevokeSSOUser(ctx, id, deactivate)
+}
+
+func (u ssoDownUsers) EndSSOUser(ctx context.Context, id string, at store.DirectoryOrder) error {
+	if err := u.d.fails("revoke"); err != nil {
+		return err
+	}
+	return u.UserStore.EndSSOUser(ctx, id, at)
 }
 
 func (u ssoDownUsers) EndSSOSignIns(ctx context.Context, id string, until time.Time) error {
@@ -304,7 +310,7 @@ func TestSSOFailuresLogNoSubject(t *testing.T) {
 	}
 }
 
-// The older directory webhook: a database that fails after the signature was checked is 503, not a
+// The directory webhook of a server set up by hand: a database that fails after the signature was checked is 503, not a
 // refusal, and the same delivery applies once it answers.
 // A wrong signature stays 401, whether or not the database answers.
 func TestDirectoryWebhookWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
@@ -327,15 +333,13 @@ func TestDirectoryWebhookWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	down := &ssoDown{Store: base.store}
 	s := NewServer(&cfg, down)
 	t.Cleanup(s.Close)
-	body, _ := json.Marshal(map[string]any{"event": "user.deactivated", "id": "alice", "timestamp": time.Now().Unix()})
-	deliver := func(signature string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(body))
-		req.Header.Set("X-KySignOn-Signature", signature)
+	at := time.Now()
+	deliver := func(signing string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, req)
+		s.ServeHTTP(w, directoryRequest(t, signing, at, "user.deactivated", "e1", `{"id":"alice","active":false}`))
 		return w
 	}
-	good, bad := crypto.ComputeHMACSHA256(body, secret), crypto.ComputeHMACSHA256(body, "fedcba9876543210fedcba9876543210")
+	const good, bad = secret, "fedcba9876543210fedcba9876543210"
 	for _, step := range []string{"binding", "account", "revoke"} {
 		down.step = step
 		isUnavailable(t, step, deliver(good))
@@ -355,7 +359,7 @@ func TestDirectoryWebhookWhileTheDatabaseFailsIsUnavailable(t *testing.T) {
 	}
 }
 
-// What else is this server's in the older webhook: a configured secret too short to check anything
+// What else is this server's in that webhook: a configured secret too short to check anything
 // with, and a name another account here holds. The same delivery applies once that is repaired.
 func TestDirectoryWebhookServerFaultsAreNoRefusal(t *testing.T) {
 	const secret = "0123456789abcdef0123456789abcdef"
@@ -377,39 +381,35 @@ func TestDirectoryWebhookServerFaultsAreNoRefusal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	deliver := func(configured, signing string, event map[string]any) *httptest.ResponseRecorder {
+	deliver := func(configured, signing, event, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		cfg := *base.config
 		cfg.SSO.KySignOnHMACSecret = configured
 		s := NewServer(&cfg, base.store)
 		t.Cleanup(s.Close)
-		event["timestamp"] = time.Now().Unix()
-		body, _ := json.Marshal(event)
-		req := httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", bytes.NewReader(body))
-		req.Header.Set("X-KySignOn-Signature", crypto.ComputeHMACSHA256(body, signing))
 		w := httptest.NewRecorder()
-		s.ServeHTTP(w, req)
+		s.ServeHTTP(w, directoryRequest(t, signing, time.Now(), event, "e1", body))
 		return w
 	}
-	removal := map[string]any{"event": "user.deactivated", "id": "alice"}
-	isUnavailable(t, "a configured secret too short", deliver("short", secret, removal))
-	isUnavailable(t, "the short secret's own signature", deliver("short", "short", removal))
-	if w := deliver(secret, "fedcba9876543210fedcba9876543210", removal); w.Code != http.StatusUnauthorized {
+	const removal, removalBody = "user.deactivated", `{"id":"alice","active":false}`
+	isUnavailable(t, "a configured secret too short", deliver("short", secret, removal, removalBody))
+	isUnavailable(t, "the short secret's own signature", deliver("short", "short", removal, removalBody))
+	if w := deliver(secret, "fedcba9876543210fedcba9876543210", removal, removalBody); w.Code != http.StatusUnauthorized {
 		t.Errorf("a wrong signature: %d %s, want 401", w.Code, w.Body.String())
 	}
-	if w := deliver(secret, secret, removal); w.Code != http.StatusOK {
+	if w := deliver(secret, secret, removal, removalBody); w.Code != http.StatusOK {
 		t.Errorf("the secret is repaired: %d %s", w.Code, w.Body.String())
 	}
 	if u, err := base.store.Users().GetUserByID(ctx, "usr_alice"); err != nil || u.Status == "active" {
 		t.Errorf("the account after the removal: %+v %v", u, err)
 	}
 
-	created := map[string]any{"event": "user.created", "id": "bob-sub", "username": "bob", "email": "bob@example.com"}
-	isUnavailable(t, "a name another account holds", deliver(secret, secret, created))
+	const created = `{"id":"bob-sub","userName":"bob","active":true,"meta":{"version":"W/\"1\""}}`
+	isUnavailable(t, "a name another account holds", deliver(secret, secret, "user.created", created))
 	if err := base.store.Users().RenameUser(ctx, "usr_bob", "usr_bob", "robert"); err != nil {
 		t.Fatal(err)
 	}
-	if w := deliver(secret, secret, created); w.Code != http.StatusOK {
+	if w := deliver(secret, secret, "user.created", created); w.Code != http.StatusOK {
 		t.Errorf("the name is free: %d %s", w.Code, w.Body.String())
 	}
 }
@@ -423,7 +423,7 @@ func (cutBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 // is too large never applies.
 func TestDirectoryBodyCutShortIsNoRefusal(t *testing.T) {
 	s, _ := davInternalServer(t)
-	for form, handle := range map[string]http.HandlerFunc{"older": s.handleKySignOnSyncWebhook, "managed": s.handleInstallerDirectory, "multi-tenant": s.handleTenantDirectory} {
+	for form, handle := range map[string]http.HandlerFunc{"by hand": s.handleKySignOnSyncWebhook, "managed": s.handleInstallerDirectory, "multi-tenant": s.handleTenantDirectory} {
 		w := httptest.NewRecorder()
 		handle(w, httptest.NewRequest(http.MethodPost, "/api/sso/kysignon/sync", cutBody{}))
 		isUnavailable(t, form+" form, body cut short", w)

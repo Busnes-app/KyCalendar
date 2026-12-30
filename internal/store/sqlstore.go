@@ -1635,7 +1635,7 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 	set, args := "updated_at = ?", []any{time.Now().UTC()}
 	where := "id = ? AND sso_provider <> 'local'"
 	switch {
-	case at != nil && at.Deleted: // the person never comes back under this subject
+	case at != nil && (at.Deleted || at.Final): // no activation gives it back
 		set += ", status = 'inactive', ended_by = 'final', " + recordOrder
 		args = append(args, at.Revision, at.Revision, at.signed(), at.signed())
 	case at != nil: // what is final stays so
@@ -1666,7 +1666,7 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 		return ErrNotFound
 	}
 	var apps []string
-	if at != nil {
+	if at != nil && !at.Final {
 		if apps, err = u.nativeSessions(ctx, tx, userID); err != nil {
 			return err
 		}
@@ -1810,6 +1810,7 @@ type DirectoryOrder struct {
 	Signed   time.Time
 	Replay   bool
 	Deleted  bool // EndSSOUser: the person was deleted, not only disabled, so their username is free
+	Final    bool // EndSSOUser: disabled, and no later event gives the account back
 }
 
 // signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.
@@ -1837,8 +1838,8 @@ func (u *userStore) movePause(ctx context.Context, userID, from, to string, at D
 	return nil
 }
 
-func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string) error {
-	res, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id`), displayName, email, time.Now().UTC(), userID)
+func (u *userStore) UpdateKySignOnProfile(ctx context.Context, userID, displayName, email string, revision int64) error {
+	res, err := u.store.db.ExecContext(ctx, u.store.rebind(`UPDATE users SET display_name = ?, email = ?, updated_at = ? WHERE id = ? AND sso_provider = 'kysignon' AND username <> 'removed:' || id AND pause_revision <= ?`), displayName, email, time.Now().UTC(), userID, revision)
 	if err != nil {
 		return err
 	}

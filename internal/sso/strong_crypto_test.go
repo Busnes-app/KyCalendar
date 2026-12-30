@@ -20,31 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Busnes-app/kycalendar/internal/config"
-	appcrypto "github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 )
-
-func TestDirectoryWebhookKeyFloorBeforeMutation(t *testing.T) {
-	t.Parallel()
-	st, err := boundStore(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	secret := strings.Repeat("s", 15)
-	client := sso.NewKySignOnClient(config.SSOConfig{KySignOnHMACSecret: secret}, st)
-	body, err := json.Marshal(sso.KySignOnSyncPayload{Event: "user.created", ID: "short-key", Username: "short-key-user", Timestamp: time.Now().Unix()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := client.HandleSyncWebhook(context.Background(), body, appcrypto.ComputeHMACSHA256(body, secret)); err == nil || !strings.Contains(err.Error(), "16") {
-		t.Fatalf("short-key result: %v", err)
-	}
-	if _, err := st.Users().GetUserBySSO(context.Background(), "kysignon", "short-key"); err == nil {
-		t.Fatal("short-key webhook created a user")
-	}
-}
 
 func TestOIDCStrongModeRequiresDirectHTTPS(t *testing.T) {
 	t.Parallel()

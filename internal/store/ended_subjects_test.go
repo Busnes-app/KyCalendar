@@ -340,7 +340,7 @@ func TestAnErasureTakesTheMessagesOfThatPerson(t *testing.T) {
 		if got := fmt.Sprint(values(t, s, `SELECT user_id FROM scheduling_inbox ORDER BY user_id`)); got != "[back ben cleo newer older]" {
 			t.Errorf("inboxes: %s", got)
 		}
-		if err := users.UpdateKySignOnProfile(ctx, "ann", "Ann", "ann@example.com"); !errors.Is(err, ErrNotFound) {
+		if err := users.UpdateKySignOnProfile(ctx, "ann", "Ann", "ann@example.com", 1); !errors.Is(err, ErrNotFound) {
 			t.Errorf("a profile for a deleted person: %v", err)
 		}
 		if got := fmt.Sprint(values(t, s, `SELECT display_name || email FROM users WHERE id = 'ann'`)); got != "[]" {

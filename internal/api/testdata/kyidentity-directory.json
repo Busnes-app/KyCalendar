@@ -1,0 +1,22 @@
+[
+  {
+    "type": "user.created",
+    "id": "6b52a424-9aef-4ffc-a193-e918de06cdfd",
+    "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"kyid-alice\",\"externalId\":\"kyid-alice\",\"userName\":\"alice\",\"displayName\":\"alice\",\"name\":{\"formatted\":\"alice\"},\"emails\":[{\"value\":\"alice@example.test\",\"type\":\"work\",\"primary\":true}],\"roles\":[],\"active\":true,\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-30T14:25:53.762163Z\",\"lastModified\":\"2026-12-30T14:25:53.762163Z\",\"version\":\"W/\\\"1798640753773\\\"\"}}"
+  },
+  {
+    "type": "user.created",
+    "id": "b1bdef6c-2643-4203-9028-4246019dbbdb",
+    "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"kyid-bert\",\"externalId\":\"kyid-bert\",\"userName\":\"bert\",\"displayName\":\"bert\",\"name\":{\"formatted\":\"bert\"},\"emails\":[{\"value\":\"bert@example.test\",\"type\":\"work\",\"primary\":true}],\"roles\":[],\"active\":true,\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-30T14:25:53.766884Z\",\"lastModified\":\"2026-12-30T14:25:53.766884Z\",\"version\":\"W/\\\"1798640753773\\\"\"}}"
+  },
+  {
+    "type": "user.updated",
+    "id": "abd12f4c-8767-4d78-890b-9c107cdb3f07",
+    "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"kyid-alice\",\"externalId\":\"kyid-alice\",\"userName\":\"alice\",\"displayName\":\"alice\",\"name\":{\"formatted\":\"alice\"},\"emails\":[{\"value\":\"alice@example.test\",\"type\":\"work\",\"primary\":true}],\"roles\":[],\"active\":false,\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-30T14:25:53.762163Z\",\"lastModified\":\"2026-12-30T14:25:53.7859Z\",\"version\":\"W/\\\"1798640753791\\\"\"},\"ky_reason\":\"access_ended\",\"ky_event_at\":1798640753}"
+  },
+  {
+    "type": "user.deleted",
+    "id": "32e033b1-46eb-4592-8e66-9656c0698bfb",
+    "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"kyid-bert\",\"externalId\":\"kyid-bert\",\"userName\":\"bert\",\"displayName\":\"bert\",\"name\":{\"formatted\":\"bert\"},\"emails\":[{\"value\":\"bert@example.test\",\"type\":\"work\",\"primary\":true}],\"roles\":[],\"active\":false,\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-30T14:25:53.766884Z\",\"lastModified\":\"2026-12-30T14:25:53.766884Z\",\"version\":\"W/\\\"1798640753791\\\"\"},\"ky_event_at\":1798640753}"
+  }
+]

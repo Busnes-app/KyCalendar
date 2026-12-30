@@ -49,24 +49,41 @@ func eventTime(v any) time.Time {
 	return time.Unix(int64(n), 0)
 }
 
-func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request) {
+// directoryMessage reads and checks a single-tenant delivery, or answers it. secret names the key, or why
+// there is none.
+func (s *Server) directoryMessage(w http.ResponseWriter, r *http.Request, secret func() (key []byte, missing string)) (raw []byte, event syncauth.Event, ok bool) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
 	if err != nil || len(raw) > 64<<10 {
 		s.directoryBodyFailed(w, err, "Invalid directory body")
-		return
+		return nil, event, false
 	}
-	if !s.config.SSO.Enabled || s.config.SSO.KySignOnIssuer == "" || s.config.InstallerSSO == nil {
-		s.directoryUnavailable(w, "setup missing")
-		return
+	key, missing := secret()
+	if missing == "" && len(key) < syncauth.MinKeyBytes {
+		missing = "credential unavailable"
 	}
-	secret, err := applysetup.Secret(s.config.InstallerSSO.DirectorySecretFile)
-	if err != nil || len(secret) < syncauth.MinKeyBytes {
-		s.directoryUnavailable(w, "credential unavailable")
-		return
+	if missing != "" {
+		s.directoryUnavailable(w, missing)
+		return nil, event, false
 	}
-	event, err := syncauth.Verify([]byte(secret), syncauth.FromRequest(r), raw, syncauth.Options{})
-	if err != nil {
-		s.writeError(w, 401, "Invalid directory signature")
+	if event, err = syncauth.Verify(key, syncauth.FromRequest(r), raw, syncauth.Options{}); err != nil {
+		s.writeError(w, http.StatusUnauthorized, "Invalid directory signature")
+		return nil, event, false
+	}
+	return raw, event, true
+}
+
+func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request) {
+	raw, event, ok := s.directoryMessage(w, r, func() ([]byte, string) {
+		if !s.config.SSO.Enabled || s.config.SSO.KySignOnIssuer == "" || s.config.InstallerSSO == nil {
+			return nil, "setup missing"
+		}
+		secret, err := applysetup.Secret(s.config.InstallerSSO.DirectorySecretFile)
+		if err != nil {
+			return nil, "credential unavailable"
+		}
+		return []byte(secret), ""
+	})
+	if !ok {
 		return
 	}
 	var attrs protocol.ResourceAttributes
@@ -95,7 +112,7 @@ func (s *Server) handleInstallerDirectory(w http.ResponseWriter, r *http.Request
 	}
 	sum := sha256.Sum256(append([]byte(event.Type+"\x00"), raw...))
 	digest := hex.EncodeToString(sum[:])
-	if err = s.store.ApplyInstallerDirectory(r.Context(), s.config.SSO.KySignOnIssuer, subject, event.Type, revision, digest, active, admin, reason, eventTime(attrs["ky_event_at"])); err != nil {
+	if err := s.store.ApplyInstallerDirectory(r.Context(), s.config.SSO.KySignOnIssuer, subject, event.Type, revision, digest, active, admin, reason, eventTime(attrs["ky_event_at"])); err != nil {
 		switch {
 		case errors.Is(err, store.ErrDirectoryRefused):
 			s.writeError(w, 422, "Directory revision or assigned identity refused") // it can never apply

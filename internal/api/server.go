@@ -239,7 +239,7 @@ func NewServer(cfg *config.Config, st store.Store) *Server {
 		sec = config.ApplyHostedSessionCeiling(sec)
 	}
 	sessions := auth.NewSessionManager(st, sec)
-	kysignon := sso.NewKySignOnClient(cfg.SSO, st)
+	kysignon := sso.NewKySignOnClient(st)
 	saml := sso.NewSAMLServiceProvider(cfg.SSO.SAMLEntityID, cfg.Server.AppURL+"/saml/acs")
 	scimSrv := scim.NewServer(st, cfg.SCIM, cfg.Server.AppURL)
 	recovery := recoveryclient.NewClient(recoveryclient.Options{AllowPrivate: cfg.Backup.AllowPrivateRecovery})

@@ -98,7 +98,9 @@ Results are cached for 5 seconds. Compose probes it every 30 seconds, so
 Compose passes these from `.env` to the server: `KY_APP_URL`, `KY_ENV`, `KY_SESSION_SECRET`,
 `KY_ADMIN_PASSWORD`, `KY_TRUSTED_PROXIES`, `KY_RATE_LIMIT_EXEMPT_NETWORKS`, `KY_RATE_LIMIT_SSO_START_PER_MINUTE`, `KY_AUDIT_RETENTION_DAYS`, `KY_SCIM_TOKEN`, `KY_KYSIGNON_ISSUER`,
 `KY_KYSIGNON_CLIENT_ID`, `KY_KYSIGNON_SECRET`, `KY_KYSIGNON_HMAC_SECRET` and the
-`KYCALENDAR_*` settings below. Unset, each keeps the server's default. A production `.env`
+`KYCALENDAR_*` settings below. Unset, each keeps the server's default.
+`KY_KYSIGNON_HMAC_SECRET` is the signing secret of KyIdentity's directory connector, for an install that KyIdentity's
+installer did not set up; its URL is `https://<your host>/api/sso/kysignon/sync`. A production `.env`
 (mode 600) holds at least:
 
 ```dotenv
