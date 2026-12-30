@@ -207,6 +207,8 @@ type AppendChainRequest struct {
 	// handler; validated against uploaded wraps and recorded in sharing/rotation audit logs.
 	ActorUserID   string
 	ActorDeviceID string
+	// Writer decides again in the append's transaction (WriterCheck); nil for a chain no grant decides.
+	Writer *WriterCheck
 	// Narrowed is true when a grant or roster record was verified as narrowed (EE6/EE17):
 	// the record is appended for audit/history, but its addition side effects are not applied.
 	Narrowed bool
@@ -237,7 +239,7 @@ type E2EEStore interface {
 	EnrollWebAccount(ctx context.Context, org OrgID, userID, sessionID, serverSecret string, batch *contentkey.WebEnrollment, commitment contentkey.EnrollmentCommitment, maxCalendars int) error
 	HasKeyringEnrollment(ctx context.Context, org OrgID, userID string) (bool, error)
 	CreateSealedCalendar(ctx context.Context, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error
-	UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error
+	UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte, writer *WriterCheck) error
 	SetCalendarRotateRequired(ctx context.Context, org OrgID, calendarID string, required bool) error
 	SetGroupRotateRequired(ctx context.Context, org OrgID, groupID string, required bool) error
 
@@ -245,7 +247,7 @@ type E2EEStore interface {
 	ChangesSincePaged(ctx context.Context, org OrgID, calendarID string, sinceSeq int64, limit int) (changes []CalendarChange, nextSeq int64, hasMore bool, err error)
 	GetSealedObject(ctx context.Context, org OrgID, calendarID, name string) (*CalendarObject, error)
 	PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (created bool, err error)
-	DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error
+	DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64, writer *WriterCheck) error
 	PutGuestObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, expectPartsVersion *int64, messages []*OutboxMessage, lim OwnerLimits) (created bool, err error)
 	GuestObjectStored(ctx context.Context, org OrgID, o *CalendarObject, messages []*OutboxMessage) (bool, error)
 	OutboxStates(ctx context.Context, senderID string, messageIDs []string) ([]OutboxState, error)
@@ -925,7 +927,7 @@ VALUES (?, 1, ?, ?, ?, ?, ?, FALSE)`), cal.ID, targetID, wrappedSeed, wrapperID,
 	return e.keyRoom(ctx, tx, "calendar", cal.ID, "", usesMore, keyRows{})
 }
 
-func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error {
+func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte, writer *WriterCheck) error {
 	// EE3: a calendar-level part, under the calendar's newest key as every part is (newestKeyOnly).
 	v, ok := contentkey.CalendarMetaVersion(sealedMetadata)
 	if !ok {
@@ -939,7 +941,14 @@ func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID,
 	if err := e.checkCalendarOrg(ctx, tx, org, calendarID); err != nil {
 		return err
 	}
-	// The row first: a change of the key takes it too, so the version read below is the newest one.
+	// The org before the row, the order of every write.
+	if err := e.store.lockKeyShared(ctx, tx, orgLockKey(org)); err != nil {
+		return err
+	}
+	if err := writer.ask(ctx, e.store, tx, org); err != nil {
+		return err
+	}
+	// The row next: a change of the key takes it too, so the version read below is the newest one.
 	if err := e.store.lockCalendarRow(ctx, tx, calendarID); err != nil {
 		return err
 	}
@@ -1073,6 +1082,7 @@ func (e *e2eeStore) PutSealedObject(ctx context.Context, org OrgID, o *CalendarO
 		forceV2:            true,
 		expectOrg:          org,
 		expectPartsVersion: expectPartsVersion,
+		writer:             o.Writer,
 	}
 	return retryObjectWrite(func(exclusiveOrg bool) (bool, error) {
 		o.UID = uid
@@ -1081,7 +1091,7 @@ func (e *e2eeStore) PutSealedObject(ctx context.Context, org OrgID, o *CalendarO
 	})
 }
 
-func (e *e2eeStore) DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error {
+func (e *e2eeStore) DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64, writer *WriterCheck) error {
 	if org == "" {
 		return ErrNotFound
 	}
@@ -1089,6 +1099,7 @@ func (e *e2eeStore) DeleteSealedObject(ctx context.Context, org OrgID, calendarI
 		expectOrg:          org,
 		expectPartsVersion: expectPartsVersion,
 		refuseGuests:       e.store.requireSealed.Load(), // only a client's own delete comes here
+		writer:             writer,
 	}
 	_, err := retryObjectWrite(func(exclusiveOrg bool) (struct{}, error) {
 		opts.exclusiveOrg = exclusiveOrg
@@ -1480,6 +1491,9 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 		return err
 	}
 	if err := e.store.lockKey(ctx, tx, orgLockKey(org)); err != nil {
+		return err
+	}
+	if err := req.Writer.ask(ctx, e.store, tx, org); err != nil {
 		return err
 	}
 	rec, err := contentkey.DecodeRecord(req.Record)

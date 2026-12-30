@@ -226,8 +226,8 @@ func (c *calendarStore) DeleteCalendar(ctx context.Context, id string) error {
 
 const grantSelect = `SELECT g.calendar_id, g.group_id, gr.display_name, g.role FROM calendar_grants g JOIN groups gr ON gr.id = g.group_id `
 
-func (c *calendarStore) queryGrants(ctx context.Context, rest string, args ...any) ([]CalendarGrant, error) {
-	rows, err := c.store.db.QueryContext(ctx, c.q(grantSelect+rest), args...)
+func (c *calendarStore) queryGrants(ctx context.Context, db queryer, rest string, args ...any) ([]CalendarGrant, error) {
+	rows, err := db.QueryContext(ctx, c.q(grantSelect+rest), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -244,11 +244,40 @@ func (c *calendarStore) queryGrants(ctx context.Context, rest string, args ...an
 }
 
 func (c *calendarStore) ListGrants(ctx context.Context, calendarID string) ([]CalendarGrant, error) {
-	return c.queryGrants(ctx, `WHERE g.calendar_id = ? ORDER BY gr.display_name, g.group_id`, calendarID)
+	return c.queryGrants(ctx, c.store.db, `WHERE g.calendar_id = ? ORDER BY gr.display_name, g.group_id`, calendarID)
+}
+
+// WriterCheck decides inside a write's own transaction whether UserID may still write: under the
+// org's lock, which every signed change of a grant or a roster takes alone. What the caller decided
+// before the write may be out of date by then. nil is a write that no grant decides: the server's
+// own, or one by a personal calendar's owner.
+type WriterCheck struct {
+	UserID string
+	Allow  func(grants []CalendarGrant, accounts []CalendarAccountGrant) error // over UserID's own grants
+}
+
+// ask runs the check in tx, which holds org's lock.
+func (w *WriterCheck) ask(ctx context.Context, s *SQLStore, tx *sql.Tx, org OrgID) error {
+	if w == nil {
+		return nil
+	}
+	grants, err := s.calendars.userGrants(ctx, tx, w.UserID)
+	if err != nil {
+		return err
+	}
+	accounts, err := s.e2ee.userAccountGrants(ctx, tx, org, w.UserID)
+	if err != nil {
+		return err
+	}
+	return w.Allow(grants, accounts)
 }
 
 func (c *calendarStore) UserGrants(ctx context.Context, userID string) ([]CalendarGrant, error) {
-	return c.queryGrants(ctx, `JOIN group_members m ON m.group_id = g.group_id WHERE m.user_id = ? ORDER BY g.calendar_id, g.group_id`, userID)
+	return c.userGrants(ctx, c.store.db, userID)
+}
+
+func (c *calendarStore) userGrants(ctx context.Context, db queryer, userID string) ([]CalendarGrant, error) {
+	return c.queryGrants(ctx, db, `JOIN group_members m ON m.group_id = g.group_id WHERE m.user_id = ? ORDER BY g.calendar_id, g.group_id`, userID)
 }
 
 func (c *calendarStore) DeleteGrant(ctx context.Context, calendarID, groupID string) error {
@@ -427,6 +456,7 @@ type putOpts struct {
 	countMessages      bool // the messages count against their sender's byte limit, as SubmitSealedOutbox's do
 	refuseGuests       bool // delete: ErrEventHasGuests for a meeting or its mark, a booking aside
 	serverParts        bool // the parts are the server's own, checked by the caller (storedOrOwnParts)
+	writer             *WriterCheck
 }
 
 // sharedEvent reports whether data is a meeting or the mark of one. What doesn't decode is treated
@@ -564,6 +594,10 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 				return false, err
 			}
 		}
+	}
+
+	if err := opts.writer.ask(ctx, c.store, tx, calOrg); err != nil {
+		return false, err
 	}
 
 	installLimits := lim
@@ -916,6 +950,9 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 				return err
 			}
 		}
+	}
+	if err := opts.writer.ask(ctx, c.store, tx, calOrg); err != nil {
+		return err
 	}
 	_, guard, err := c.orgLimitsForOrg(ctx, tx, calOrg, lim)
 	if err != nil {
