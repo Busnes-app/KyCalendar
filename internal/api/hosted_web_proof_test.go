@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -185,6 +186,45 @@ func TestWebKeyringCannotPutPreviousKey(t *testing.T) {
 	rows, err := st.E2EE().ListAccountPreviousKeys(t.Context(), session.org, u.ID)
 	if err != nil || len(rows) != 1 || string(rows[0].Record) != "previous" || string(rows[0].SealedSeed) != "seed" {
 		t.Fatal("history changed")
+	}
+}
+
+// Only the browser's own signer stores the copy again: another device of the account can't, whatever it signs.
+func TestKeyringCopyOnlyFromTheWebDevice(t *testing.T) {
+	srv, st, cfg := newHostedTestServer(t)
+	was := append([]byte{1, 0, 0, 0, 1}, bytes.Repeat([]byte{7}, 200)...)
+	next := append([]byte{1, 0, 0, 0, 1}, bytes.Repeat([]byte{8}, 200)...)
+	replaces := sha256.Sum256(was)
+	for kind, want := range map[string]int{contentkey.ClientWebKeyring: http.StatusNoContent, "bridge": http.StatusForbidden} {
+		u := &store.User{ID: "u_" + kind, Username: kind, Email: kind + "@example.test", Role: "user", Status: "active", OrgID: "org-a"}
+		if err := st.Users().CreateUser(t.Context(), u); err != nil {
+			t.Fatal(err)
+		}
+		session := makeE2EESession(t, st, cfg, u)
+		signer := seedProofDevice(t, st, session, "d1", kind)
+		if err := st.E2EE().CreateAccountKeySlot(t.Context(), session.org, store.E2EEKeySlot{UserID: u.ID, SlotID: "keyring", Kind: "keyring", Wrapped: was}); err != nil {
+			t.Fatal(err)
+		}
+		signed := session
+		if kind == contentkey.ClientWebKeyring {
+			var row struct {
+				Binding string `json:"proof_binding"`
+			}
+			if w := e2eeReq(t, srv, session, "GET", "/api/auth/session", nil, nil); json.Unmarshal(w.Body.Bytes(), &row) != nil || row.Binding == "" {
+				t.Fatal("could not read the active session binding")
+			}
+			signed.tokenHash = row.Binding
+		}
+		const path = "/api/e2ee/v1/accounts/me/keyring"
+		w := e2eeReq(t, srv, session, "PUT", path, map[string][]byte{"replaces": replaces[:], "wrapped": next},
+			map[string]string{api.HeaderDeviceProof: makeDeviceProofHeader(t, signed, "d1", signer, "PUT", path)})
+		if w.Code != want || want == http.StatusForbidden && !strings.Contains(w.Body.String(), "Browser session required") {
+			t.Errorf("a device of kind %s: %d %s, want %d", kind, w.Code, w.Body, want)
+		}
+		slots, err := st.E2EE().ListAccountKeySlots(t.Context(), session.org, u.ID)
+		if err != nil || len(slots) != 1 || bytes.Equal(slots[0].Wrapped, next) != (want == http.StatusNoContent) {
+			t.Errorf("a device of kind %s: the stored copy is wrong (%v)", kind, err)
+		}
 	}
 }
 

@@ -179,6 +179,23 @@ it('sends nothing when another browser stored it meanwhile, before or during the
   expect(await keeps(2)).toBe(true);
 });
 
+it('sends no copy that the new key does not open', async () => {
+  await replaced();
+  const encrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
+  const damaged = vi.spyOn(webcrypto.subtle, 'encrypt').mockImplementation(async (...args) => {
+    const out = await encrypt(...args);
+    new Uint8Array(out)[0] ^= 1;
+    return out;
+  });
+  try {
+    await expect(session.storeAgain()).rejects.toMatchObject({ name: 'CalendarKeyMismatch' });
+    expect(damaged).toHaveBeenCalledOnce();
+  } finally { damaged.mockRestore(); }
+  expect(sent).toHaveLength(0);
+  expect(await keeps(1)).toBe(true);
+  expect(session.fresh).toBeDefined();
+});
+
 it('asks for the sign-in to be confirmed and changes nothing until then', async () => {
   await replaced();
   answer = () => Response.json({ code: 'reauth_required' }, { status: 403 });

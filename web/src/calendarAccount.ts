@@ -135,10 +135,7 @@ export async function storeKeyAgain(orgID: string, held: CachedKek, fresh: Cache
     let wrapped: Uint8Array;
     try {
       wrapped = await sealEnvelope(fresh.kek, slotContext(orgID, fresh), seeds);
-      const back = await openCopy(orgID, fresh, wrapped); // these seeds are nowhere else once it is sent
-      const same = back.length === seeds.length && back.every((byte, i) => byte === seeds[i]);
-      back.fill(0);
-      if (!same) throw new Error('Your key was not stored.');
+      (await openCopy(orgID, fresh, wrapped)).fill(0); // it is authenticated, and the seeds are nowhere else once it is sent
     } finally { seeds.fill(0); }
     const replaces = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(slot.wrapped)));
     const body = JSON.stringify({ replaces: standardBase64(replaces), wrapped: standardBase64(wrapped) });

@@ -64,6 +64,14 @@ it.each([['keyring_version', { keyring_version: 'newer' }], ['key_version', { ke
     expect(store.deleteKek).not.toHaveBeenCalled(); // it may be the only one that opens the calendar
   });
 
+it('a tab that puts its own new key in the old one\'s place goes on', async () => {
+  const fresh = { ...key, keyring_version: 'newer' } as CachedKek;
+  stale.fresh = fresh;
+  vi.mocked(loadCachedKek).mockResolvedValue(fresh);
+  await stale.guard();
+  expect(locked).not.toHaveBeenCalled();
+});
+
 it('a tab whose key is gone still revokes', async () => {
   vi.mocked(loadCachedKek).mockResolvedValue(null);
   await expect(stale.guard()).rejects.toThrow('Calendar key changed.');
