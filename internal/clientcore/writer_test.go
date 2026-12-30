@@ -1,6 +1,9 @@
 package clientcore
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A phone's own key writes only where the account is the one holder there ever was, and in no subscription.
 func TestPhoneRefusal(t *testing.T) {
@@ -27,6 +30,27 @@ func TestPhoneRefusal(t *testing.T) {
 		"due": {own(func(c *Collection) { c.Due = true }), RefusedDue},
 	} {
 		if err := c.c.PhoneRefusal(); err != c.want {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+}
+
+// A phone's own key leaves a meeting and what stays of one to the web, also where the holder made it.
+func TestPhoneEntryRefusal(t *testing.T) {
+	plain := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//EN\r\nBEGIN:VEVENT\r\nUID:lunch\r\nDTSTAMP:20261201T000000Z\r\n" +
+		"DTSTART:20261214T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	with := func(lines string) string { return strings.Replace(plain, "END:VEVENT", lines+"END:VEVENT", 1) }
+	organizer := "ORGANIZER:mailto:alice@example.test\r\n"
+	for name, c := range map[string]struct {
+		skeleton string
+		want     error
+	}{
+		"their own":           {plain, nil},
+		"a meeting":           {with(organizer + "ATTENDEE:mailto:bob@example.test\r\n"), RefusedNotYours},
+		"the mark of one":     {with(organizer + "STATUS:CANCELLED\r\n"), RefusedNotYours},
+		"what doesn't decode": {"BEGIN:", RefusedNotYours},
+	} {
+		if err := PhoneEntryRefusal(PersonalItem{Skeleton: c.skeleton}); err != c.want {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
 	}

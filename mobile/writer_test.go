@@ -85,6 +85,10 @@ func TestWriterRegistration(t *testing.T) {
 	if err := r.Verify(signer.Public(), body.SignerSignature, body.Signature); err != nil {
 		t.Error(err)
 	}
+	a.Close()
+	if s, err := a.WriterRegistration(); err != errFailed || s != nil {
+		t.Errorf("after Close: %v", err)
+	}
 }
 
 // Reading never depends on the phone's key.
@@ -181,6 +185,12 @@ func TestSealingRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	item := asJSON(t, f.Task)
+	e, err := own.SealNewEvent("u", []byte(newEvent), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meeting := asJSON(t, clientcore.PersonalItem{UID: "u", Component: "VEVENT", Sealed: e.Sealed(),
+		Skeleton: strings.Replace(string(e.Skeleton()), "END:VEVENT", "ORGANIZER:mailto:alice@example.test\r\nATTENDEE:mailto:bob@example.test\r\nEND:VEVENT", 1)})
 	calls := func(c *Calendar) map[string]error {
 		out := map[string]error{}
 		_, out["new event"] = c.SealNewEvent("u", []byte(newEvent), at)
@@ -212,6 +222,10 @@ func TestSealingRefusals(t *testing.T) {
 		}, clientcore.RefusedInvalid},
 		"no item":        {func() (*SealedEntry, error) { return own.SealEditTask([]byte(`{`), []byte(newTask), "UTC", at) }, clientcore.RefusedFailed},
 		"another's item": {func() (*SealedEntry, error) { return own.SealEditTask(asJSON(t, f.Event), []byte(newTask), "UTC", at) }, clientcore.RefusedInvalid},
+		"a meeting, edited": {func() (*SealedEntry, error) {
+			return own.SealEditEvent(meeting, []byte(`{"fields":`+newEvent+`,"scope":"all"}`), at)
+		}, clientcore.RefusedNotYours},
+		"a meeting, one date": {func() (*SealedEntry, error) { return own.SealDeleteOccurrence(meeting, "20261214T090000Z", at) }, clientcore.RefusedNotYours},
 		"too much": {func() (*SealedEntry, error) {
 			return own.SealEditTask(make([]byte, clientcore.MaxObjectInput+1), []byte(newTask), "UTC", at)
 		}, clientcore.RefusedFailed},

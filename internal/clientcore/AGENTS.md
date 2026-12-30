@@ -80,7 +80,8 @@ the formats and their checks.
   - A task's parent is refused: checking it takes the whole list.
   - A subscribed calendar isn't refused here; the server refuses the write. An adapter that offers writing checks `Feed()` first.
   - `PhoneRefusal` is the phone's narrower rule, the server's own (`phone_writer_scope`) seen from the client: the account's calendar that
-    nobody else ever held, and no subscription.
+    nobody else ever held, and no subscription. `PhoneEntryRefusal` is its rule for an entry: no meeting and no mark of one, also the
+    holder's own.
   - A calendar opened from kept keys seals as one opened at a sign-in does (`TestSealingFromEitherSide`, `TestSealingNeedsAWritableCalendar`).
 - A phone's own key (`writer.go`): `UnlockedAccount.RegisterWriter` vouches for it with the payload's web signer and keeps nothing of
   the payload; `NewWriteProof` covers one request. Both give the bytes to sign first and what the server takes after. Only `mobile` calls them.

@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
+	"github.com/Busnes-app/kycalendar/internal/itip"
+	"github.com/emersion/go-ical"
 )
 
 // A phone's own key (contentkey.PhoneWriterRegistration) stays in its keystore, so what it signs is
@@ -23,6 +26,16 @@ func (c *Collection) PhoneRefusal() error {
 		return RefusedReadOnly
 	}
 	return c.sealable()
+}
+
+// PhoneEntryRefusal is why a phone's own key can't change a served entry, by its readable part as the server
+// judges it: a meeting, or the mark of one, needs a write that also says who was told.
+func PhoneEntryRefusal(item PersonalItem) error {
+	cal, err := ical.NewDecoder(strings.NewReader(item.Skeleton)).Decode()
+	if err != nil || itip.Shared(cal) {
+		return RefusedNotYours
+	}
+	return nil
 }
 
 // WriterRegistration asks the server to take a phone's key as the writer of the session it signed in with.

@@ -49,7 +49,9 @@ func UnlockAccountForWriting(served, payload []byte, binding string, publicKey [
 // WriterRegistration is the body of POST /api/e2ee/v1/accounts/me/phone-writer, once it is signed. The
 // server takes it for a minute after nowMillis of the unlock.
 func (a *Account) WriterRegistration() (*ToSign, error) {
-	if a.writer == nil {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.core == nil || a.writer == nil {
 		return nil, errFailed
 	}
 	return &ToSign{a.writer.ToSign(), a.writer.Signed}, nil
@@ -128,6 +130,9 @@ func (c *Calendar) edit(served []byte, in [][]byte, op func(*clientcore.Collecti
 	return write(c, append(in, served), func(core *clientcore.Collection) (*clientcore.SealedEntry, error) {
 		item, err := clientcore.ParseItem(served)
 		if err != nil {
+			return nil, err
+		}
+		if err := clientcore.PhoneEntryRefusal(item); err != nil {
 			return nil, err
 		}
 		return op(core, item)
