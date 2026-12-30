@@ -87,10 +87,21 @@ it('works without a store, and takes nothing damaged from it', async () => {
   localStorage.setItem(at(1), hash('A')); // beside a damaged one
   localStorage.setItem(at(2), 'short');
   expect((await page()).seenGrant('cal')).toBe(hash('A'));
-  for (const does of ['getItem', 'setItem'] as const) vi.spyOn(Storage.prototype, does).mockImplementation(() => { throw new Error('blocked'); });
+  for (const does of ['getItem', 'setItem', 'removeItem'] as const) vi.spyOn(Storage.prototype, does).mockImplementation(() => { throw new Error('blocked'); });
   const a = await page();
   a.sawGrant('cal', { sequence: 1, hash: hash('A') });
   expect(a.seenGrant('cal')).toBe(hash('A'));
+});
+
+it('counts a record as stored also when an older one cannot be removed', async () => {
+  localStorage.setItem(at(1), hash('A'));
+  const a = await page();
+  const said = vi.fn();
+  window.addEventListener('ky-calendar-grant-unsaved', said);
+  vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked'); });
+  a.sawGrant('cal', { sequence: 2, hash: hash('B') });
+  expect([a.seenGrant('cal'), (await page()).seenGrant('cal'), said.mock.calls]).toEqual([hash('B'), hash('B'), []]);
+  window.removeEventListener('ky-calendar-grant-unsaved', said);
 });
 
 it('says when a record could not be stored, and stores it once the calendar is read again', async () => {

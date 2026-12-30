@@ -52,6 +52,8 @@ function save(calendar: string) {
     if (!stored(calendar).some((there) => there.sequence >= sequence)) localStorage.setItem(prefix(calendar) + sequence, hash);
   } catch { return false; } // full or blocked: remembered while the page is open
   // Only what is older than a record that is stored goes, whichever tab wrote it.
-  for (const older of stored(calendar)) if (older.sequence < sequence) localStorage.removeItem(prefix(calendar) + older.sequence);
+  try {
+    for (const older of stored(calendar)) if (older.sequence < sequence) localStorage.removeItem(prefix(calendar) + older.sequence);
+  } catch { /* An older record beside the newest changes nothing. */ }
   return true;
 }

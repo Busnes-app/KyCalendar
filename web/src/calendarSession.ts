@@ -55,7 +55,8 @@ export async function endedKeyLeft(kept: Awaited<ReturnType<typeof keptKey>>) {
 
 /** Drops the key of a sign-in that the server says is over, here and in every other tab. Only the one that was
  * kept when the server was asked: another tab may have signed in meanwhile, and its key and open work stay. The
- * comparison and the deletion are one transaction. It throws if the key could not be deleted. */
+ * comparison, the word to the other tabs and the deletion are one transaction, in this order: a sign-in that stores
+ * its key after it began with the new epoch and stays open. It throws if the key could not be deleted. */
 async function dropEndedKey(kept: CachedKek) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const open = indexedDB.open('ky-calendar-keyring', 1); // openKeyringStore's
@@ -63,23 +64,21 @@ async function dropEndedKey(kept: CachedKek) {
     open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);
   });
-  const dropped = await new Promise<boolean>((resolve, reject) => {
-    let same = false;
+  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction('kek', 'readwrite');
     const keys = tx.objectStore('kek');
     const now: IDBRequest<CachedKek | undefined> = keys.get('current');
     now.onsuccess = () => {
       const found = now.result;
-      same = !!found && found.cachedAt === kept.cachedAt && found.keyring_version === kept.keyring_version && found.key_version === kept.key_version;
-      if (same) keys.delete('current');
+      const same = !!found && found.cachedAt === kept.cachedAt && found.keyring_version === kept.keyring_version && found.key_version === kept.key_version;
+      if (!same) return;
+      wipeOtherTabs(0, channel);
+      keys.delete('current');
     };
-    tx.oncomplete = () => resolve(same);
+    tx.oncomplete = () => resolve();
     tx.onerror = tx.onabort = () => reject(tx.error);
-  }).finally(() => db.close());
-  if (!dropped) return;
-  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
-  wipeOtherTabs(0, channel);
-  channel?.close();
+  }).finally(() => { db.close(); channel?.close(); });
 }
 
 /** What a write sends beside its method and path. */

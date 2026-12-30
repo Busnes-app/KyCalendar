@@ -138,6 +138,7 @@ export const App: React.FC = () => {
       // Only the server's own word ends it. A 403 org_not_active or a proxy's refusal says nothing about the sign-in.
       if (__KY_HOSTED_WEB__ && authResp.status === 200 && a.authenticated === false) setKeyLeft(await (await import('./calendarSession')).endedKeyLeft(kept));
       if (a.authenticated) {
+        if (!kept) setKeyLeft(false); // it went meanwhile; one that is still here is judged by the unlock
         setUser(a.exportOnly === true ? { ...a.user, exportOnly: true, orgLeaving: a.orgLeaving === true } : a.user);
       } else if (!setResp?.ok) {
         // Without install settings we don't know whether this browser may show a password form.
@@ -171,6 +172,8 @@ export const App: React.FC = () => {
   // The build, not the server's answer, decides that members read sealed calendars.
   const keyringUser = __KY_HOSTED_WEB__ && user && user.role !== 'admin' && !user.must_change_password ? user : null;
   const keyring = useCalendarUnlock(keyringUser, settings?.keyring_issuer);
+  // An open calendar means that the key here is this sign-in's own, or none: nothing is left of an earlier one.
+  useEffect(() => { if (keyring.state === 'open') setKeyLeft(false); }, [keyring.state]);
   const everyday = !keyringUser && !!user && user.role !== 'admin' && !user.must_change_password;
   useEffect(() => {
     if (!everyday) return;
@@ -298,15 +301,25 @@ export const App: React.FC = () => {
     </Suspense>);
   }
 
+  // Also while the calendar is locked: unlocking it leaves this page, and with it the record it still remembers.
+  const grantNotice = grantUnsaved && (
+    <div className="zone-notice" role="alert">
+      <p>
+        This browser couldn’t store the newest security record of a calendar you share. After you leave or close this page,
+        {' '}{names.calendar} may not notice if it is shown older sharing settings here. Free up storage space, or allow this site to
+        store data in your browser’s settings.
+      </p>
+    </div>
+  );
   if (keyringUser && keyring.state !== 'open') {
-    return shown(<CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout}
+    return shown(<CalendarKeyScreen notice={grantNotice} issuer={settings?.keyring_issuer} signOut={handleLogout}
       checking={keyring.state === 'checking'} exporting={keyringUser.exportOnly === true} ended={keyring.state === 'ended'} unaddressed={keyring.state === 'unaddressed'} mismatch={keyring.state === 'mismatch'} />);
   }
 
   // An unlocked hosted member gets the same calendar over sealed collections; Tasks, booking
   // pages and status read routes the hosted build does not serve.
   const sealed = keyringUser ? keyring.session.current : undefined;
-  if (keyringUser && !sealed) return shown(<p role="status">Opening calendars…</p>);
+  if (keyringUser && !sealed) return shown(<>{grantNotice}<p role="status">Opening calendars…</p></>);
 
   const isAdmin = user.role === 'admin';
   const everydayTabs = sealed ? ['calendar', 'tasks'] : ['calendar', 'tasks', ...(settings?.resource_approver === true ? ['room-requests'] : [])];
@@ -334,15 +347,7 @@ export const App: React.FC = () => {
       />
 
       <main className="ky-content">
-        {sealed && grantUnsaved && (
-          <div className="zone-notice" role="alert">
-            <p>
-              This browser couldn’t store the newest security record of a calendar you share. After you close this page,
-              {' '}{names.calendar} may not notice if it is shown older sharing settings here. Free up storage space, or allow this site to
-              store data in your browser’s settings.
-            </p>
-          </div>
-        )}
+        {sealed && grantNotice}
         {sealed?.fresh && <Suspense fallback={null}><StoreKeyAgain session={sealed} issuer={settings?.keyring_issuer} /></Suspense>}
         {activeTab === 'calendar' && sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><HostedCalendarPage session={sealed} sidebarSlot={sidebarSlot} invitations={settings?.invitations === true && (settings.invitations_outside !== true || 'outside')} me={user.email ?? ''} mailCell={typeof settings?.mail_cell === 'string' ? settings.mail_cell : undefined} sharing={settings?.sharing === true} /></Suspense>}
         {activeTab === 'calendar' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><CalendarPage scheduling={settings?.scheduling === true} meetings={settings?.meetings === true && apps.some((a) => a.id === 'kymessage')} chat={settings?.meetings === true && apps.some((a) => a.id === 'kymessage-chat')} status={settings?.meetings === true} me={user.email ?? ''} drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
