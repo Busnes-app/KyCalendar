@@ -15,14 +15,12 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/suitedir"
-	"github.com/Busnes-app/kycalendar/internal/backup"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/worker"
 )
 
-// idleJobs mirrors cmd/server's scheduledJobs in multi-tenant mode (prune and the backup run
-// itself aside: daily, and off here).
+// idleJobs mirrors cmd/server's scheduledJobs in multi-tenant mode (the daily prune aside).
 func idleJobs(s *Server) []worker.Job {
 	st := s.store
 	return []worker.Job{
@@ -39,12 +37,6 @@ func idleJobs(s *Server) []worker.Job {
 		{Name: "suite-groups", Every: SuiteGroupsInterval, AtStart: true, Run: s.SyncSuiteGroups},
 		{Name: "coordination-cleanup", Every: 10 * time.Minute, AtStart: true, Run: func(ctx context.Context) { _ = st.Coordination().CleanExpired(ctx) }},
 		{Name: "booking-prune", Every: time.Minute, Run: s.PruneBookings},
-		{Name: "backup", Every: time.Minute, Run: func(ctx context.Context) {
-			_, _ = backup.WithRunLock(ctx, st, func(ctx context.Context) error {
-				_ = backup.Settings(ctx, st.Settings())
-				return nil
-			})
-		}},
 	}
 }
 

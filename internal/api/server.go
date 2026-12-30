@@ -635,12 +635,20 @@ func (s *Server) requireEveryday(h http.HandlerFunc) http.HandlerFunc {
 		if user == nil {
 			return
 		}
-		if user.Role == "admin" {
-			s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
+		if s.refuseAdmin(w, user) {
 			return
 		}
 		h(w, withSessionUser(r, user, sess))
 	}
+}
+
+// refuseAdmin answers an administrator, who has no calendars, and reports whether it did.
+func (s *Server) refuseAdmin(w http.ResponseWriter, user *store.User) bool {
+	if user.Role != "admin" {
+		return false
+	}
+	s.writeError(w, http.StatusForbidden, "Administrator accounts cannot use calendars")
+	return true
 }
 
 // securityHeaders are on every answer, the deadline's 503 included.

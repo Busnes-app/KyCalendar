@@ -46,8 +46,8 @@ func (s *Server) resetWrite(h http.HandlerFunc) http.HandlerFunc {
 
 // countKeyWrite counts by attempt, before anything of the write is checked. So nobody may use up what
 // somebody else needs to take their access away: each device has a number of its own for that, by the proof
-// requireE2EE has checked, and without a proof each session. For the rest an account has one number for
-// proved writes and one for those of sessions alone.
+// requireE2EE has checked. For the rest an account has one number for proved writes and one for a phone
+// writer's registrations, the only ones without a device proof (hostedProofless).
 func (s *Server) countKeyWrite(h http.HandlerFunc, removes func(*http.Request) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.hosted() {
@@ -55,14 +55,12 @@ func (s *Server) countKeyWrite(h http.HandlerFunc, removes func(*http.Request) b
 			return
 		}
 		key, device := "e2ee-keys:"+sessionUser(r.Context()).ID, e2eeDeviceID(r.Context())
-		switch removal := removes(r); {
-		case removal && device != "":
-			id := sha256.Sum256([]byte(device)) // the client chose it
-			key += ":removal:device:" + hex.EncodeToString(id[:])
-		case removal:
-			key += ":removal:session:" + sessionOf(r.Context()).TokenHash
+		switch {
 		case device == "":
 			key += ":session"
+		case removes(r):
+			id := sha256.Sum256([]byte(device)) // the client chose it
+			key += ":removal:device:" + hex.EncodeToString(id[:])
 		}
 		if !s.allowAccountAttempt(r.Context(), key, keyWritesPerHour, time.Hour) {
 			w.Header().Set("Retry-After", "600")
@@ -76,9 +74,6 @@ func (s *Server) countKeyWrite(h http.HandlerFunc, removes func(*http.Request) b
 // appendsRemoval reports whether the body, which stays readable, is an append of a record that takes
 // access away. What it says is not checked: it decides only which of the caller's numbers counts.
 func appendsRemoval(r *http.Request) bool {
-	if e2eeDeviceID(r.Context()) == "" {
-		return false // only a device can remove anything
-	}
 	read, err := io.ReadAll(io.LimitReader(r.Body, e2eeMaxBody+1))
 	r.Body = struct {
 		io.Reader
@@ -96,25 +91,25 @@ func appendsRemoval(r *http.Request) bool {
 
 // registerE2EERoutes mounts the /api/e2ee/v1/ sealed sync, chain, wrap, inbox and outbox API
 // (EE13). Every route enforces session authentication, active org and served cell (KY_CELLS),
-// rejects XML request bodies, and checks X-Ky-Device-Proof when required or present.
+// rejects XML request bodies, and checks X-Ky-Device-Proof when required or present; hosted, every
+// write needs one (hostedProofless).
 func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	// Calendars, change feeds, and sealed objects.
 	handle("GET /api/e2ee/v1/calendars", s.requireE2EE(false, s.handleE2EEListCalendars))
 	handle("POST /api/e2ee/v1/calendars", s.requireE2EE(false, s.keyWrite(s.handleE2EECreateCalendar)))
-	// Hosted object and metadata writes are signed by a verified device: a session alone can't
-	// replace or delete what members sealed.
-	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(s.hosted(), s.handleE2EEUpdateCalendarMetadata))
+	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(false, s.handleE2EEUpdateCalendarMetadata))
 	handle("GET /api/e2ee/v1/calendars/{id}/changes", s.requireE2EE(false, s.handleE2EECalendarChanges))
 	if s.hosted() {
-		handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}/guests", s.requireE2EE(true, s.handleE2EEPutGuests))
+		handle(phoneWriterPattern, s.requireE2EE(false, s.keyWrite(s.handleRegisterPhoneWriter)))
+		handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}/guests", s.requireE2EE(false, s.handleE2EEPutGuests))
 		handle("POST /api/e2ee/v1/outbox/states", s.requireE2EE(false, s.handleE2EEOutboxStates))
 		handle("POST /api/e2ee/v1/mail/recipients", s.requireE2EE(false, s.handleMailRecipients))
 		handle("GET /api/e2ee/v1/mail/missed", s.requireE2EE(false, s.handleMailMissed))
 		handle("GET /api/e2ee/v1/calendars/{id}/objects", s.requireE2EE(false, s.handleE2EEListObjects))
 	}
 	handle("GET /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEGetObject))
-	handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(s.hosted(), s.handleE2EEPutObject))
-	handle("DELETE /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(s.hosted(), s.handleE2EEDeleteObject))
+	handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEPutObject))
+	handle("DELETE /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEDeleteObject))
 
 	// Scheduling inbox and sealed outbox submit (EE8, EE10, EE13, EE23).
 	handle("GET /api/e2ee/v1/accounts/me/inbox", s.requireE2EE(false, s.handleE2EEListInbox))
@@ -182,6 +177,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "The key bundle names another address than your account has", "code": "address_changed"})
 	case errors.Is(err, store.ErrDeviceRevoked):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Device has been revoked", "code": "device_revoked"})
+	case errors.Is(err, store.ErrPhoneWriterScope), errors.Is(err, store.ErrPhoneWriterInactive), errors.Is(err, store.ErrPhoneWriterTaken), errors.Is(err, store.ErrPhoneWriterMoved):
+		s.refusePhoneWriter(w, err)
 	case errors.Is(err, store.ErrEventHasGuests):
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "This event has guests: change it where they can be told", "code": "event_has_guests"})
 	case errors.Is(err, store.ErrMessageIDUsed):
@@ -190,6 +187,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "invite_limit"})
 	case errors.As(err, new(store.NotToldLimitError)):
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "not_told_limit"})
+	case errors.Is(err, store.ErrForbidden):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient calendar authority", "code": "forbidden"})
 	case errors.Is(err, store.ErrShareRefused):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Key share refused", "code": "share_refused"})
 	case errors.Is(err, store.ErrSharingClosed):
@@ -436,7 +435,7 @@ func (s *Server) handleE2EEUpdateCalendarMetadata(w http.ResponseWriter, r *http
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Sealed metadata is required", "code": "plaintext_refused"})
 		return
 	}
-	if err := s.store.E2EE().UpdateSealedCalendarMetadata(r.Context(), org, cal.ID, req.SealedMetadata); err != nil {
+	if err := s.store.E2EE().UpdateSealedCalendarMetadata(r.Context(), org, cal.ID, req.SealedMetadata, writerCheck(user, cal, access.CanSealName)); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}
@@ -677,19 +676,38 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
 		return
 	}
+	by, phone := phoneWrite(r.Context())
+	if phone && !access.CanEditEvents(cal, role) {
+		s.refusePhoneWriter(w, store.ErrPhoneWriterScope)
+		return
+	}
 	if !access.CanEditEvents(cal, role) {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Write permission required", "code": "forbidden"})
 		return
 	}
 	var req e2eePutObjectRequest
-	if !decodeE2EEJSON(w, r, &req) {
+	if phone {
+		if !decodePhonePut(r, &req) {
+			s.refusePhoneWriter(w, store.ErrPhoneWriterScope)
+			return
+		}
+	} else if !decodeE2EEJSON(w, r, &req) {
 		return
 	}
 	obj, parsed := s.sealedObject(w, cal.ID, name, user, &req)
 	if obj == nil {
 		return
 	}
+	var base store.PhoneBase
+	if phone {
+		var exact bool
+		if base, exact = phoneBase(r, req.ExpectPartsVersion); !exact {
+			s.phoneBaseRequired(w)
+			return
+		}
+	}
 	obj.RefuseGuests = s.hosted()
+	obj.Writer = writerCheck(user, cal, access.CanEditEvents)
 	if req.Meeting != nil {
 		if obj.Component != ical.CompEvent {
 			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only an event takes a video meeting", "code": "meetings_off"})
@@ -719,6 +737,10 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 	var created bool
 	err = store.RetryStorageRefresh(r.Context(), func() error {
 		var perr error
+		if phone {
+			created, perr = s.store.E2EE().PutPhoneObject(r.Context(), org, by, obj, base, s.objectLimits())
+			return perr
+		}
 		created, perr = s.store.E2EE().PutSealedObject(r.Context(), org, obj, ifMatch, ifNoneMatch, req.ExpectPartsVersion, s.objectLimits())
 		return perr
 	})
@@ -757,6 +779,11 @@ func (s *Server) handleE2EEDeleteObject(w http.ResponseWriter, r *http.Request) 
 		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
 		return
 	}
+	by, phone := phoneWrite(r.Context())
+	if phone && !access.CanEditEvents(cal, role) {
+		s.refusePhoneWriter(w, store.ErrPhoneWriterScope)
+		return
+	}
 	if !access.CanEditEvents(cal, role) {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Write permission required", "code": "forbidden"})
 		return
@@ -775,7 +802,18 @@ func (s *Server) handleE2EEDeleteObject(w http.ResponseWriter, r *http.Request) 
 		}
 		expectVer = &v
 	}
-	if err := s.store.E2EE().DeleteSealedObject(r.Context(), org, cal.ID, name, ifMatch, expectVer); err != nil {
+	writer := writerCheck(user, cal, access.CanEditEvents)
+	if phone {
+		base, exact := phoneBase(r, expectVer)
+		if !exact {
+			s.phoneBaseRequired(w)
+			return
+		}
+		err = s.store.E2EE().DeletePhoneObject(r.Context(), org, by, cal.ID, name, base, writer)
+	} else {
+		err = s.store.E2EE().DeleteSealedObject(r.Context(), org, cal.ID, name, ifMatch, expectVer, writer)
+	}
+	if err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}

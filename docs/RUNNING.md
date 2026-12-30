@@ -56,8 +56,9 @@ key and capsules, and `make clean` removes only build output.
 
 `GET /healthz` is public and answers the suite's `ky.health/1` JSON for KyPulse: 200 while
 `ok` or `degraded`, 503 when `down`. It names two checks, `database` and `backup`, and never an
-error message; `backup` is `degraded` (`last_run_failed`) while the schedule is on and the last
-run failed. Results are cached for 5 seconds. Compose probes it every 30 seconds, so
+error message; on a single-tenant server `backup` is `degraded` (`last_run_failed`)
+while the schedule is on and the last run failed. A multi-tenant server has no such schedule.
+Results are cached for 5 seconds. Compose probes it every 30 seconds, so
 `docker compose ps` shows the container unhealthy while it answers 503.
 
 ## Network and container defaults
@@ -222,14 +223,20 @@ or throughput claim is made. The design follows ky_server_base pull request #121
 - Each connection attempt gives up after 5 seconds unless `KY_DB_DSN` sets a nonzero
   `connect_timeout`. Each pooled connection is replaced at its own time between 80% and 100% of
   the connection lifetime (`database.conn_max_lifetime`, 15 minutes by default).
-- `KY_CALENDAR_MAX_BYTES_TOTAL` defaults to 40 MiB on PostgreSQL as on SQLite, so one tenant
-  cannot outgrow every capsule. It caps calendar-object bytes only; it does not guarantee that
+- On a single-tenant server `KY_CALENDAR_MAX_BYTES_TOTAL` defaults to 40 MiB on PostgreSQL as on
+  SQLite, so nobody can outgrow every capsule. It caps calendar-object bytes only; it does not guarantee that
   the whole database fits in a capsule (the audit log, change history and indexes add to it). An
   existing PostgreSQL install already above 40 MiB must set a higher value, or new calendar
   writes are refused (507). The per-owner default follows it: a tenth, 4 MiB per user or group
   calendar (it was 16 MiB on PostgreSQL); set `KY_CALENDAR_MAX_BYTES_PER_USER` to keep more. See
   what the instance holds with `docker compose exec postgres psql -U postgres -d ky_server -c 'SELECT bytes FROM calendar_usage'`.
   A capsule still carries at most 256 MiB, and the log warns at 80%.
+- With `KYCALENDAR_TENANCY=multi` there is no cap for the whole install: leave
+  `KY_CALENDAR_MAX_BYTES_TOTAL` unset or `0`, any other value refuses the start.
+  `KY_CALENDAR_MAX_BYTES_PER_USER` is `0` (no such cap) by default too; each organization's storage
+  pool and its own `max_bytes_per_user`, both from KyIdentity, bound what it stores. Such a server
+  makes no capsules, so none can be outgrown: back up PostgreSQL and the object storage
+  ([RECOVERY.md](RECOVERY.md)).
 - Installer-managed deployments (`apply-setup`) are single-server SQLite; `apply-setup` is
   refused on PostgreSQL (`--check` still inspects).
 - A mixed-version rolling upgrade is not supported: stop every old replica first
@@ -250,6 +257,32 @@ or throughput claim is made. The design follows ky_server_base pull request #121
   doesn't start with it), KyPost is linked and serves calendar mail of version 2, and the release you run
   pins KyPost's sending key. To go back, set `plan` or `off`; messages that KyPost has are still followed to
   their end.
+- `KYCALENDAR_SHARING=true` lets members of a multi-tenant server share their own calendars:
+  [Sharing calendars](#sharing-calendars-on-a-multi-tenant-server).
+
+### Sharing calendars on a multi-tenant server
+
+`KYCALENDAR_SHARING` is `false` by default. While it is, the browser doesn't offer to share a calendar and the
+server refuses new shares and more access.
+
+**Before you switch it on**, every server must run a version whose browser app can share calendars and stop it
+again (this one or a newer one). Earlier versions know the setting too, but
+
+- they take encrypted parts of an entry that a newer one refuses, and a newer one keeps those as they are;
+- they refuse the new key a calendar gets when somebody's access ends, so the calendar stays view only until it is
+  loaded from a newer server.
+
+So, in this order:
+
+1. [Stop every old server](#stop-every-old-server-first), start the new version everywhere with the switch off.
+2. Change `KYCALENDAR_SHARING` to `true` as a [shared setting](#shared-and-per-host-settings): stop every server,
+   change it on all of them, record it once, start them.
+3. Members see *Share* beside their own calendars after the next load of the page. Calendar apps that are older than
+   this version may keep a calendar closed once its key was changed. They erase nothing, and open it after an update.
+
+**The way back** is the switch: set it to `false` the same way. Nobody new gets access and nobody gets more. Calendars
+that are shared stay shared; their owners still see with whom, and can lower or stop it. Turning the switch off ends no share by
+itself. Don't go back to an earlier version while calendars are shared: it doesn't have the checks above.
 
 ### Stop every old server first
 
@@ -257,13 +290,17 @@ Stop every server of the old version before the first one of the new version sta
 database up to date when it starts. An old server isn't refused on the newer database: it would run on, but it
 doesn't know what was added. The same holds for as long as you go back to an older version.
 
-What a server from before a migration does wrongly on a newer database, on every install:
+What a server of an older version does wrongly beside or after the new one, on every install (in brackets the migration):
 
 - **Sign-outs on purpose (65).** It doesn't record that somebody signed a phone out on purpose, or removed it.
   The phone hears only that its session ended, and keeps its copy.
 - **People removed before their first sign-in (66).** It forgets the removal, so a sign-in under way can still
   make an account.
-- **Backups (66).** The ones it takes fail.
+- **Backups (66, 72).** The ones it takes fail.
+- **Signed requests.** It refuses what a page or client of this version signs, and takes the signature used before,
+  which doesn't cover the content of a request. This has no migration, so stop the old servers here too. Then reload
+  every open Calendar page: a tab opened before the update still shows its old message ("Calendar could not confirm
+  the save"), keeps the text that was typed, and stores nothing until it is reloaded. Copy the text before you reload.
 
 On a multi-tenant server also:
 
@@ -281,6 +318,8 @@ On a multi-tenant server also:
   asks KyPost what became of mail to guests, so that stays open in the event.
 - **Groups (71).** When somebody leaves a group through it, the next key of the group's calendars gets no room
   beyond the ordinary limit on key data.
+- **Changes made on a phone (72).** It refuses them, and it can't register a phone's key. What phones saved before
+  stays and opens everywhere.
 
 Two things can be repaired:
 
@@ -303,7 +342,7 @@ never their values. A different encryption key is reported alone and is never ac
 
 - **Shared:** `KY_APP_URL`, `KY_APP_NAME`, `KY_ENV`, `KY_SESSION_SECRET`, the encryption key,
   `KY_COOKIE_SECURE`, `KY_COOKIE_DOMAIN`, `KY_RATE_LIMIT_EXEMPT_NETWORKS`, the CAPTCHA settings,
-  SCIM, `KY_SSO_ENABLED`, `KY_KYSIGNON_*`, the SAML settings, `KYCALENDAR_SCHEDULING`, `KYCALENDAR_INVITATIONS`, the KyPost
+  SCIM, `KY_SSO_ENABLED`, `KY_KYSIGNON_*`, the SAML settings, `KYCALENDAR_SCHEDULING`, `KYCALENDAR_INVITATIONS`, `KYCALENDAR_SHARING`, the KyPost
   and KyMessages URL, secret-file contents and allow-private switches, `KYCALENDAR_BACKUP_DEPOSIT_INTERVAL`,
   `KYCALENDAR_BACKUP_ALLOW_PRIVATE_RECOVERY`, every `KY_CALENDAR_MAX_*` cap.
 - **Per host:** `KY_HOST`, `KY_PORT`, `KY_DATA_DIR`, `KY_DB_DSN`, the pool sizes,
@@ -337,12 +376,12 @@ of exempted requests; and each replica's own lookup of the KyPost and KyMessages
 ### Background work
 
 One replica at a time runs the scheduled jobs (deliveries, meetings, suite groups,
-subscriptions, pruning, the backup schedule), elected by a PostgreSQL session lock that is
+subscriptions, pruning, and on a single-tenant server the backup schedule), elected by a PostgreSQL session lock that is
 probed every second; a replica that loses its database connection stops them within about two
 seconds, and the next owner waits three seconds before it starts. This is single ownership,
 not exactly-once: the jobs are already idempotent (copies are written against their ETag, a
 KyPost send carries the outbox key as its event ID, a KyMessages PUT reconciles). Every backup
-run, scheduled, Back up now or CLI `deposit`/`export-capsule`, holds one `backup-run` lock: a
+run of a single-tenant server, scheduled, Back up now or CLI `deposit`/`export-capsule`, holds one `backup-run` lock: a
 second answers 409 `busy` (the CLI exits 1). The library's seal and local-copy write cannot be
 interrupted mid-call; that window is an upstream follow-up, so a run whose lock is lost while
 sealing finishes that step before it stops.
@@ -393,6 +432,10 @@ livenessProbe: {httpGet: {path: /livez, port: 8080}, periodSeconds: 10}
 ```
 
 ### Backups on replicas
+
+This part is for a single-tenant server. A multi-tenant one makes no capsules and pairs with no
+KyRecovery: back up its PostgreSQL database and its object storage instead
+([RECOVERY.md](RECOVERY.md)).
 
 On PostgreSQL a capsule carries a verified SQLite snapshot of the database as
 `data/kycalendar.db`, the same member, parts and drill as on SQLite. `KYCALENDAR_BACKUP_DIR` is

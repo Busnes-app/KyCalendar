@@ -288,6 +288,7 @@ for (const settings of [{ sso_required: false }, {}]) {
 async function expectSafetyNumber(page, number) {
   await page.goto('/#/settings/account');
   await expect(page.locator('.safety-number')).toHaveText(number);
+  await expect(page.getByText(/can't prove who wrote an entry/)).toBeVisible();
   await page.goto('/#/calendar');
 }
 
@@ -502,7 +503,7 @@ for (const role of ['reader', 'editor']) {
     await expect(list.getByText('Garden')).toBeVisible();
     await expect(list.getByText(role === 'reader' ? 'From ann@example.test · view only' : 'From ann@example.test')).toBeVisible();
     await expect(page.getByRole('button', { name: /^(Edit|Delete) Garden/ })).toHaveCount(0);
-    // Sharing stays off in the shipped page (src/sharing.ts), for the user's own calendars too.
+    // The settings don't say that sharing is open here, so nothing offers it, for the user's own calendars either.
     await expect(page.getByRole('button', { name: /^Share / })).toHaveCount(0);
     expect(store.writes.map(w => new URL(w.path, 'http://x').pathname)).toEqual(Array(store.writes.length).fill('/api/e2ee/v1/accounts/me/chains/pins'));
     expect(store.writes.length).toBeGreaterThan(0);
@@ -540,6 +541,35 @@ for (const role of ['reader', 'editor']) {
     expectSigned(writes);
   });
 }
+
+test('a page that was open during an update saves nothing, keeps what was typed and says to reload', async ({ page, context }) => {
+  const store = await enrolledBrowserAccount(context, page);
+  const items = store.objects.get('personal');
+  const says = page.getByText(/^Calendar was updated, so this wasn't saved\. .* reload this page\.$/);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New event' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Title', { exact: true }).fill('Typed before the update');
+  await dialog.getByLabel(/^Description/).fill('Long private notes');
+  store.updated = true;
+  for (const tries of [1, 2]) {
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog.locator(says)).toBeVisible();
+    await expect.poll(() => store.refused.length).toBe(tries);
+  }
+  await expect(dialog.getByLabel('Title', { exact: true })).toHaveValue('Typed before the update');
+  await expect(dialog.getByLabel(/^Description/)).toHaveValue('Long private notes');
+  expect([items.size, store.writes.length]).toEqual([0, 0]);
+
+  // The page of today, once reloaded, saves.
+  store.updated = false;
+  await page.reload();
+  await page.getByRole('button', { name: 'New event' }).click();
+  await dialog.getByLabel('Title', { exact: true }).fill('Typed before the update');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(items.size).toBe(1);
+});
 
 test('a hosted member creates and renames a sealed calendar; its colour stays in the browser', async ({ page, context }, testInfo) => {
   const store = await enrolledBrowserAccount(context, page);
@@ -1045,6 +1075,165 @@ for (const revoked of [false, true]) {
   });
 }
 
+/** Anna, Ben and Cleo, each in a browser of their own. */
+async function three(browser, more = {}) {
+  const town = Object.assign(newTown(), more);
+  const open = async name => {
+    const context = await browser.newContext(test.info().project.use);
+    context.setDefaultTimeout(15_000); // a step that can't go on says where, not only that the test took too long
+    const page = await context.newPage();
+    const store = await enrolledBrowserAccount(context, page, { as: person(name), town });
+    const again = async () => { await page.goto('/'); await expect(page.locator('.fc-view-harness')).toBeVisible(); };
+    return { page, store, again, dialog: page.getByRole('dialog'), close: () => context.close() };
+  };
+  return { town, anna: await open('anna'), ben: await open('ben'), cleo: await open('cleo') };
+}
+
+test('a calendar is shared, edited by the other person and taken back; who stays keeps it', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const { town, anna, ben, cleo } = await three(browser, { sharing: true });
+  const phone = test.info().project.use.viewport.width <= 720;
+  const event = ({ page }, title) => page.locator('.fc-event, .fc-list-event', { hasText: title });
+  const row = ({ page }, name) => page.locator('.kc-sidebar li', { hasText: name });
+  // On phones the list lies over the page: open for its rows, closed for the page under it.
+  const sidebar = async ({ page }, open = true) => {
+    if (phone && await page.locator('.ky-sidebar .kc-picker').evaluate(d => d.open) !== open) await page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click();
+  };
+  const openEvent = async (who, title) => { await sidebar(who, false); await event(who, title).first().click(); };
+  const again = async (who) => { await who.again(); await sidebar(who); };
+  const shot = async ({ page }, name) => { if (process.env.KY_SHOTS) await page.screenshot({ path: `${process.env.KY_SHOTS}/shared-${name}-${test.info().project.name}.png` }); };
+  const sent = ({ store }) => store.writes.splice(0).map(w => { expectSealed(w, w.path.includes('/objects/') ? 'object' : 'other'); expectSigned([w]); return new URL(w.path, 'http://x').pathname.split('/').at(-1); });
+  const add = async (who, calendar, title) => {
+    const { page, dialog } = who;
+    await sidebar(who, false);
+    await page.getByRole('button', { name: 'New event' }).click();
+    await dialog.getByLabel('Calendar', { exact: true }).selectOption({ label: calendar });
+    await dialog.getByLabel('Title', { exact: true }).fill(title);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await sidebar(who);
+  };
+
+  await again(anna);
+  await anna.page.getByRole('button', { name: 'Add a calendar' }).click();
+  await anna.page.getByRole('menuitem', { name: 'New calendar' }).click();
+  await anna.page.getByLabel('Name', { exact: true }).fill('Private choir');
+  await anna.page.getByRole('button', { name: 'Add calendar' }).click();
+  await expect(row(anna, 'Private choir')).toBeVisible();
+  await add(anna, 'Private choir', 'Private rehearsal');
+  const id = [...anna.store.collections.keys()].at(-1), choir = anna.store.collections.get(id);
+  const given = () => (choir.wraps ?? []).map(w => w.user_id + ' ' + w.version);
+  sent(anna);
+
+  // Anna shares it: Ben may edit, Cleo may view.
+  await anna.page.getByRole('button', { name: 'Share Private choir' }).click();
+  const access = (name) => anna.dialog.getByLabel(`Access for ${name}@example.test`);
+  for (const [name, role, number] of [['ben', 'editor', ben.store.safetyNumber], ['cleo', 'reader', cleo.store.safetyNumber]]) {
+    await anna.dialog.getByLabel("Member's email").fill(name + '@example.test');
+    await anna.dialog.locator('form select').selectOption(role);
+    await anna.dialog.getByRole('button', { name: 'Share', exact: true }).click();
+    await expect(anna.dialog.locator('.safety-number')).toHaveText(number);
+    await expect(access(name)).toHaveValue(role);
+  }
+  await shot(anna, 'with');
+  expect(given()).toEqual(['ben 1', 'cleo 1']);
+  expect(sent(anna)).toEqual(['pins', 'grant', 'calendar', 'pins', 'grant', 'calendar']);
+
+  // Both see it once they accept Anna. Ben edits; Cleo can't.
+  for (const who of [ben, cleo]) {
+    await again(who);
+    await expect(who.page.getByText('anna@example.test shared this with you.')).toBeVisible();
+    await expect(event(who, 'Private rehearsal')).toHaveCount(0);
+    await who.page.getByRole('button', { name: 'Review and open' }).click();
+    await expect(who.dialog.getByText(anna.store.safetyNumber)).toBeVisible();
+    await who.dialog.getByRole('button', { name: 'Open calendar' }).click();
+    await expect(row(who, 'Private choir')).toBeVisible();
+    await expect(event(who, 'Private rehearsal').first()).toBeVisible();
+  }
+  await openEvent(ben, 'Private rehearsal');
+  await ben.dialog.getByLabel('Title', { exact: true }).fill('Private rehearsal at eight');
+  await ben.dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(ben.dialog).toHaveCount(0);
+  await again(cleo);
+  await openEvent(cleo, 'Private rehearsal at eight');
+  await expect(cleo.dialog.getByText('Private rehearsal at eight')).toBeVisible();
+  await expect(cleo.dialog.getByRole('button', { name: /^(Save|Delete)$/ })).toHaveCount(0);
+  await again(anna);
+  await expect(event(anna, 'Private rehearsal at eight').first()).toBeVisible();
+
+  // Less access is one signed record, and no new key.
+  await anna.page.getByRole('button', { name: 'Share Private choir' }).click();
+  await access('ben').selectOption('reader');
+  await expect.poll(() => choir.members.get('ben')).toBe('reader');
+  await expect(access('ben')).toHaveValue('reader');
+  await expect(access('ben')).toBeEnabled();
+  expect(sent(anna)).toEqual(['grant']);
+  expect(given()).toHaveLength(2);
+  // A server that answers with the records from before is refused, after a reload too.
+  const lowered = choir.grants.pop();
+  await again(anna);
+  await expect(anna.page.getByRole('button', { name: 'Share Private choir' })).toHaveCount(0);
+  await expect(event(anna, 'Private rehearsal')).toHaveCount(0);
+  choir.grants.push(lowered);
+
+  // Anna stops sharing with Ben. The new key's record isn't stored at first: Ben is out already, and the
+  // calendar gets its key by itself.
+  await again(anna);
+  await anna.page.getByRole('button', { name: 'Share Private choir' }).click();
+  anna.store.breaks = 'calendar';
+  anna.page.on('dialog', d => d.accept());
+  await anna.dialog.getByRole('button', { name: 'Stop sharing with ben@example.test' }).click();
+  await expect.poll(() => choir.rotate).toBe(false);
+  expect(given().sort()).toEqual(['anna 2', 'ben 1', 'cleo 1', 'cleo 2']);
+  expect(sent(anna)).toEqual(['grant', 'calendar', 'calendar']);
+
+  // The owner still opens it, adds to it and renames it. The confirmed name went with the record that
+  // wasn't stored, and a name under the old key could be Ben's, so none is shown until then. The page
+  // that still knows it offers it; one loaded anew asks her for it, and nobody else.
+  await expect(row(anna, 'Private choir').getByRole('button', { name: 'Keep this name' })).toBeVisible();
+  await again(cleo);
+  await expect(row(cleo, 'Shared calendar')).toBeVisible();
+  await expect(cleo.page.getByRole('button', { name: /^(Keep this name|Save name|Edit Shared calendar)$/ })).toHaveCount(0);
+  await again(anna);
+  await expect(event(anna, 'Private rehearsal at eight').first()).toBeVisible();
+  const named = choir.metadata;
+  await shot(anna, 'stopped');
+  await row(anna, 'Unnamed calendar').getByRole('textbox', { name: 'Name', exact: true }).fill('Private band');
+  await row(anna, 'Unnamed calendar').getByRole('button', { name: 'Save name' }).click();
+  await expect(row(anna, 'Private band')).toBeVisible();
+  expect(choir.metadata).not.toBe(named);
+  await add(anna, 'Private band', 'Private concert');
+  await expect(event(anna, 'Private concert').first()).toBeVisible();
+  sent(anna);
+
+  // Cleo stays and follows. Ben has nothing of it, even from a server that goes on serving it all.
+  await again(cleo);
+  await expect(row(cleo, 'Private band')).toBeVisible();
+  await expect(event(cleo, 'Private concert').first()).toBeVisible();
+  await again(ben);
+  await expect(row(ben, 'Private')).toHaveCount(0);
+  await expect(event(ben, 'Private')).toHaveCount(0);
+  town.leaks = true;
+  const served = ben.page.waitForResponse(r => r.url().includes(`/calendars/${id}/chains/grant`));
+  await again(ben);
+  await served;
+  await shot(ben, 'out');
+  await expect(ben.page.getByText(/Private (band|concert)/)).toHaveCount(0);
+  await expect(event(ben, 'Private')).toHaveCount(0);
+
+  // A stop that isn't interrupted keeps the calendar's name, and nobody but Anna gets the third key.
+  await again(anna);
+  await anna.page.getByRole('button', { name: 'Share Private band' }).click();
+  await anna.dialog.getByRole('button', { name: 'Stop sharing with cleo@example.test' }).click();
+  await expect.poll(() => given().at(-1)).toBe('anna 3');
+  expect(given()).toHaveLength(5);
+  expect(sent(anna)).toEqual(['grant', 'calendar']);
+  await again(anna);
+  await expect(row(anna, 'Private band')).toBeVisible();
+  await expect(event(anna, 'Private concert').first()).toBeVisible();
+  for (const who of [anna, ben, cleo]) await who.close();
+});
+
 test.describe('events with guests', () => {
   test.setTimeout(120_000);
   const shown = (page, title) => page.locator('.fc-event, .fc-list-event', { hasText: title }).first();
@@ -1052,19 +1241,6 @@ test.describe('events with guests', () => {
   const shot = async (page, name) => {
     if (process.env.KY_SHOTS) await page.screenshot({ path: `${process.env.KY_SHOTS}/guests-${name}-${test.info().project.name}.png` });
   };
-
-  /** Anna, Ben and Cleo, each in a browser of their own. */
-  async function three(browser, more = {}) {
-    const town = Object.assign(newTown(), more);
-    const open = async name => {
-      const context = await browser.newContext(test.info().project.use);
-      const page = await context.newPage();
-      const store = await enrolledBrowserAccount(context, page, { as: person(name), town });
-      const again = async () => { await page.goto('/'); await expect(page.locator('.fc-view-harness')).toBeVisible(); };
-      return { page, store, again, dialog: page.getByRole('dialog'), close: () => context.close() };
-    };
-    return { town, anna: await open('anna'), ben: await open('ben'), cleo: await open('cleo') };
-  }
 
   /** An event in this hour, so it is in the opening week in every zone. */
   async function draft({ page, dialog }, title, ...guests) {
@@ -1077,6 +1253,11 @@ test.describe('events with guests', () => {
       await expect(row(page, g)).toBeVisible();
     }
   }
+  /** The dialog is gone and the calendar has loaded what was saved. Opened sooner, an event is still the one from before. */
+  const closed = async ({ page, dialog }) => {
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText('Loading events…')).toHaveCount(0);
+  };
   /** Opens the event once the calendar shows what its inbox pass filed. */
   const openOnce = ({ page, dialog }, title, address, text) => expect(async () => {
     if (await dialog.count()) await page.keyboard.press('Escape');
@@ -1137,7 +1318,7 @@ test.describe('events with guests', () => {
     await anna.dialog.getByRole('button', { name: 'Save…' }).click();
     await anna.dialog.getByRole('checkbox', { name: 'cleo@example.test' }).uncheck();
     await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     await shown(anna.page, 'Private lunch').click();
     await expect(anna.dialog.getByRole('note')).toContainText('Not sent to these guests yet: cleo@example.test');
     await expect(row(anna.page, 'ben@example.test')).toContainText('Said Yes, before the time or place changed');
@@ -1163,7 +1344,7 @@ test.describe('events with guests', () => {
     await anna.dialog.getByRole('button', { name: 'Save…' }).click();
     await expect(row(anna.page, 'ben@example.test')).toContainText('no longer invited');
     await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     await shown(anna.page, 'Private lunch').click();
     await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
     await expect(anna.dialog.getByRole('heading', { name: 'Cancel this event and tell 1 person?' })).toBeVisible();
@@ -1308,7 +1489,7 @@ test.describe('events with guests', () => {
     await draft(anna, 'Private talk', 'ben@example.test');
     await anna.dialog.getByRole('button', { name: 'Save…' }).click();
     await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     town.expire = false;
     await shown(anna.page, 'Private talk').click();
     await expect(row(anna.page, 'ben@example.test')).toContainText("couldn't be delivered within a day");
@@ -1358,7 +1539,7 @@ test.describe('events with guests', () => {
     await save(second);
     await expect(other.dialog).toHaveCount(0);
     go();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     expect(posts).toBe(2);
     await second.close();
     town.expire = false;
@@ -1370,13 +1551,13 @@ test.describe('events with guests', () => {
     await expect(anna.dialog.getByRole('alert')).toContainText('Nobody in your organization uses cleo@example.test any more.');
     await shot(anna.page, 'left');
     await anna.dialog.getByRole('button', { name: 'Send again to ben@example.test' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     expect(ben.store.inbox).toHaveLength(1);
     await shown(anna.page, 'Private one').click();
     await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
     for (const name of ['ben', 'cleo']) await anna.dialog.getByRole('checkbox', { name: name + '@example.test' }).uncheck();
     await anna.dialog.getByRole('button', { name: 'Cancel event' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     await shown(anna.page, 'Cancelled: Private one').click();
     await anna.dialog.getByRole('button', { name: 'Send again to ben@example.test' }).click();
     await expect(anna.dialog).toHaveCount(0);

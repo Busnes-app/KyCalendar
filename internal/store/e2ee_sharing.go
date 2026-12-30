@@ -1054,7 +1054,7 @@ func (e *e2eeStore) applyRosterSideEffectsTx(ctx context.Context, tx *sql.Tx, or
 // record naming that roster record's hash in one transaction (EE21, round 5, round 16 Neon F2).
 // When requireEmptyLocal is true (non-admin callers under confirm), groupID must be an active
 // local group with no directory/existing members and no existing calendar grants.
-func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string, requireEmptyLocal bool) error {
+func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string, requireEmptyLocal bool, writer *WriterCheck) error {
 	tx, err := e.store.beginTx(ctx)
 	if err != nil {
 		return err
@@ -1067,6 +1067,9 @@ func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, g
 		return err
 	}
 	if err := e.checkCalendarOrg(ctx, tx, org, calID); err != nil {
+		return err
+	}
+	if err := writer.ask(ctx, e.store, tx, org); err != nil {
 		return err
 	}
 	if err := e.checkActiveGroupOrg(ctx, tx, org, groupID); err != nil {
@@ -1176,10 +1179,17 @@ func (e *e2eeStore) queueResetPendingSharesTx(ctx context.Context, tx *sql.Tx, u
 }
 
 func (e *e2eeStore) UserAccountGrants(ctx context.Context, org OrgID, userID string) ([]CalendarAccountGrant, error) {
-	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+	return e.userAccountGrants(ctx, e.store.db, org, userID)
+}
+
+func (e *e2eeStore) userAccountGrants(ctx context.Context, db interface {
+	queryer
+	rowQuerier
+}, org OrgID, userID string) ([]CalendarAccountGrant, error) {
+	if err := e.checkUserOrg(ctx, db, org, userID); err != nil {
 		return nil, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT g.calendar_id, g.user_id, g.role
+	rows, err := db.QueryContext(ctx, e.q(`SELECT g.calendar_id, g.user_id, g.role
 FROM calendar_account_grants g JOIN calendars c ON c.id = g.calendar_id
 WHERE g.user_id = ? AND c.org_id = ? ORDER BY g.calendar_id`), userID, org)
 	if err != nil {

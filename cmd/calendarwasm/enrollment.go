@@ -124,7 +124,7 @@ func personalMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"name": name, "due": collection.Due, "unfinished": collection.Due || collection.Waiting, "version": float64(collection.Key.Version())}, nil
+	return withGrant(collection, map[string]any{"name": name, "due": collection.Due, "unfinished": collection.Due || collection.Waiting, "version": float64(collection.Key.Version())}), nil
 }
 
 // sharedMetadata opens a calendar somebody else shares with this account: its name, and the
@@ -146,6 +146,27 @@ func sharedMetadata(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"name": name, "owner": clientcore.PinnedAddress(activeAccount.Pins, collection.Owner), "writable": collection.Writable(),
-		"due": collection.Due && collection.Role != "reader", "version": float64(collection.Key.Version())}, nil
+	return withGrant(collection, map[string]any{"name": name, "owner": clientcore.PinnedAddress(activeAccount.Pins, collection.Owner), "writable": collection.Writable(),
+		"due": collection.Due && collection.Role != "reader", "version": float64(collection.Key.Version())}), nil
+}
+
+// grantHead answers the newest verified grant record of a served calendar that didn't open, else null.
+func grantHead(in [][]byte) (any, error) {
+	var row personalSnapshot
+	if json.Unmarshal(in[0], &row) != nil {
+		return nil, errInput
+	}
+	mark, err := activeAccount.ServedHead(row)
+	if err != nil || mark == nil {
+		return nil, err
+	}
+	return grantMark(mark), nil
+}
+
+// withGrant adds the calendar's newest grant record to what the page is told of it, if it has one.
+func withGrant(c *clientcore.Collection, out map[string]any) map[string]any {
+	if c.Granted != nil {
+		out["grant"] = grantMark(c.Granted)
+	}
+	return out
 }

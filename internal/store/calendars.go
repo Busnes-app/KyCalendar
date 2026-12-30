@@ -203,11 +203,22 @@ func (c *calendarStore) GetCalendarByID(ctx context.Context, id string) (*Calend
 }
 
 func (c *calendarStore) DeleteCalendar(ctx context.Context, id string) error {
+	return c.deleteCalendar(ctx, id, func(*sql.Tx) error { return nil })
+}
+
+func (c *calendarStore) DeleteOwnedCalendar(ctx context.Context, ownerID, id string) error {
+	return c.deleteCalendar(ctx, id, func(tx *sql.Tx) error { return c.ownedBy(ctx, tx, ownerID, id) })
+}
+
+func (c *calendarStore) deleteCalendar(ctx context.Context, id string, allow func(*sql.Tx) error) error {
 	tx, err := c.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := allow(tx); err != nil {
+		return err
+	}
 	if err := c.touchPresence(ctx, tx, id); err != nil {
 		return err
 	}
@@ -226,8 +237,8 @@ func (c *calendarStore) DeleteCalendar(ctx context.Context, id string) error {
 
 const grantSelect = `SELECT g.calendar_id, g.group_id, gr.display_name, g.role FROM calendar_grants g JOIN groups gr ON gr.id = g.group_id `
 
-func (c *calendarStore) queryGrants(ctx context.Context, rest string, args ...any) ([]CalendarGrant, error) {
-	rows, err := c.store.db.QueryContext(ctx, c.q(grantSelect+rest), args...)
+func (c *calendarStore) queryGrants(ctx context.Context, db queryer, rest string, args ...any) ([]CalendarGrant, error) {
+	rows, err := db.QueryContext(ctx, c.q(grantSelect+rest), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -244,11 +255,48 @@ func (c *calendarStore) queryGrants(ctx context.Context, rest string, args ...an
 }
 
 func (c *calendarStore) ListGrants(ctx context.Context, calendarID string) ([]CalendarGrant, error) {
-	return c.queryGrants(ctx, `WHERE g.calendar_id = ? ORDER BY gr.display_name, g.group_id`, calendarID)
+	return c.queryGrants(ctx, c.store.db, `WHERE g.calendar_id = ? ORDER BY gr.display_name, g.group_id`, calendarID)
+}
+
+// WriterCheck decides inside a write's own transaction whether UserID may still write to CalendarID:
+// under the org's lock, which every signed change of a grant or a roster takes alone, and an erasure
+// that hands a calendar over. What the caller decided before the write may be out of date by then, of
+// an owner too. nil is a write that no role decides, such as the server's own.
+type WriterCheck struct {
+	UserID, CalendarID string
+	// Allow gets the calendar's owner and UserID's own grants, as stored now.
+	Allow func(ownerKind, ownerID string, grants []CalendarGrant, accounts []CalendarAccountGrant) error
+}
+
+// ask runs the check in tx, which holds org's lock.
+func (w *WriterCheck) ask(ctx context.Context, s *SQLStore, tx *sql.Tx, org OrgID) error {
+	if w == nil {
+		return nil
+	}
+	var ownerKind, ownerID string
+	err := tx.QueryRowContext(ctx, s.rebind(`SELECT owner_kind, owner_id FROM calendars WHERE id = ?`), w.CalendarID).Scan(&ownerKind, &ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	grants, err := s.calendars.userGrants(ctx, tx, w.UserID)
+	if err != nil {
+		return err
+	}
+	accounts, err := s.e2ee.userAccountGrants(ctx, tx, org, w.UserID)
+	if err != nil {
+		return err
+	}
+	return w.Allow(ownerKind, ownerID, grants, accounts)
 }
 
 func (c *calendarStore) UserGrants(ctx context.Context, userID string) ([]CalendarGrant, error) {
-	return c.queryGrants(ctx, `JOIN group_members m ON m.group_id = g.group_id WHERE m.user_id = ? ORDER BY g.calendar_id, g.group_id`, userID)
+	return c.userGrants(ctx, c.store.db, userID)
+}
+
+func (c *calendarStore) userGrants(ctx context.Context, db queryer, userID string) ([]CalendarGrant, error) {
+	return c.queryGrants(ctx, db, `JOIN group_members m ON m.group_id = g.group_id WHERE m.user_id = ? ORDER BY g.calendar_id, g.group_id`, userID)
 }
 
 func (c *calendarStore) DeleteGrant(ctx context.Context, calendarID, groupID string) error {
@@ -430,6 +478,8 @@ type putOpts struct {
 	countMessages      bool // the messages count against their sender's byte limit, as SubmitSealedOutbox's do
 	refuseGuests       bool // delete: ErrEventHasGuests for a meeting or its mark, a booking aside
 	serverParts        bool // the parts are the server's own, checked by the caller (storedOrOwnParts)
+	writer             *WriterCheck
+	phone              *PhoneWriteAuth // the request came with a phone writer's proof: beside writer, only what checkPhoneWriter and checkPhoneEntry allow
 }
 
 // sharedEvent reports whether data is a meeting or the mark of one. What doesn't decode is treated
@@ -569,6 +619,15 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 		}
 	}
 
+	if err := opts.writer.ask(ctx, c.store, tx, calOrg); err != nil {
+		return false, err
+	}
+	if opts.phone != nil {
+		if err := c.checkPhoneWriter(ctx, tx, calOrg, *opts.phone, o.CalendarID); err != nil {
+			return false, err
+		}
+	}
+
 	installLimits := lim
 	lim, guard, err := c.orgLimitsForOrg(ctx, tx, calOrg, lim)
 	if err != nil {
@@ -613,6 +672,11 @@ FROM calendars JOIN orgs o ON o.id = calendars.org_id WHERE calendars.id = ?`), 
 	}
 	if o.RefuseGuests && sharedEvent(prev.data) {
 		return false, ErrEventHasGuests
+	}
+	if opts.phone != nil {
+		if err := c.checkPhoneEntry(ctx, tx, o.CalendarID, o.Name, prev); err != nil {
+			return false, err
+		}
 	}
 	if opts.forceV2 {
 		if len(o.Sealed) == 0 && !o.SkeletonOnly {
@@ -920,6 +984,14 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 			}
 		}
 	}
+	if err := opts.writer.ask(ctx, c.store, tx, calOrg); err != nil {
+		return err
+	}
+	if opts.phone != nil {
+		if err := c.checkPhoneWriter(ctx, tx, calOrg, *opts.phone, calendarID); err != nil {
+			return err
+		}
+	}
 	_, guard, err := c.orgLimitsForOrg(ctx, tx, calOrg, lim)
 	if err != nil {
 		return err
@@ -945,6 +1017,11 @@ func (c *calendarStore) deleteObjectPlanned(ctx context.Context, calendarID, nam
 	}
 	if opts.refuseGuests && sharedEvent(prev.data) && !bookedEvent(prev.sealed) {
 		return ErrEventHasGuests
+	}
+	if opts.phone != nil {
+		if err := c.checkPhoneEntry(ctx, tx, calendarID, name, prev); err != nil {
+			return err
+		}
 	}
 	var rows []*OutboxMessage
 	if plan != nil {

@@ -1,4 +1,4 @@
-import { secureFetch } from './api';
+import { ReloadRequired, secureFetch } from './api';
 import { ApiError, browserZone, shownText, type Answer, type EventBody, type EventInfo } from './calendarApi';
 import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type GuestLookups, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
@@ -107,6 +107,8 @@ export interface GuestData {
 export interface GuestHost {
   /** The user's own calendars that take events, the default one first. */
   own(): PersonalCalendar[];
+  /** It, or as it is now when who has access to it changed since it was opened. */
+  current(c: PersonalCalendar): Promise<PersonalCalendar>;
   sync(calendar: PersonalCalendar): Promise<ItemSnapshot>;
   /** The item an event view came from, as last read; refuses an older view. */
   item(event: Pick<EventInfo, 'calendar_id' | 'uid' | 'etag'>): Promise<{ c: PersonalCalendar; item: PersonalItem }>;
@@ -273,12 +275,12 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   async function send(s: Sending) {
     const path = `/api/e2ee/v1/calendars/${s.c.id}/objects/${s.name}/guests`;
     for (let left = 2; ; left--) {
-      const proof = await session.writeProof('PUT', path);
+      const proof = await session.writeProof('PUT', path, { body: s.body, ...(s.etag ? { ifMatch: s.etag } : { ifNoneMatch: '*' }) });
       const response = await request(`/api/e2ee/v1/calendars/${segment(s.c.id)}/objects/${segment(s.name)}/guests`, {
         method: 'PUT', body: s.body,
         headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof, ...(s.etag ? { 'If-Match': s.etag } : { 'If-None-Match': '*' }) },
       }).catch((error) => {
-        if (signal.aborted) throw error;
+        if (signal.aborted || error instanceof ReloadRequired) throw error;
         return undefined;
       });
       if (response?.ok) return;
@@ -389,7 +391,9 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   }
 
   async function drop(id: string) {
-    const response = await request('/api/e2ee/v1/accounts/me/inbox/' + segment(id), { method: 'DELETE' });
+    const path = '/api/e2ee/v1/accounts/me/inbox/';
+    const proof = await session.writeProof('DELETE', path + id);
+    const response = await request(path + segment(id), { method: 'DELETE', headers: { 'X-Ky-Device-Proof': proof } });
     if (!response.ok && response.status !== 404) throw new Error(UNCLEAR);
   }
 
@@ -557,7 +561,8 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
     reach: (address) => reaches.get(address.toLowerCase()),
     save: (event, calendarID, { body, cancel, date, guests, notTold, mail, approved }) => alone(async () => {
       const at = event ? await host.item(event) : undefined;
-      const c = at?.c ?? host.own().find((o) => o.id === calendarID);
+      const mine = at ? undefined : host.own().find((o) => o.id === calendarID);
+      const c = at?.c ?? (mine && await host.current(mine));
       if (!c || c.readOnly) throw new ApiError(403, 'forbidden', 'Only an event in your own calendar can have guests.');
       const fields = body && host.fields(body);
       const before = at?.item.meeting?.guests.map((g) => g.address) ?? [];

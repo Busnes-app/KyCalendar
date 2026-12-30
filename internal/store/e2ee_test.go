@@ -294,12 +294,12 @@ func TestHostedModeRefusesPlaintextAndBadSkeletons(t *testing.T) {
 	if err := st.Calendars().CreateSubscribedCalendar(ctx, subCal, sub, 50, 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, subCal.ID, []*store.CalendarObject{
+	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, u.ID, subCal.ID, []*store.CalendarObject{
 		{Name: "f1.ics", Component: "VEVENT", UID: "f-1", Data: v2Skel("f-1", "SUMMARY:Plain")},
 	}, store.OwnerLimits{}, []byte("feed-key")); !errors.Is(err, store.ErrPlaintextRefused) {
 		t.Fatalf("plaintext subscription replace: got %v, want ErrPlaintextRefused", err)
 	}
-	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, subCal.ID, []*store.CalendarObject{
+	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, u.ID, subCal.ID, []*store.CalendarObject{
 		{Name: "f1.ics", Component: "VEVENT", UID: "f-1", Data: v2Skel("f-1"), Sealed: mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1,
 			Ref: contentkey.RefWorker, KeyVersion: 1, WorkerKey: strings.Repeat("0a", 16), Provenance: "feed", Sealed: []byte("ct")})},
 	}, store.OwnerLimits{}, []byte("feed-key")); err != nil {
@@ -711,21 +711,21 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 	ctx := context.Background()
 
 	// Update sealed calendar metadata (empty, plaintext and an unknown key version refused, EE3).
-	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, nil); !errors.Is(err, store.ErrPlaintextRefused) {
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, nil, nil); !errors.Is(err, store.ErrPlaintextRefused) {
 		t.Fatalf("empty sealed metadata: got %v, want ErrPlaintextRefused", err)
 	}
-	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, []byte("new-sealed-meta")); !errors.Is(err, store.ErrPlaintextRefused) {
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, []byte("new-sealed-meta"), nil); !errors.Is(err, store.ErrPlaintextRefused) {
 		t.Fatalf("plaintext sealed metadata: got %v, want ErrPlaintextRefused", err)
 	}
 	v2, err := contentkey.CalendarKeyFromSeed(cal.ID, 2, bytes.Repeat([]byte{0x31}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta, _ := v2.SealCalendarMeta(string(store.DefaultOrg), "n", ""); !errors.Is(st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, meta), store.ErrInvalidParts) {
+	if meta, _ := v2.SealCalendarMeta(string(store.DefaultOrg), "n", ""); !errors.Is(st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, meta, nil), store.ErrInvalidParts) {
 		t.Fatal("metadata under a version the calendar lacks was stored")
 	}
 	newMeta := testMeta(t, cal.ID)
-	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, newMeta); err != nil {
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, newMeta, nil); err != nil {
 		t.Fatalf("UpdateSealedCalendarMetadata: %v", err)
 	}
 	gotCal, err := st.Calendars().GetCalendarByID(ctx, cal.ID)
@@ -786,11 +786,11 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 		t.Fatalf("cross-org listing: %v %v", names, err)
 	}
 	wrongPV := obj1.PartsVersion + 5
-	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &wrongPV); !errors.Is(err, store.ErrPreconditionFailed) {
+	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &wrongPV, nil); !errors.Is(err, store.ErrPreconditionFailed) {
 		t.Fatalf("delete wrong pv: got %v, want ErrPreconditionFailed", err)
 	}
 	pv := obj1.PartsVersion
-	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &pv); err != nil {
+	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &pv, nil); err != nil {
 		t.Fatalf("DeleteSealedObject: %v", err)
 	}
 
@@ -1521,7 +1521,7 @@ func TestHostedKeyLimits(t *testing.T) {
 				seq, prev, _ := next("grant", cal.ID)
 				_, raw := mustSignRec(t, contentkey.TypeGrant, string(store.DefaultOrg), signer, key,
 					[]byte(cal.ID), seq, prev, []byte("grant"), []byte("group"), []byte(g.ID), []byte("editor"), hash[:], emptyV2List(t), emptyV2List(t))
-				return st.E2EE().BootstrapGroupGrant(ctx, store.DefaultOrg, cal.ID, g.ID, roster, raw, actor, false)
+				return st.E2EE().BootstrapGroupGrant(ctx, store.DefaultOrg, cal.ID, g.ID, roster, raw, actor, false, nil)
 			},
 			unslot: func(id string) error {
 				t.Helper()

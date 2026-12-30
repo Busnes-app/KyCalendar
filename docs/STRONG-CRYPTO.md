@@ -30,7 +30,7 @@ before upgrading an installation.
 | OIDC | Every RSA JWKS member needs at least 2048 actual modulus bits. The guard matches the verifier's envelope and case-sensitive JWK member parsing, bounds input and refuses redirects. Both provider kinds keep upstream signature/issuer/audience/expiry/nonce checks and cache/rotation behavior. EC/Ed25519 sizes and supported signing algorithms remain the maintained OIDC/JOSE libraries' responsibility. |
 | Invitations | The KyPost shared secret file must contain at least 32 bytes; the signed exchange uses `ky-primitives/syncauth`. HTTPS-only endpoints and the existing address/redirect guards remain required when this optional integration is enabled. |
 | Other credentials | Sessions and app-password secrets use random 256-bit values and SHA-256 storage. SCIM requires its existing explicit 32-character bearer token. OAuth client secrets and bearer tokens are credentials, separate from raw signing/cipher keys. Password hashing remains Argon2id in the shared library. |
-| Recovery | Seal `kycap/3` to the pinned fixed-suite recovery public key. The service never opens product capsules; offline restore uses the recorded digest and custodian shares. |
+| Recovery (single-tenant) | Seal `kycap/3` to the pinned fixed-suite recovery public key. The service never opens product capsules; offline restore uses the recorded digest and custodian shares. |
 
 ### Hosted sealed calendars
 

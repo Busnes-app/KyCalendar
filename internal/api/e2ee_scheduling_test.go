@@ -238,17 +238,17 @@ func (w *p5World) envelope(from *p4Client, addr string, to *p4Client, method, ui
 
 func (w *p5World) submit(c *p4Client, body map[string]any) *httptest.ResponseRecorder {
 	w.t.Helper()
-	return e2eeReq(w.t, w.srv, c.sess, "POST", "/api/e2ee/v1/outbox", body, nil)
+	return e2eeReq(w.t, w.srv, c.sess, "POST", "/api/e2ee/v1/outbox", body, c.proof("POST", "/api/e2ee/v1/outbox"))
 }
 
 // queue submits an organizer's message by itself, for tests of the record checks and of delivery. On
 // a hosted server only the guests route takes one, together with its event (TestGuests…), and runs
-// these same checks, so this asks as a self-hosted server does.
+// these same checks, so this asks as a self-hosted server does, where the session alone will do.
 func (w *p5World) queue(c *p4Client, body map[string]any) *httptest.ResponseRecorder {
 	w.t.Helper()
 	w.env.cfg.Tenancy.Multi = false
 	defer func() { w.env.cfg.Tenancy.Multi = true }()
-	return w.submit(c, body)
+	return e2eeReq(w.t, w.srv, c.sess, "POST", "/api/e2ee/v1/outbox", body, nil)
 }
 
 // mailFields is what KyPost binds to a calendar mail from from that it hands over for c.

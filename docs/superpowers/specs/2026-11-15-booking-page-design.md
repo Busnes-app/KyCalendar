@@ -209,9 +209,9 @@ available to the member (`meetingsFor`).
 1. Holds and confirmations send mail from the member's own mailbox, through KyPost and charged to
    their quota. Default: yes, as the brief requires. A dedicated sender address would need
    KyPost work.
-2. Launch deployments pin `KYCALENDAR_SCHEDULING=false` until the device gate passes, and booking
-   pages need scheduling. Default: booking pages stay unavailable there, and the admin screen
-   says why.
+2. Self-hosted launch deployments pin `KYCALENDAR_SCHEDULING=false` until the device gate passes,
+   and booking pages need scheduling. Default: booking pages stay unavailable there, and the admin
+   screen says why. The gate does not apply to hosted, which offers no CalDAV (decided 30 Dec 2026).
 3. The slot grid steps by the duration. Default: no separate "start every N minutes" setting.
 
 
@@ -252,7 +252,8 @@ Code and existing test inspection, not fresh hosted acceptance:
    confirmation, cancel/reschedule, host changes and restart/restore before declaring delivery.
 3. Extend hosted tenant/privacy and admission acceptance as listed above. Preserve the current
    default-off switch, per-org entitlement, shared abuse limits and sender-paid capacity. Keep
-   `KYCALENDAR_SCHEDULING=false` on launch deployments until its separate device gate passes.
+   `KYCALENDAR_SCHEDULING=false` on self-hosted launch deployments until its separate device gate
+   passes; the gate does not apply to hosted, which offers no CalDAV (decided 30 Dec 2026).
 4. Record hosted browser/cross-replica evidence and operator/user instructions; take any interface
    changes through owner approval. Published booking claims and enablement wait for hosted
    release/startup, isolation, security, recovery and acceptance gates, not this plan update.

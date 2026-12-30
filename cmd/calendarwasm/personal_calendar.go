@@ -3,12 +3,9 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
-	"time"
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
@@ -56,17 +53,9 @@ func createPersonalCalendar(in [][]byte) (any, error) {
 	}
 
 	// This binding can sign only the personal collection create operation.
-	var n [16]byte
-	rand.Read(n[:])
-	nonce, ts := base64.RawURLEncoding.EncodeToString(n[:]), time.Now().Unix()
-	msg := contentkey.DeviceProofMessage(a.Org, a.Account, webDeviceID, "POST", "/api/e2ee/v1/calendars", req.Binding, ts, nonce)
-	sig, err := signer.Sign(contentkey.DeviceProofLabel, msg)
+	proof, err := a.signPost(dev, "/api/e2ee/v1/calendars", req.Binding, body)
 	if err != nil {
 		return nil, err
 	}
-	proof, err := json.Marshal(map[string]any{"device_id": webDeviceID, "ts": ts, "nonce": nonce, "sig": sig})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"body": string(body), "proof": base64.RawURLEncoding.EncodeToString(proof)}, nil
+	return map[string]any{"body": string(body), "proof": proof}, nil
 }

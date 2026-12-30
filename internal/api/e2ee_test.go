@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -156,27 +157,61 @@ func makeHandoffSession(t *testing.T, st store.Store, cfg *config.Config, u *sto
 	}
 }
 
+// proofDraft is a device proof whose signature waits for the request it goes with.
+type proofDraft struct {
+	key    *hybridsig.PrivateKey
+	signed contentkey.DeviceRequest
+}
+
+var proofDrafts sync.Map // the header makeDeviceProofHeader gave out -> proofDraft
+
+// makeDeviceProofHeader is the proof of s for one request. Its time and nonce are fixed here, so using it
+// twice is a replay; signDraft adds the signature when the request is sent.
 func makeDeviceProofHeader(t *testing.T, s e2eeSession, devID string, devKey *hybridsig.PrivateKey, method, path string) string {
 	t.Helper()
 	var nb [16]byte
 	_, _ = rand.Read(nb[:])
 	nonce := base64.RawURLEncoding.EncodeToString(nb[:])
-	ts := time.Now().UTC().Unix()
-	msg := api.DeviceProofMessage(string(s.org), s.user.ID, devID, method, path, s.tokenHash, ts, nonce)
-	sig, err := devKey.Sign("kycalendar/e2ee/v2/dpop", msg)
+	proofDrafts.Store("draft "+nonce, proofDraft{devKey, contentkey.DeviceRequest{Org: string(s.org), Account: s.user.ID, Device: devID,
+		Binding: s.tokenHash, Method: method, Path: path, TS: time.Now().UTC().Unix(), Nonce: nonce}})
+	return "draft " + nonce
+}
+
+// deviceProofHeader signs r.
+func deviceProofHeader(t *testing.T, key *hybridsig.PrivateKey, r contentkey.DeviceRequest) string {
+	t.Helper()
+	sig, err := key.Sign(contentkey.DeviceProofLabel, r.Message())
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(api.DeviceProof{
-		DeviceID: devID,
-		TS:       ts,
-		Nonce:    nonce,
-		Sig:      sig,
-	})
+	return encodeProof(t, r, sig)
+}
+
+func encodeProof(t *testing.T, r contentkey.DeviceRequest, sig []byte) string {
+	t.Helper()
+	raw, err := json.Marshal(api.DeviceProof{DeviceID: r.Device, TS: r.TS, Nonce: r.Nonce, Sig: sig})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// signDraft signs a drafted proof over the rest of req as it is sent. Any other header stays as it is.
+func signDraft(t *testing.T, req *http.Request) {
+	t.Helper()
+	v, ok := proofDrafts.Load(req.Header.Get(api.HeaderDeviceProof))
+	if !ok {
+		return
+	}
+	d := v.(proofDraft)
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	d.signed.Query, d.signed.Body = req.URL.RawQuery, sha256.Sum256(body)
+	d.signed.IfMatch, d.signed.IfNoneMatch = req.Header.Get("If-Match"), req.Header.Get("If-None-Match")
+	req.Header.Set(api.HeaderDeviceProof, deviceProofHeader(t, d.key, d.signed))
 }
 
 func e2eeReq(t *testing.T, srv *api.Server, s e2eeSession, method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
@@ -203,6 +238,7 @@ func e2eeReq(t *testing.T, srv *api.Server, s e2eeSession, method, path string, 
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	signDraft(t, req)
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	return w
@@ -1553,6 +1589,7 @@ func TestNativeSessionDeviceProofBinding(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/e2ee/v1/calendars", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set(api.HeaderDeviceProof, makeDeviceProofHeader(t, signer, acct.devID, acct.devKey, "GET", "/api/e2ee/v1/calendars"))
+		signDraft(t, req)
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, req)
 		return w
@@ -1603,6 +1640,7 @@ func nativeReq(t *testing.T, srv *api.Server, token, method, path string, proof 
 	if proof != "" {
 		req.Header.Set(api.HeaderDeviceProof, proof)
 	}
+	signDraft(t, req)
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, req)
 	return w

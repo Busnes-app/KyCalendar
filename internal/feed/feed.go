@@ -70,6 +70,8 @@ func Message(err error) string {
 		return string(ue)
 	case errors.Is(err, sso.ErrAddressRefused):
 		return string(errRefused)
+	case errors.Is(err, store.ErrSubscriptionTooLarge):
+		return string(errTooLarge)
 	case errors.Is(err, store.ErrStorageGrantUnanswered):
 		return string(errGrowth)
 	case errors.Is(err, store.ErrQuotaExceeded):

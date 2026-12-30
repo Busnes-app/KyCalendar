@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -42,23 +43,24 @@ func (a *unlockedAccount) device() (*contentkey.VerifiedDevice, error) {
 		ClientKind: contentkey.ClientWebKeyring, DeviceID: webDeviceID, DeviceSign: signer}, nil
 }
 
-// proof signs one POST for the current session binding.
-func (a *unlockedAccount) proof(dev *contentkey.VerifiedDevice, path, binding string) (string, error) {
-	return a.signRequest(dev, "POST", path, binding)
+// signPost signs the POST of body for the current session binding.
+func (a *unlockedAccount) signPost(dev *contentkey.VerifiedDevice, path, binding string, body []byte) (string, error) {
+	return a.signRequest(dev, contentkey.DeviceRequest{Method: "POST", Path: path, Binding: binding, Body: sha256.Sum256(body)})
 }
 
-// signRequest signs one request (X-Ky-Device-Proof) for the current session binding.
-func (a *unlockedAccount) signRequest(dev *contentkey.VerifiedDevice, method, path, binding string) (string, error) {
+// signRequest signs one request (X-Ky-Device-Proof) of this account, now.
+func (a *unlockedAccount) signRequest(dev *contentkey.VerifiedDevice, r contentkey.DeviceRequest) (string, error) {
 	var n [16]byte
 	if _, err := rand.Read(n[:]); err != nil {
 		return "", err
 	}
-	nonce, ts := base64.RawURLEncoding.EncodeToString(n[:]), time.Now().Unix()
-	sig, err := dev.DeviceSign.Sign(contentkey.DeviceProofLabel, contentkey.DeviceProofMessage(a.Org, a.Account, webDeviceID, method, path, binding, ts, nonce))
+	r.Org, r.Account, r.Device = a.Org, a.Account, webDeviceID
+	r.Nonce, r.TS = base64.RawURLEncoding.EncodeToString(n[:]), time.Now().Unix()
+	sig, err := dev.DeviceSign.Sign(contentkey.DeviceProofLabel, r.Message())
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(map[string]any{"device_id": webDeviceID, "ts": ts, "nonce": nonce, "sig": sig})
+	raw, err := json.Marshal(map[string]any{"device_id": webDeviceID, "ts": r.TS, "nonce": r.Nonce, "sig": sig})
 	return base64.RawURLEncoding.EncodeToString(raw), err
 }
 
@@ -69,8 +71,26 @@ func (a *unlockedAccount) step(dev *contentkey.VerifiedDevice, path, binding str
 	if err != nil {
 		return nil, err
 	}
-	proof, err := a.proof(dev, path, binding)
+	proof, err := a.signPost(dev, path, binding, raw)
 	return map[string]any{"path": path, "body": string(raw), "proof": proof}, err
+}
+
+// grantStep is the step that stores a new grant record. It names the record, so the page remembers it as
+// the newest it saw once the server has it.
+func (a *unlockedAccount) grantStep(dev *contentkey.VerifiedDevice, calendar, binding string, g contentkey.Record) (any, error) {
+	s, err := a.step(dev, "/api/e2ee/v1/calendars/"+url.PathEscape(calendar)+"/chains/grant", binding, map[string]any{"record": g.Encode()})
+	if err != nil {
+		return nil, err
+	}
+	mark := grantMark(&clientcore.GrantMark{Sequence: g.FieldInt("grant sequence"), Hash: g.Hash()})
+	mark["calendar"] = calendar
+	s.(map[string]any)["grant"] = mark
+	return s, nil
+}
+
+// grantMark is what the page keeps of a grant record, and gives back as SeenGrant.
+func grantMark(m *clientcore.GrantMark) map[string]any {
+	return map[string]any{"sequence": float64(m.Sequence), "hash": base64.StdEncoding.EncodeToString(m.Hash[:])}
 }
 
 // shareCalendar signs everything that gives Target the calendar's keys at Role: a first-use pin of
@@ -131,8 +151,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	}
 
 	id := req.Calendar.ID
-	base := "/api/e2ee/v1/calendars/" + url.PathEscape(id) + "/chains/"
-	grantRecs, err := clientcore.DecodeOptional(req.Grants, contentkey.TypeGrant)
+	grantRecs, err := clientcore.ServedGrants(req.Grants, req.Calendar.SeenGrant)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +172,7 @@ func shareCalendar(in [][]byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		s, err := a.step(dev, base+"grant", req.Binding, map[string]any{"record": g.Encode()})
+		s, err := a.grantStep(dev, id, req.Binding, g)
 		if err != nil {
 			return nil, err
 		}

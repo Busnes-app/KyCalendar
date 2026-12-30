@@ -90,6 +90,16 @@ const recordHash = (record) => {
   size.writeUInt32BE(label.length);
   return createHash('sha256').update(size).update(label).update(Buffer.from(record, 'base64')).digest();
 };
+/** What a grant record says: the fields of contentkey's length-prefixed encoding this store acts on. */
+function grantOf(record) {
+  const parts = bytes => {
+    const out = [];
+    for (let at = 0; at < bytes.length; at += 4 + bytes.readUInt32BE(at)) out.push(bytes.subarray(at + 4, at + 4 + bytes.readUInt32BE(at)));
+    return out;
+  };
+  const [, , , , action, , target, role] = parts(parts(Buffer.from(record, 'base64'))[1]).map(String);
+  return { action, target, role };
+}
 export const newTown = () => ({ people: new Map(), sent: 0, invitations: true, expire: false });
 export const person = name => ({ ...scope, Account: name, Subject: name + '-subject', Email: name + '@example.test' });
 
@@ -99,7 +109,9 @@ const exportOnlyReads = /^\/api\/(settings|auth\/(me|session)|e2ee\/v1\/(calenda
 // `events` are sealed into the default calendar with the same Wasm, before the fixture wipes its keys.
 // `shared` ({ role, events }) adds a calendar another person, `ann`, shares with the member.
 // `town` (newTown) joins several accounts, each `as` somebody in a context of their own: they can look each
-// other up, and one's messages arrive in another's inbox. With `town.outside` guests by mail are on.
+// other up, and one's messages arrive in another's inbox. With `town.outside` guests by mail are on. With
+// `town.sharing` sharing is open, and what one shares the others are served; `town.leaks` is a server that goes on
+// serving a calendar to somebody it is no longer shared with.
 // `exportOnly` is the sign-in of an organisation not paid for, or with `leaving` due for deletion: only its reads are answered.
 export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, as: who = scope, town, exportOnly = false, leaving = false } = {}) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
@@ -138,13 +150,14 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
   wasm.wipeAccount();
   // `objects` and `log` are the store a test reads back; `writes` lists every write request. A test sets `stopped`.
   const session = { revoked: false, safetyNumber: identity.safetyNumber, ownerSafetyNumber: theirs?.safetyNumber, objects, collections, writes: [], refused: [] };
+  // A test sets `session.breaks` to a chain ('grant', 'calendar') that then fails to store one record.
   const log = [];
   const inbox = [], states = new Map();
-  town?.people.set(who.Email, { id: who.Account, bundle: batch.bundle, device: batch.device, inbox });
+  town?.people.set(who.Email, { id: who.Account, bundle: batch.bundle, device: batch.device, inbox, collections, objects, log });
   Object.assign(session, { inbox, states });
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
-    ['/api/settings', { sso_required: true, keyring_issuer: issuer, ...(town?.invitations ? { invitations: true, ...(town.outside ? { invitations_outside: true } : {}) } : {}) }],
+    ['/api/settings', { sso_required: true, keyring_issuer: issuer, ...(town?.invitations ? { invitations: true, ...(town.outside ? { invitations_outside: true } : {}) } : {}), ...(town?.sharing ? { sharing: true } : {}) }],
     ['/api/auth/me', { authenticated: true, user: { id: who.Account, email: who.Email, role: 'user' }, ...(exportOnly ? { exportOnly, orgLeaving: leaving } : {}) }],
     ['/api/auth/session', { org_id: who.Org, account_id: who.Account, subject: who.Subject, proof_binding: 'a'.repeat(64) }],
     [account + '/chains/pins', { records: [{ seq: 1, record: batch.pins, sealed: batch.pins_sealed, account_key_version: 1 }] }],
@@ -158,8 +171,12 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     responses.set('/api/e2ee/v1/accounts/ann/chains/bundle', { records: [{ seq: 1, record: theirs.bundle }] });
     responses.set('/api/e2ee/v1/accounts/ann/chains/device', { records: [{ seq: 1, record: theirs.device }] });
   }
-  const calendars = () => ({ calendars: [...collections].map(([id, c]) => ({
-    id, components: [c.component], role: c.role ?? 'owner', kind: 'personal', sealed_metadata: c.metadata, subscribed: c.sub !== undefined })) });
+  // What others share with this account: their collections, where a grant names it.
+  const received = () => [...(town?.people.values() ?? [])].filter(p => p.id !== who.Account).flatMap(p => [...p.collections]
+    .map(([id, c]) => ({ id, c, items: p.objects.get(id), log: p.log, role: c.members?.get(who.Account) ?? (town.leaks && c.former?.has(who.Account) ? 'reader' : undefined) }))
+    .filter(x => x.role));
+  const view = (id, c, role) => ({ id, components: [c.component], role, kind: 'personal', sealed_metadata: c.metadata, subscribed: c.sub !== undefined, rotate_required: c.rotate === true });
+  const calendars = () => ({ calendars: [...[...collections].map(([id, c]) => view(id, c, c.role ?? 'owner')), ...received().map(x => view(x.id, x.c, x.role))] });
   // Outside calendars (hosted P6): the server is given only a collection ID and a link. The
   // fixture keeps the link's host and refresh time; a host named fail.example does not load.
   const subscriptions = () => [...collections].filter(([, c]) => c.sub).map(([id, c]) => ({ id, name: '', subscription: c.sub }));
@@ -167,6 +184,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     const method = request.method();
     session.writes.push({ method, path: request.url(), body: request.postData() ?? '' });
     if (path === '/api/calendars' && method === 'GET') return route.fulfill({ json: subscriptions() });
+    if (!request.headers()['x-ky-device-proof']) return route.fulfill({ status: 403, json: { error: 'Calendar was updated. Reload the page', code: 'verified_device_required' } });
     const refresh = /^\/api\/calendars\/([^/]+)\/refresh$/.exec(path);
     const patch = /^\/api\/subscriptions\/([^/]+)$/.exec(path);
     const body = method === 'GET' || refresh ? {} : request.postDataJSON();
@@ -187,25 +205,53 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     }
     return route.fulfill({ status: path === '/api/subscriptions' ? 201 : 200, json: { id, name: '', subscription: c.sub } });
   }
-  const wraps = () => ({ calendar_wraps: [...collections].map(([calendar_id, c]) => ({
-    calendar_id, version: 1, wrapped_seed: c.wrapped_seed, wrap_record: c.wrap_record })) });
+  const given = c => (c.wraps ?? []).filter(w => w.user_id === who.Account);
+  const wraps = () => ({ calendar_wraps: [...[...collections].flatMap(([calendar_id, c]) => [
+    { calendar_id, version: 1, wrapped_seed: c.wrapped_seed, wrap_record: c.wrap_record }, ...given(c)]), ...received().flatMap(x => given(x.c))] });
+
+  // The owner's signed records. An access that ended closes the calendar to writes until its key changed.
+  function append(route, request, c, kind) {
+    const body = request.postDataJSON();
+    session.writes.push({ method: 'POST', path: request.url(), body: request.postData(), headers: request.headers() });
+    if (session.breaks === kind) { session.breaks = undefined; return route.fulfill({ status: 503, json: {} }); }
+    const records = kind === 'grant' ? c.grants ??= [] : c.chain ??= [c.create];
+    if (records.length && !Buffer.from(body.record, 'base64').includes(recordHash(records.at(-1)))) return route.fulfill({ status: 409, json: {} });
+    records.push(body.record);
+    if (kind === 'grant') {
+      const { action, target, role } = grantOf(body.record);
+      c.members ??= new Map();
+      c.former ??= new Set();
+      if (action === 'grant') c.members.set(target, role);
+      else { c.members.delete(target); c.former.add(target); c.rotate = true; }
+    } else {
+      if (body.calendar_key) c.rotate = false;
+      if (body.sealed_metadata) c.metadata = body.sealed_metadata;
+      (c.wraps ??= []).push(...body.calendar_wraps);
+    }
+    return route.fulfill({ status: 201, json: {} });
+  }
 
   function collection(route, request, id, rest) {
-    const c = collections.get(id);
-    const items = objects.get(id);
+    const own = collections.get(id);
+    const { c, items, log: changed, role } = own ? { c: own, items: objects.get(id), log, role: own.role ?? 'owner' } : received().find(x => x.id === id) ?? {};
     const method = request.method();
     if (!c) return route.fulfill({ status: 404, json: {} });
+    if (method === 'POST' && ['/chains/grant', '/chains/calendar'].includes(rest)) {
+      return role === 'owner' ? append(route, request, c, rest.slice('/chains/'.length)) : route.fulfill({ status: 403, json: {} });
+    }
     if (rest === '/chains/calendar') return route.fulfill({ json: { records: (c.chain ?? [c.create]).map((record, i) => ({ seq: i + 1, record })) } });
     // A new personal collection has no grants: the real server answers an empty grant chain.
     if (rest === '/chains/grant') return route.fulfill({ json: { records: (c.grants ?? []).map((record, i) => ({ seq: i + 1, record })) } });
     if (rest === '/changes') {
       const since = Number((new URL(request.url()).searchParams.get('sync_token') || '0').split(':').pop());
-      const changes = log.filter(e => e.id === id && e.seq > since).map(({ seq, name, deleted }) => ({ seq, name, deleted }));
-      return route.fulfill({ json: { changes, sync_token: 'urn:kycalendar:sync:fixture:' + id + ':' + log.length, has_more: false } });
+      const changes = changed.filter(e => e.id === id && e.seq > since).map(({ seq, name, deleted }) => ({ seq, name, deleted }));
+      return route.fulfill({ json: { changes, sync_token: 'urn:kycalendar:sync:fixture:' + id + ':' + changed.length, has_more: false } });
     }
     if (rest === '/objects') return route.fulfill({ json: { names: [...items.keys()], has_more: false } });
     if (rest === '/metadata' && method === 'PUT') {
       session.writes.push({ method, path: request.url(), body: request.postData(), headers: request.headers() });
+      if (role !== 'owner') return route.fulfill({ status: 403, json: {} });
+      if (c.rotate) return route.fulfill({ status: 409, json: { code: 'rotate_required' } });
       c.metadata = request.postDataJSON().sealed_metadata;
       return route.fulfill({ json: { id, sealed_metadata: c.metadata } });
     }
@@ -215,13 +261,14 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     const old = items.get(name);
     if (method === 'GET') return old ? route.fulfill({ json: old }) : route.fulfill({ status: 404, json: {} });
     session.writes.push({ method, path: request.url(), body: request.postData(), headers: request.headers() });
-    if (c.role === 'reader') return route.fulfill({ status: 403, json: {} });
+    if (role === 'reader') return route.fulfill({ status: 403, json: {} });
+    if (c.rotate) return route.fulfill({ status: 409, json: { code: 'rotate_required' } });
     const match = request.headers()['if-match'];
     if (old ? match !== old.etag : match || request.headers()['if-none-match'] !== '*') return route.fulfill({ status: 412, json: {} });
     if (method === 'DELETE') {
       if (!old) return route.fulfill({ status: 404, json: {} });
       items.delete(name);
-      log.push({ seq: log.length + 1, id, name, deleted: true });
+      changed.push({ seq: changed.length + 1, id, name, deleted: true });
       return route.fulfill({ status: 204, body: '' });
     }
     const body = request.postDataJSON();
@@ -233,7 +280,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     const version = (old?.parts_version ?? 0) + 1;
     const uid = /^UID:(.*)$/m.exec(body.skeleton)?.[1]?.trim() ?? name.replace(/\.ics$/, '');
     items.set(name, { name, uid, component: c.component, etag: '"' + version + '"', parts_version: version, skeleton: body.skeleton, sealed: body.sealed });
-    log.push({ seq: log.length + 1, id, name, deleted: false });
+    changed.push({ seq: changed.length + 1, id, name, deleted: false });
     return route.fulfill({ status: old ? 200 : 201, json: { etag: '"' + version + '"' } });
   }
 
@@ -256,6 +303,11 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     // The organisation stopped after this browser signed in: the server keeps the session and refuses it.
     if (session.stopped && path !== '/api/settings') return route.fulfill({ status: 403, json: { error: 'Your organisation is not active on this service', code: 'org_not_active' } });
     if (path === '/api/auth/logout') return route.fulfill({ json: {} });
+    // The server was updated while this page was open: it takes nothing the page signs.
+    if (session.updated && request.headers()['x-ky-device-proof']) {
+      session.refused.push(request.method() + ' ' + path);
+      return route.fulfill({ status: 401, json: { error: 'Calendar was updated. Reload the page', code: 'reload_required' } });
+    }
     if (exportOnly && (request.method() !== 'GET' || !exportOnlyReads.test(path))) {
       session.refused.push(request.method() + ' ' + path);
       return route.fulfill({ status: 403, json: { error: 'This sign-in can only export your calendars', code: 'export_only' } });
@@ -272,6 +324,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     }
     if (path === account + '/inbox') return route.fulfill({ json: { items: inbox } });
     if (path.startsWith(account + '/inbox/')) {
+      if (!request.headers()['x-ky-device-proof']) return route.fulfill({ status: 403, json: { code: 'verified_device_required' } });
       const i = inbox.findIndex(m => m.id === decodeURIComponent(path.slice(account.length + '/inbox/'.length)));
       if (i >= 0) inbox.splice(i, 1);
       return route.fulfill(i < 0 ? { status: 404, json: {} } : { status: 204, body: '' });
