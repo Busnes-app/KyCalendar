@@ -790,6 +790,24 @@ func (s *Server) resolveE2EECalendarRole(ctx context.Context, org store.OrgID, c
 	return cal, access.ResolveE2EE(caller, cal, grants, acctGrants), nil
 }
 
+// writerCheck is user's right to write to cal, for the store to decide again inside the write: a body
+// can take its time to arrive, and role is what was true before it. An owner stays one, so nil.
+func writerCheck(user *store.User, cal *store.Calendar, role access.Role, may func(*store.Calendar, access.Role) bool) *store.WriterCheck {
+	if role == access.Owner {
+		return nil
+	}
+	return &store.WriterCheck{UserID: user.ID, Allow: func(grants []store.CalendarGrant, accounts []store.CalendarAccountGrant) error {
+		now := access.ResolveE2EE(user, cal, grants, accounts)
+		switch {
+		case !now.CanRead():
+			return store.ErrNotFound
+		case !may(cal, now):
+			return store.ErrForbidden
+		}
+		return nil
+	}}
+}
+
 func decodeE2EEJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if isXMLContentType(r.Header.Get("Content-Type")) {
 		w.Header().Set("Content-Type", "application/json")

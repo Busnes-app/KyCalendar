@@ -5,7 +5,7 @@ import type { CalendarSession } from './calendarSession';
 import { calendarCrypto } from './calendarWasm';
 
 vi.mock('./calendarWasm', () => ({
-  calendarCrypto: { grantTargets: vi.fn(async () => []), loadPins: vi.fn(async () => true), personalMetadata: vi.fn(async () => ({ name: 'Mine', due: false, version: 1 })), sharedMetadata: vi.fn(),
+  calendarCrypto: { grantTargets: vi.fn(async () => []), loadPins: vi.fn(async () => true), personalMetadata: vi.fn(async () => ({ name: 'Mine', due: false, unfinished: false, version: 1 })), sharedMetadata: vi.fn(),
     chainOwner: vi.fn(async () => 'usr_ann'), contactStatus: vi.fn(async () => []), newSharedOwner: vi.fn(async () => null) },
   wipeCalendarAccount: vi.fn(),
 }));
@@ -69,7 +69,7 @@ it('reads one calendar alone when asked to', async () => {
 
 it('a calendar of the user\'s own whose key is due to change opens, for reading', async () => {
   server([collection('a', 'owner'), collection('b', 'owner', { rotate_required: true })]);
-  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'Mine', due: true, version: 1 });
+  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'Mine', due: true, unfinished: false, version: 1 });
   expect((await load()).map((r) => [r.name, r.unreadable, r.readOnly, r.due])).toEqual([['Mine', undefined, true, true], ['Mine', undefined, true, true]]);
 });
 
@@ -290,10 +290,10 @@ it('opens 50 shared calendars at most and says how many it left', async () => {
 
 it('shows names and owners without characters that turn the text around them', async () => {
   server([collection('own', 'owner'), collection('a', 'reader'), collection('b', 'reader')]);
-  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'My\u200f plan', due: false, version: 1 });
+  vi.mocked(calendarCrypto.personalMetadata).mockResolvedValueOnce({ name: 'My\u200f plan', due: false, unfinished: false, version: 1 });
   vi.mocked(calendarCrypto.sharedMetadata).mockImplementation(async (s) => ({ writable: false, due: false, version: 1,
     ...((s as { ID: string }).ID === 'a' ? { name: 'Gar\u202eden\u2066', owner: 'ann\u200e@example.test' } : { name: '\u202e\u061c', owner: 'ann@example.test' }) }));
-  expect((await load()).map((r) => [r.name, r.shared?.owner])).toEqual([['My plan', undefined], ['Garden', 'ann@example.test'], ['Shared calendar', 'ann@example.test']]);
+  expect((await load()).map((r) => [r.name, r.named, r.shared?.owner])).toEqual([['My plan', true, undefined], ['Garden', true, 'ann@example.test'], ['Shared calendar', undefined, 'ann@example.test']]);
 });
 
 it('accepts a new owner as a first contact, and writes nothing when that is refused', async () => {

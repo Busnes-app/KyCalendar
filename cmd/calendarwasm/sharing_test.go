@@ -93,6 +93,14 @@ func (m *member) unlock(t *testing.T) {
 
 type wireStep struct {
 	Path, Body, Proof string
+	Grant             *wireMark
+}
+
+// wireMark is what the page keeps of a grant record.
+type wireMark struct {
+	Calendar string
+	Sequence uint64
+	Hash     []byte
 }
 
 func mustJSON(t *testing.T, v any) []byte {
@@ -209,7 +217,7 @@ func TestShareCalendarWithMember(t *testing.T) {
 		t.Fatal("the wrap to bob opened with another account key")
 	}
 
-	if ids, err := grantTargets([][]byte{mustJSON(t, [][]byte{grantRec})}); err != nil || ids != "bob" {
+	if ids, err := grantTargets([][]byte{mustJSON(t, [][]byte{grantRec}), []byte("[]")}); err != nil || ids != "bob" {
 		t.Fatalf("grant targets: %v %v", ids, err)
 	}
 	// A retry after a partial commit signs only what is missing.

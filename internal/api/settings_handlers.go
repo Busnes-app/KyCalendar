@@ -71,6 +71,9 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 			out["mail_cell"] = cell
 		}
 	}
+	if s.hosted() && s.config.Tenancy.Sharing {
+		out["sharing"] = true // the page then offers to share a calendar; refuseNewShare decides about each
+	}
 	if s.hosted() && s.config.Tenancy.Invites() {
 		out["invitations"] = true // the page then offers to add guests; checkGuests decides about each
 		if s.config.Tenancy.Invitations == config.InvitationsOutside {

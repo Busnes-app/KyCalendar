@@ -193,6 +193,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "invite_limit"})
 	case errors.As(err, new(store.NotToldLimitError)):
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "not_told_limit"})
+	case errors.Is(err, store.ErrForbidden):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient calendar authority", "code": "forbidden"})
 	case errors.Is(err, store.ErrShareRefused):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Key share refused", "code": "share_refused"})
 	case errors.Is(err, store.ErrSharingClosed):
@@ -427,8 +429,8 @@ func (s *Server) handleE2EEUpdateCalendarMetadata(w http.ResponseWriter, r *http
 		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
 		return
 	}
-	if !role.CanManage() {
-		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Manager role required", "code": "forbidden"})
+	if !access.CanSealName(cal, role) {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient calendar authority", "code": "forbidden"})
 		return
 	}
 	var req e2eeUpdateMetadataRequest
@@ -439,7 +441,7 @@ func (s *Server) handleE2EEUpdateCalendarMetadata(w http.ResponseWriter, r *http
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Sealed metadata is required", "code": "plaintext_refused"})
 		return
 	}
-	if err := s.store.E2EE().UpdateSealedCalendarMetadata(r.Context(), org, cal.ID, req.SealedMetadata); err != nil {
+	if err := s.store.E2EE().UpdateSealedCalendarMetadata(r.Context(), org, cal.ID, req.SealedMetadata, writerCheck(user, cal, role, access.CanSealName)); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}
@@ -711,6 +713,7 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	obj.RefuseGuests = s.hosted()
+	obj.Writer = writerCheck(user, cal, role, access.CanEditEvents)
 	if req.Meeting != nil {
 		if obj.Component != ical.CompEvent {
 			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only an event takes a video meeting", "code": "meetings_off"})
@@ -805,15 +808,16 @@ func (s *Server) handleE2EEDeleteObject(w http.ResponseWriter, r *http.Request) 
 		}
 		expectVer = &v
 	}
+	writer := writerCheck(user, cal, role, access.CanEditEvents)
 	if phone {
 		base, exact := phoneBase(r, expectVer)
 		if !exact {
 			s.phoneBaseRequired(w)
 			return
 		}
-		err = s.store.E2EE().DeletePhoneObject(r.Context(), org, by, cal.ID, name, base)
+		err = s.store.E2EE().DeletePhoneObject(r.Context(), org, by, cal.ID, name, base, writer)
 	} else {
-		err = s.store.E2EE().DeleteSealedObject(r.Context(), org, cal.ID, name, ifMatch, expectVer)
+		err = s.store.E2EE().DeleteSealedObject(r.Context(), org, cal.ID, name, ifMatch, expectVer, writer)
 	}
 	if err != nil {
 		s.writeE2EEStoreError(w, err)

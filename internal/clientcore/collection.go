@@ -1,6 +1,7 @@
 package clientcore
 
 import (
+	"bytes"
 	"errors"
 	"maps"
 	"slices"
@@ -22,6 +23,9 @@ type CollectionSnapshot struct {
 	// signers are verified against them.
 	Grants   [][]byte
 	Contacts map[string]ContactChains
+	// SeenGrant is the hash of the newest grant record this browser saw of the calendar, empty if it
+	// saw none: grants without it are older ones, and refused (ServedGrants).
+	SeenGrant []byte `json:",omitempty"`
 }
 
 // WrapSnapshot is one served wrap of a calendar key to this account.
@@ -37,6 +41,12 @@ func (k CalendarKeys) Wipe() {
 	}
 }
 
+// Lacking lists, oldest first, the versions among k that no record of the verified chain wraps to
+// member's current key.
+func (k CalendarKeys) Lacking(chain *contentkey.KeyChain, member string, dir contentkey.Directory) []uint64 {
+	return slices.DeleteFunc(chain.UnwrappedVersions(member, dir[member].Bundles), func(v uint64) bool { return k[v] == nil })
+}
+
 // Collection is one verified calendar: its opened keys and sealed metadata.
 type Collection struct {
 	Org string
@@ -50,32 +60,38 @@ type Collection struct {
 	// Due reports that the newest version must be replaced before anything is written: somebody
 	// who holds it may no longer read here. What is there stays readable.
 	Due bool
+	// Waiting reports, to the owner, that a member the grants name lacks a key the owner was given.
+	Waiting bool
 	// Owner is the account whose signature starts the calendar's chain. Role is what the owner's
 	// signed grants give this account: owner, manager, editor or reader. Neither is the server's word.
 	Owner, Role string
 	// Chain is the calendar's verified key chain: it says whether an invitation may be filed here
 	// (clientitip.FoldTarget).
-	Chain    *contentkey.KeyChain
+	Chain *contentkey.KeyChain
+	// Granted is the newest grant record, nil for a calendar never shared.
+	Granted  *GrantMark
 	metadata []byte
 	granted  bool         // grant records were served: it is, or was, shared
 	self     itip.Address // the account that opened it
 }
 
-// ErrDoubted: the name is sealed under a key nobody with the authority vouches for, so it is not the
-// holder's word. The calendar still opens, without a name.
+// ErrDoubted: the name is sealed under a key that was replaced since, which people who may no longer
+// read here can hold, or under one nobody with the authority vouches for. So it is not the holder's
+// word. The calendar still opens, without a name.
 var ErrDoubted = errors.New("the calendar's name is not its holder's")
 
-// Metadata opens the collection's sealed name and description, or answers ErrDoubted.
+// Metadata opens the collection's sealed name and description, or answers ErrDoubted. Whoever changes
+// the key seals them again under the new one (Under).
 func (c *Collection) Metadata() (name, description string, err error) {
 	v, _ := contentkey.CalendarMetaVersion(c.metadata)
-	if c.doubted[v] {
+	newest := uint64(c.Key.Version())
+	if v != 0 && v < newest || c.doubted[v] {
 		return "", "", ErrDoubted
 	}
-	key := c.keys[v]
-	if key == nil {
+	if v != newest {
 		return "", "", contentkey.ErrOpen
 	}
-	return key.OpenCalendarMeta(c.Org, c.metadata)
+	return c.Key.OpenCalendarMeta(c.Org, c.metadata)
 }
 
 // Name is the collection's sealed name, "" when that is not its holder's word (ErrDoubted).
@@ -101,10 +117,26 @@ func (c *Collection) Rename(name string) ([]byte, error) {
 	if err != nil && !errors.Is(err, ErrDoubted) {
 		return nil, err
 	}
+	return c.seal(c.Key, name, description)
+}
+
+// Under seals the name and description again under next, the key that replaces the collection's. It is
+// nil once anybody else was ever given a key: they could have sealed another name, and under next it
+// would pass for the owner's. Then the owner names the calendar. It is nil, too, when the name doesn't
+// count or open: that must not keep a key from being replaced.
+func (c *Collection) Under(next *contentkey.CalendarKey) ([]byte, error) {
+	name, description, err := c.Metadata()
+	if err != nil || !c.Chain.OnlyEver(c.Owner) {
+		return nil, nil
+	}
+	return c.seal(next, name, description)
+}
+
+func (c *Collection) seal(key *contentkey.CalendarKey, name, description string) ([]byte, error) {
 	if description == FeedMarker && !c.Feed() {
 		description = ""
 	}
-	return c.Key.SealCalendarMeta(c.Org, name, description)
+	return key.SealCalendarMeta(c.Org, name, description)
 }
 
 // Wipe clears the collection's keys. The collection must not be used afterwards.
@@ -136,14 +168,9 @@ func ChainOwner(rows [][]byte) (string, error) {
 	return owner, nil
 }
 
-// ForName is the snapshot with no older wrap but that of the key its name is sealed under, which is
-// all a listing or a rename opens.
+// ForName is the snapshot without its older wraps: a listing or a rename needs the newest key alone.
 func (row CollectionSnapshot) ForName() CollectionSnapshot {
-	v, _ := contentkey.CalendarMetaVersion(row.Metadata)
-	row.Older = slices.DeleteFunc(slices.Clone(row.Older), func(w WrapSnapshot) bool {
-		wrap, err := contentkey.DecodeRecord(w.WrapRecord)
-		return err != nil || wrap.Type != contentkey.TypeWrap || wrap.FieldInt("version") != v
-	})
+	row.Older = nil
 	return row
 }
 
@@ -175,14 +202,40 @@ func (a *UnlockedAccount) OpenCollection(row CollectionSnapshot) (*Collection, e
 		return nil, err
 	}
 	a.saw(chain)
+	c, err := a.open(row, owner, role, dir, grants, chain)
+	if err != nil {
+		return nil, err
+	}
+	c.Due = a.Due(chain, dir, a.Pins, grants)
+	if owner == a.Account {
+		c.Waiting = slices.ContainsFunc(grants.GrantTargets("account"), func(id string) bool { return dir[id] != nil && LacksKeys(chain, dir, id) })
+	}
+	return c, nil
+}
+
+func (a *UnlockedAccount) open(row CollectionSnapshot, owner, role string, dir contentkey.Directory, grants *contentkey.AuthChain, chain *contentkey.KeyChain) (*Collection, error) {
 	keys, doubted, err := a.OpenCalendarKeys(row, dir, chain)
 	if err != nil {
 		return nil, err
 	}
-	head := HeadVersion(chain)
-	return &Collection{Org: a.Org, Key: keys[head], keys: keys, doubted: doubted, Due: a.Due(chain, dir, a.Pins, grants),
-		Owner: owner, Role: role, Chain: chain, metadata: row.Metadata, granted: len(row.Grants) > 0, self: a.Address()}, nil
+	return &Collection{Org: a.Org, Key: keys[HeadVersion(chain)], keys: keys, doubted: doubted,
+		Owner: owner, Role: role, Chain: chain, Granted: NewestGrant(grants), metadata: row.Metadata, granted: len(row.Grants) > 0, self: a.Address()}, nil
 }
+
+// OpenToChange opens one of the account's own calendars from records it verified, to change who may
+// open it. It also answers while ConfirmContacts refuses one of dir: then its keys are for nobody else.
+func (a *UnlockedAccount) OpenToChange(row CollectionSnapshot, dir contentkey.Directory, grants *contentkey.AuthChain, chain *contentkey.KeyChain) (*Collection, error) {
+	return a.open(row, a.Account, "owner", dir, grants, chain)
+}
+
+// LacksKeys reports whether member's current key opens less of the calendar than its owner's does.
+func LacksKeys(chain *contentkey.KeyChain, dir contentkey.Directory, member string) bool {
+	mine := chain.UnwrappedVersions(chain.Owner, dir[chain.Owner].Bundles)
+	return slices.ContainsFunc(chain.UnwrappedVersions(member, dir[member].Bundles), func(v uint64) bool { return !slices.Contains(mine, v) })
+}
+
+// Keys are the collection's opened keys, which it clears with Wipe.
+func (c *Collection) Keys() CalendarKeys { return c.keys }
 
 // saw remembers a verified chain of the account's own, unless it doesn't contain the one seen before.
 func (a *UnlockedAccount) saw(chain *contentkey.KeyChain) {
@@ -215,10 +268,42 @@ func HeadVersion(chain *contentkey.KeyChain) uint64 {
 	return chain.Accepted[chain.Heads[0]].FieldInt("version")
 }
 
+// GrantMark names one grant record of a calendar: its place in the chain and its hash.
+type GrantMark struct {
+	Sequence uint64
+	Hash     [32]byte
+}
+
+// NewestGrant marks the head of a verified grant chain. It is nil without one head: a fork has no newest
+// record.
+func NewestGrant(grants *contentkey.AuthChain) *GrantMark {
+	if grants == nil || len(grants.Heads) != 1 {
+		return nil
+	}
+	return &GrantMark{Sequence: grants.Accepted[grants.Heads[0]].FieldInt("grant sequence"), Hash: grants.Heads[0]}
+}
+
+// ServedGrants decodes a calendar's served grant records, and refuses them when seen, the hash of the
+// newest record this browser saw, is not among them: a server could serve the chain as it was before
+// somebody's access ended, and every signature in it would hold.
+func ServedGrants(rows [][]byte, seen []byte) ([]contentkey.Record, error) {
+	recs, err := DecodeOptional(rows, contentkey.TypeGrant)
+	if err != nil {
+		return nil, err
+	}
+	if len(seen) == 0 {
+		return recs, nil
+	}
+	if !slices.ContainsFunc(recs, func(r contentkey.Record) bool { h := r.Hash(); return bytes.Equal(h[:], seen) }) {
+		return nil, errInput
+	}
+	return recs, nil
+}
+
 // grants verifies the calendar's grant records as owner's and returns the role they give this
 // account; a calendar without one is refused.
 func (a *UnlockedAccount) grants(owner string, row CollectionSnapshot, dir contentkey.Directory) (*contentkey.AuthChain, string, error) {
-	recs, err := DecodeOptional(row.Grants, contentkey.TypeGrant)
+	recs, err := ServedGrants(row.Grants, row.SeenGrant)
 	if err != nil {
 		return nil, "", err
 	}
@@ -236,6 +321,30 @@ func (a *UnlockedAccount) grants(owner string, row CollectionSnapshot, dir conte
 		return nil, "", errInput
 	}
 	return grants, role, nil
+}
+
+// ServedHead marks the newest served grant record that was verified, also of a calendar that doesn't open:
+// the record that ends this account's own access, or one served without its key. It is nil when none was.
+// Only people whose identity this account confirmed count as signers, so nobody else can move the mark.
+func (a *UnlockedAccount) ServedHead(row CollectionSnapshot) (*GrantMark, error) {
+	owner, err := ChainOwner(row.Chain)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := ServedGrants(row.Grants, row.SeenGrant)
+	if err != nil || a.Account == "" || row.ID == "" {
+		return nil, errInput
+	}
+	dir, _ := a.Contacts(row.Contacts)
+	for id, ac := range dir {
+		if id != a.Account && ConfirmContacts(contentkey.Directory{id: ac}, a.Pins, a.Account, "") != nil {
+			delete(dir, id)
+		}
+	}
+	if dir[owner] == nil || len(recs) == 0 {
+		return nil, nil
+	}
+	return NewestGrant(contentkey.VerifyGrants(a.Org, contentkey.Grants{Calendar: row.ID, Owner: owner, Dir: dir}, recs)), nil
 }
 
 // SharedBy names the account that shares a served calendar with this one: its owner, once grants

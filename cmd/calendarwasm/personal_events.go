@@ -78,11 +78,16 @@ func deletePersonalOccurrence(in [][]byte) (any, error) {
 	return sealedEntry(collection.SealDeleteOccurrence(item, string(in[2]), time.Now()))
 }
 
+// nameable reports whether name can be a calendar's.
+func nameable(name string) bool {
+	return strings.TrimSpace(name) != "" && len(name) <= 255 && !strings.ContainsAny(name, "\r\n\x00")
+}
+
 // sealPersonalMetadata seals a new name for a collection the account holds the key of.
 func sealPersonalMetadata(in [][]byte) (any, error) {
 	var row personalSnapshot
 	name := string(in[1])
-	if json.Unmarshal(in[0], &row) != nil || strings.TrimSpace(name) == "" || len(name) > 255 || strings.ContainsAny(name, "\r\n\x00") {
+	if json.Unmarshal(in[0], &row) != nil || !nameable(name) {
 		return nil, errInput
 	}
 	collection, err := activeAccount.OpenCollection(row.ForName())

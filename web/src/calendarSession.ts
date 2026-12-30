@@ -1,5 +1,6 @@
 import { liveCalendarSession } from './calendarHandoff';
 import { calendarCrypto, wipeCalendarAccount, type GuestOperation } from './calendarWasm';
+import { keepGrantMarks } from './grantMarks';
 import { openKeyringStore, KeyringError, loadCachedKek, type CachedKek } from './ky-ui/keyring';
 
 const epochKey = 'ky-calendar-revocation-epoch';
@@ -67,6 +68,8 @@ export class CalendarSession {
   readonly lifetime = new AbortController();
   /** The Krotri Mail cell of the user's organization: mail to and from people outside is sealed for it. */
   mailCell?: string;
+  /** The server takes new shares of the user's own calendars, as its settings say. */
+  sharing = false;
   private readonly channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
   private readonly initialEpoch: number | null;
   private checkedAt = 0;
@@ -159,7 +162,7 @@ export class CalendarSession {
   }
 
   /** With kept false the key is in this page's memory only, and the browser's store says nothing about it. */
-  use(kek: CachedKek, kept = true) { this.checkEpoch(); this.cached = kek; this.kept = kept; }
+  use(kek: CachedKek, kept = true) { this.checkEpoch(); this.cached = kek; this.kept = kept; keepGrantMarks(kept); }
 
   private async refresh() {
     this.checkedAt = 0;
@@ -199,6 +202,12 @@ export class CalendarSession {
     await this.guard(true);
     if (!this.session) throw new Error('Calendar locked.');
     return calendarCrypto.shareCalendar({ ...request, Binding: this.session.proofBinding });
+  }
+
+  async accessRequest(request: object) {
+    await this.guard(true);
+    if (!this.session) throw new Error('Calendar locked.');
+    return calendarCrypto.changeAccess({ ...request, Binding: this.session.proofBinding });
   }
 
   /** An operation on an event with guests. The ones that only read don't ask for the session again. */

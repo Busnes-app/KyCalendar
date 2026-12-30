@@ -124,8 +124,8 @@ func (e *e2eeStore) PutPhoneObject(ctx context.Context, org OrgID, by PhoneWrite
 	return e.putSealedObject(ctx, org, o, base.ETag, base.ETag == "", lim, putOpts{expectPartsVersion: &base.PartsVersion, phone: &by})
 }
 
-func (e *e2eeStore) DeletePhoneObject(ctx context.Context, org OrgID, by PhoneWriteAuth, calendarID, name string, base PhoneBase) error {
-	return e.deleteSealedObject(ctx, org, calendarID, name, base.ETag, putOpts{expectPartsVersion: &base.PartsVersion, phone: &by})
+func (e *e2eeStore) DeletePhoneObject(ctx context.Context, org OrgID, by PhoneWriteAuth, calendarID, name string, base PhoneBase, writer *WriterCheck) error {
+	return e.deleteSealedObject(ctx, org, calendarID, name, base.ETag, putOpts{expectPartsVersion: &base.PartsVersion, writer: writer, phone: &by})
 }
 
 // ownParts reports whether every part of sealed is one a client sealed under the calendar's own key: no

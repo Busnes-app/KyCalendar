@@ -44,6 +44,10 @@ the formats and their checks.
   holds the newest version, or an ended key made it; a member, who knows no other member's keys, also sees that the owner's account or
   identity key was replaced: `contentkey.OwnerKeyReplaced`) leaves a collection readable and not writable
   (`TestOlderWrapsOnlyAdd`, `internal/api` `TestEntriesUnderEarlierKeysOpen`).
+  `CollectionSnapshot.SeenGrant` is the hash of the newest grant record the browser saw: `ServedGrants`, the only way
+  served grants are decoded, refuses a list without it, so what a server serves from before an ended share opens and signs
+  nothing. `NewestGrant` (`Collection.Granted`) is the mark to keep next, nil for a forked chain.
+  `ServedHead` answers it for a collection that doesn't open; only confirmed people count as signers there.
   `OpenItem` opens the parts the holder sealed and, by `workerSource`, three kinds the server or a visitor adds under a worker
   key: a feed's base alone in a subscribed collection, a booking page's base as an event's first and only base (never beside a calendar-key part), and the link of a
   meeting's room. Those, and parts under a doubted version (made by an ended key), read as their source and never as the holder's:
@@ -57,8 +61,11 @@ the formats and their checks.
   Skeleton times must match the newest base except for a booking, whose moves change only the skeleton.
   All calendar-key parts of an entry must be one hand's (`oneHand`, `TestOneHand`): the version never goes down in the order of
   `seq`, and a doubted or late part beside a trusted one closes the entry. A room's link must be `https` with a host (`TestRoomLinks`).
-  A name under a doubted version is `ErrDoubted` (`Name` answers `""`), served a wrap of it or not, and never closes the calendar. `FeedMarker` counts only while
-  nobody but the owner ever held a key (`KeyChain.OnlyEver`); `Rename` drops it otherwise. A listing or rename opens `ForName()`, not every key.
+  A name under a doubted or a replaced version is `ErrDoubted` (`Name` answers `""`), served a wrap of it or not, and never closes the calendar;
+  whoever replaces the key seals the name again under the new one (`Under`) only while nobody but the owner ever held a key: anybody else could have sealed it, and under the new key it would pass for the owner's. Otherwise the owner confirms or gives a name. A name never keeps a key from being replaced. `FeedMarker` counts only while
+  nobody but the owner ever held a key (`KeyChain.OnlyEver`); `Rename` drops it otherwise. A listing or rename opens `ForName()`, the newest key alone.
+  `Waiting` tells the owner that a member lacks a key the owner has (`LacksKeys`); `CalendarKeys.Lacking` lists which. `OpenToChange` opens an own
+  calendar to change who may open it, also while a member's key change is unconfirmed: then its keys are for nobody else.
   `LateParts` finds the parts of an item that are new under a key the client knew to be replaced; `PersonalItem.Late` makes them read
   like parts under a doubted version. Every client that reads items more than once keeps each item's last `Sealed` and late parts and the
   newest key version it knew, also for an item that didn't open, and passes `Late` to every read, edit and export (`TestLateParts`).

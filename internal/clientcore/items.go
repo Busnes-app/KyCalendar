@@ -169,7 +169,7 @@ type Origin struct {
 	Booked bool
 	// Room: the server added the link of a meeting's room.
 	Room bool
-	// Ended: written with a key of somebody whose access had ended, or changed with one.
+	// Ended: written or changed with a key that people whose access had ended may have. Not by whom.
 	Ended bool
 }
 

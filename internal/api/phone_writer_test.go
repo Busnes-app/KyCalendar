@@ -158,7 +158,7 @@ func (p *phone) delete(calID, name string, base store.PhoneBase) error {
 		p.w.t.Fatal(err)
 	}
 	by := store.PhoneWriteAuth{SessionID: p.hash, UserID: p.c.user.ID, SignerDevice: p.c.dev.DeviceID, Verified: st}
-	return p.w.st.E2EE().DeletePhoneObject(p.w.ctx, p.w.env.org, by, calID, name, base)
+	return p.w.st.E2EE().DeletePhoneObject(p.w.ctx, p.w.env.org, by, calID, name, base, nil)
 }
 
 func wantCode(t *testing.T, what string, rec *httptest.ResponseRecorder, status int, code string) {
@@ -442,7 +442,7 @@ func TestPhoneWriteIsCheckedAgainInItsTransaction(t *testing.T) {
 	}
 	refused := func(what string, want error, p, unregistered *phone, edit func(*store.PhoneWriteAuth)) {
 		t.Helper()
-		if err := e.DeletePhoneObject(w.ctx, w.env.org, by(p, edit), calID, "e1.ics", base); !errors.Is(err, want) {
+		if err := e.DeletePhoneObject(w.ctx, w.env.org, by(p, edit), calID, "e1.ics", base, nil); !errors.Is(err, want) {
 			t.Fatalf("%s, delete: %v, want %v", what, err, want)
 		}
 		o := *w.objects(calID)["e1.ics"]
