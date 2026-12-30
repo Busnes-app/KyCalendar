@@ -1,6 +1,7 @@
 package suite
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -21,7 +22,8 @@ const (
 )
 
 type passkey struct {
-	key *ecdsa.PrivateKey
+	// key is P-256 when made here. One that Chromium made can be ML-DSA-65, which KyIdentity asks for first.
+	key crypto.Signer
 	id  []byte
 	// count is the signature counter. It stays 0, none kept, until Chromium has used the passkey:
 	// its authenticator counts, and KyIdentity then refuses a counter that does not rise.
@@ -51,7 +53,7 @@ func clientData(kind, challenge string) []byte {
 // attestation is a "none" attestation object in CTAP2's canonical CBOR.
 func (p *passkey) attestation(t *testing.T, rpID string) []byte {
 	t.Helper()
-	point, err := p.key.PublicKey.Bytes() // 0x04, x, y
+	point, err := p.key.Public().(*ecdsa.PublicKey).Bytes() // 0x04, x, y
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,8 +73,12 @@ func (p *passkey) assertion(t *testing.T, rpID, challenge string) map[string]str
 	}
 	ad, cd := authData(rpID, userPresent, p.count), clientData("get", challenge)
 	sum := sha256.Sum256(cd)
-	digest := sha256.Sum256(append(append([]byte{}, ad...), sum[:]...))
-	sig, err := ecdsa.SignASN1(rand.Reader, p.key, digest[:])
+	message, hash := append(append([]byte{}, ad...), sum[:]...), crypto.Hash(0) // ML-DSA signs the message itself
+	if _, ok := p.key.(*ecdsa.PrivateKey); ok {
+		digest := sha256.Sum256(message)
+		message, hash = digest[:], crypto.SHA256
+	}
+	sig, err := p.key.Sign(rand.Reader, message, hash)
 	if err != nil {
 		t.Fatal(err)
 	}

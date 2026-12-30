@@ -10,6 +10,26 @@ import (
 	"time"
 )
 
+// appAddress is the address of client's app at KyIdentity, for assign, read as the staff administrator by.
+func (s *suite) appAddress(t *testing.T, by *person, client string) string {
+	t.Helper()
+	staff := *by.browser
+	staff.t = t
+	var registry struct {
+		Records []struct{ ID, ClientID string }
+	}
+	if err := json.Unmarshal(staff.must(200, "GET", issuer+"/api/admin/app-registry", nil, staff.staffOrg()), &registry); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range registry.Records {
+		if r.ClientID == client {
+			return issuer + "/api/admin/app-registry/" + r.ID
+		}
+	}
+	t.Fatalf("no app registry record for %s", client)
+	return ""
+}
+
 // appRole gives userID, of the staff organization, an app and a new role in it, as the staff
 // administrator by: the app is turned on for that organization first. It returns the role's address
 // at KyIdentity, for assign.
@@ -17,21 +37,7 @@ func (s *suite) appRole(t *testing.T, by *person, client, role, userID string) s
 	t.Helper()
 	staff := *by.browser
 	staff.t, staff.org = t, s.staff.staffOrg()["X-Ky-Org"]
-	var registry struct {
-		Records []struct{ ID, ClientID string }
-	}
-	if err := json.Unmarshal(staff.must(200, "GET", issuer+"/api/admin/app-registry", nil, staff.staffOrg()), &registry); err != nil {
-		t.Fatal(err)
-	}
-	app := ""
-	for _, r := range registry.Records {
-		if r.ClientID == client {
-			app = issuer + "/api/admin/app-registry/" + r.ID
-		}
-	}
-	if app == "" {
-		t.Fatalf("no app registry record for %s", client)
-	}
+	app := s.appAddress(t, by, client)
 	var made struct{ Role struct{ ID string } }
 	raw := staff.admin(by.password, 200, "POST", app+"/roles", map[string]string{"name": role, "description": role})
 	if json.Unmarshal(raw, &made) != nil || made.Role.ID == "" {
@@ -44,7 +50,7 @@ func (s *suite) appRole(t *testing.T, by *person, client, role, userID string) s
 	return at
 }
 
-// assign gives (PUT) or takes away (DELETE) the role at for userID of org, as by.
+// assign gives (PUT) or takes away (DELETE) the app or the role at for userID of org, as by.
 func (s *suite) assign(t *testing.T, by *person, method, at, org, userID string) {
 	t.Helper()
 	staff := *by.browser
@@ -245,9 +251,10 @@ JOIN paired_systems p ON p.id = a.system_id LEFT JOIN users u ON u.id = a.user_i
 	}
 }
 
-// newOrgWhileRunning turns KyDrive on for an organization whose people have accounts already, and
-// expects KyDrive to learn of them, and then of one who is disabled. It returns the organization and its holder.
-func (s *suite) newOrgWhileRunning(t *testing.T, billing, portal platform, sink mailSink) (*org, *person) {
+// newOrgWhileRunning turns KyDrive on for an organization whose people have accounts already, gives it
+// to them as admin, and expects KyDrive to learn of them, and then of one who is disabled. It returns
+// the organization and its holder.
+func (s *suite) newOrgWhileRunning(t *testing.T, admin *person, billing, portal platform, sink mailSink) (*org, *person) {
 	t.Helper()
 	invited := func(name string) *person {
 		return &person{name: name, email: name + "@people.e2e.test", password: "Aa1!" + random(12), browser: s.browser()}
@@ -285,6 +292,10 @@ JOIN paired_systems p ON p.id = e.system_id WHERE p.name = 'kydrive' AND e.user_
 		})
 	}
 	billing.must(200, "PATCH", "/orgs/"+id, map[string]any{"revision": 2, "apps": appsOn(append(suiteApps, "portal", "kydrive")...)})
+	kydrive := s.appAddress(t, admin, "kydrive")
+	for _, p := range []*person{d1, d2} {
+		s.assign(t, admin, "PUT", kydrive, id, p.userID)
+	}
 	delivered(d1, true, 150*time.Second)
 	delivered(d2, true, 60*time.Second)
 	portal.must(200, "POST", "/orgs/"+id+"/members/"+d2.userID+"/disable", nil)

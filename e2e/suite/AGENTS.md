@@ -54,7 +54,8 @@ repository as a copy.
   `front`, with each app's CSRF double submit, KyIdentity sign-in and step-up.
 - `passkey_test.go`: a software passkey for each person. KyIdentity restricts administrators and
   every member of a hosted organization until they have a second factor, so `signIn` enrolls one on
-  the first sign-in, and later sign-ins and step-ups use it.
+  the first sign-in, and later sign-ins and step-ups use it. The driver makes P-256 keys; a passkey
+  Chromium made for a newcomer can be ML-DSA-65, and the driver signs with either.
 - `opaque_test.go`: the client half of KyIdentity's OPAQUE password registration, sign-in and
   step-up. KyIdentity takes no passwords. `github.com/bytemare/opaque` stays at the version the
   pinned KyIdentity uses; the key stretching setting is cheap because the server never checks it.
@@ -81,14 +82,16 @@ repository as a copy.
 - `drive_test.go`: S5, and `startDrive`, which adds KyDrive (cell `e2e-1`) and the witness its encrypted workspaces need
   while the suite runs (profile `drive`, 560 MiB on top of `checkMemory`'s 5 GiB). It makes the keys with the witness
   program itself, registers the client and the directory connection as a second staff administrator (`secondAdmin`:
-  KyIdentity limits one account's password confirmations) through `lateApp`, which `startVault` shares, and turns the app on for orgs A and B. It writes their first
+  KyIdentity limits one account's password confirmations) through `lateApp`, which `startVault` shares, and turns the app on for orgs A and B. A hosted KyIdentity gives an app
+  that comes later to nobody who exists already, and refuses `access-policy`, so the driver gives it to each of
+  their people (`assign`). It writes their first
   payment, eight days old, into KyDrive's database, since KyDrive allows public links from a week after it. It then waits for KyDrive's first storage grant for each org (KyDrive, like KyNotes, refuses writes until the pool answers), so S5's upload doesn't race the cold pool. S7's first KyNotes write after S6's resume doesn't wait: one 503 with
   `Retry-After` is retried once, and a 413 fails (`afterResume`). S6 saves a page from the moment of the resume (`savesFromResume`): 200 or that 503, never 413. KyDrive and the witness run as the user who runs
   the suite: they accept only key files and folders that are that user's alone.
 - `staff_role_test.go`: `staffByRole`, KyDrive's and KyNotes' administrators: only somebody of the staff organization
   with the role `kydrive.admin` or `kynotes.admin` in KyIdentity, each change behind a confirmation, and refused once
   the role or their sessions are gone; password routes answer 404. `delivered`, deferred by every scenario, fails when a message from
-  KyIdentity to an app is still open; `newOrgWhileRunning` turns KyDrive on for an organization it never heard of;
+  KyIdentity to an app is still open; `newOrgWhileRunning` turns KyDrive on for an organization it never heard of and gives it to its people;
   `factorsReset` resets a person's second factors and expects every app to take the message and to let them in after a
   disable and enable, and after a suspension. `linkDrive` (`drive_test.go`) links a Drive phone, which S8 expects to be wiped.
 - `newcomer.sh`, `NEWCOMER.md`, `images/browser/newcomer.mjs`, `newcomer_test.go`: the run as two brand-new people,
@@ -97,7 +100,8 @@ repository as a copy.
   A step that was not run is never a pass: exit 1 on a failure, 2 when something was not run, else 0. SKIPPED (`Expected`)
   is only for what the service is known not to offer; the step must check that reason itself, or fail.
   Addresses and accounts come from `NEWCOMER_*`, never from the repository; passwords, passkeys and recovery codes stay in the
-  state volume and out of the report. `newcomer.sh` runs it against a real install, `newcomer.sh rehearse` against this
+  state volume and out of the report. The apps hear of the org before the run (`appsKnow`), and of each person only
+  once they have signed up, from KyIdentity's own message (`peopleArrived`). `newcomer.sh` runs it against a real install, `newcomer.sh rehearse` against this
   suite's (`TestNewcomer`, only with `E2E_NEWCOMER`; not part of `run.sh`). `E2E_HOLD=<file>` keeps the install
   while that file exists, and touching `<file>.go` runs the script again with two new people. `E2E_BILLING_COMPOSE` names a
   compose file from outside this public repository that adds a billing service (profile `billing`, `startBilling`); without
@@ -111,10 +115,9 @@ repository as a copy.
   carries the holder's access token for the `portal` client, `portalToken`), orgs A, B
   (`e2e-1`) and C (`e2e-2`) with holders a1, b1, c1 and member a2, each with a mailbox address
   on `mail.e2e.test`; activation from the mailed link and password sign-in (E8), with one cookie
-  jar per person reused for their app sign-ins. The test clients permit all active users of an
-  entitled org. The staff administrator is refused at X with `access_denied`: their org doesn't have it.
+  jar per person reused for their app sign-ins. The staff administrator is refused at X with `access_denied`: their org doesn't have it.
   The orgs are created with their apps (`appsOn`), so KyIdentity itself gives them to the holder and to each new
-  member. The scenario resyncs the `kypost` paired system so KyIdentity delivers directory webhooks to KyPost, and
+  member; only KyDrive, which comes later, is given by the driver. The scenario resyncs the `kypost` paired system so KyIdentity delivers directory webhooks to KyPost, and
   exercises:
   - **S1–S3**: two orgs and cell routing across KyCalendar X/Y, KyMessages, and KyPost.
   - **S3**: a1 makes, sees and deletes an event in the hosted Calendar with Chromium
