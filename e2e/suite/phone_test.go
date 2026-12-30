@@ -183,6 +183,9 @@ type credentials struct {
 
 func (s *suite) credentials(t *testing.T, p *person, d notesData) credentials {
 	t.Helper()
+	if !d.complete() {
+		t.Fatalf("there is no KyNotes page, link and device of %s: the step that makes them failed", p.name)
+	}
 	c := credentials{browsers: map[string]*browser{}, phones: map[string]phone{}, notes: d}
 	for _, app := range []string{calX, messages, post, notes} {
 		c.browsers[app] = p.signedIn(t, app)

@@ -60,12 +60,18 @@ func TestScenarios(t *testing.T) {
 		p.email, p.password = p.name+"@people.e2e.test", password()
 	}
 
-	// S1, provisioning: holders with the orgs, then a2, each with a mailbox address.
+	// S1, provisioning: holders with the orgs, then a2, each with a mailbox address. A and B paid eight
+	// days ago: KyNotes and KyDrive allow public links from a week after an org's first payment. C, and D
+	// later, never paid.
 	for _, key := range []string{"A", "B", "C"} {
 		o, h := orgs[key], people[strings.ToLower(key)+"1"]
-		ans := billing.must(201, "POST", "/orgs", map[string]any{"name": "Org " + key, "home_region": o.cell, "plan": "e2e",
+		body := map[string]any{"name": "Org " + key, "home_region": o.cell, "plan": "e2e",
 			"max_seats": 20, "storage_bytes": 10 << 30, "storage_per_seat_bytes": 0, "holder_email": h.email, "holder_name": h.name,
-			"holder_mailbox_address": h.mailbox(), "apps": appsOn(append(suiteApps, "portal")...), "billing_ref": "e2e-" + key + "-" + random(4), "revision": 1})
+			"holder_mailbox_address": h.mailbox(), "apps": appsOn(append(suiteApps, "portal")...), "billing_ref": "e2e-" + key + "-" + random(4), "revision": 1}
+		if key != "C" {
+			body["first_payment_completed_at"] = time.Now().Add(-8 * 24 * time.Hour).Unix()
+		}
+		ans := billing.must(201, "POST", "/orgs", body)
 		o.id, o.revision, h.userID = str(t, ans, "id"), 1, str(t, ans, "account_holder_user_id")
 		if ans["home_region"] != o.cell || ans["status"] != "active" {
 			t.Fatalf("org %s: %v", key, ans)
@@ -331,7 +337,15 @@ func TestScenarios(t *testing.T) {
 		orgD, d1 = s.newOrgWhileRunning(t, admin3, billing, portal, sink)
 	})
 
-	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, sealed link and device.
+	t.Run("An organization that never paid makes no public link", func(t *testing.T) {
+		if orgD == nil {
+			t.Fatal("the step before left no organization D")
+		}
+		defer s.delivered(t)
+		s.noPublicLink(t, d1)
+	})
+
+	// KyNotes' data for S8, S6 and S7: a1's and b1's notebook, page, attachment, sealed link and device.
 	var aNotes, bNotes notesData
 	t.Run("KyNotes cross-org isolation on every credential", func(t *testing.T) {
 		defer s.delivered(t)
@@ -339,6 +353,8 @@ func TestScenarios(t *testing.T) {
 		waitUntil(t, 90*time.Second, "KyNotes holds pool grants for A and B", func() bool {
 			return s.sql("kynotes", fmt.Sprintf("SELECT count(*) FROM org_pool WHERE org_id IN ('%s','%s')", orgs["A"].id, orgs["B"].id)) == "2"
 		})
+		awaitPublicLinks(t, a1n, notes, "A")
+		awaitPublicLinks(t, b1n, notes, "B")
 		aNotes, bNotes = s.notesWrite(t, a1n, orgs["A"].id, people["a1"].userID), s.notesWrite(t, b1n, orgs["B"].id, people["b1"].userID)
 		if s.s3OrgFiles("kynotes", orgs["B"].id) == 0 {
 			t.Errorf("no KyNotes object under orgs/%s/ in S3", orgs["B"].id)

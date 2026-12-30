@@ -65,7 +65,8 @@ repository as a copy.
   client, so the driver stores the notebook's key envelope with SQL, as KyNotes' own tests do
   (`keyForTest`); a documented shortcut, like S7's. `notesOrgRows` reads every `org_id` column.
 - `phone_test.go`: `phone`, the Android apps' native sign-in (PKCE, a KyIdentity login of its own, the
-  App Link's code), and `answers`, what each of a person's credentials gets. The clients are registered
+  App Link's code), and `answers`, what each of a person's credentials gets. `credentials` fails at once when the step
+  that makes the KyNotes data failed, so no scenario asks with empty IDs. The clients are registered
   with the back-channel logout and App Link addresses the hosted cell uses (ky-kubernetes `cell/apps/idp.py`).
 - `mail_test.go`: KyPost requests that need a fresh confirmation (`confirmed`): claiming and verifying the
   mail domain as the staff administrator, as the hosted service does (`kypost-server apply-setup` refuses
@@ -84,10 +85,13 @@ repository as a copy.
   program itself, registers the client and the directory connection as a second staff administrator (`secondAdmin`:
   KyIdentity limits one account's password confirmations) through `lateApp`, which `startVault` shares, and turns the app on for orgs A and B. A hosted KyIdentity gives an app
   that comes later to nobody who exists already, and refuses `access-policy`, so the driver gives it to each of
-  their people (`assign`). It writes their first
-  payment, eight days old, into KyDrive's database, since KyDrive allows public links from a week after it. It then waits for KyDrive's first storage grant for each org (KyDrive, like KyNotes, refuses writes until the pool answers), so S5's upload doesn't race the cold pool. S7's first KyNotes write after S6's resume doesn't wait: one 503 with
+  their people (`assign`). It then waits for KyDrive's first storage grant for each org (KyDrive, like KyNotes, refuses writes until the pool answers), so S5's upload doesn't race the cold pool, and for their public links (`awaitPublicLinks`). S7's first KyNotes write after S6's resume doesn't wait: one 503 with
   `Retry-After` is retried once, and a 413 fails (`afterResume`). S6 saves a page from the moment of the resume (`savesFromResume`): 200 or that 503, never 413. KyDrive and the witness run as the user who runs
   the suite: they accept only key files and folders that are that user's alone.
+- `public_links_test.go`: KyNotes and KyDrive allow public links from a week after an org's first payment. The driver
+  reports one, eight days old, for A and B through KyIdentity's platform API, as billing does; C and D never pay.
+  `awaitPublicLinks` waits until an app itself says that an org may make links, before the first one, and names the app
+  that never does; `noPublicLink` expects both to refuse org D with exactly 403 `public_links_off`.
 - `staff_role_test.go`: `staffByRole`, KyDrive's and KyNotes' administrators: only somebody of the staff organization
   with the role `kydrive.admin` or `kynotes.admin` in KyIdentity, each change behind a confirmation, and refused once
   the role or their sessions are gone; password routes answer 404. `delivered`, deferred by every scenario, fails when a message from

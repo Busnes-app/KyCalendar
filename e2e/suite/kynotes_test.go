@@ -27,6 +27,10 @@ type notesData struct {
 	generation             int64
 }
 
+func (d notesData) complete() bool {
+	return d.oid != "" && d.sealed != "" && d.deviceID != "" && d.deviceSecret != ""
+}
+
 // notesID is a KyNotes identifier: prefix, "_", 26 Crockford base32 characters.
 func notesID(prefix string) string {
 	const alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -101,7 +105,7 @@ func (s *suite) notesWriteBy(t *testing.T, must func(want int, method, rawURL st
 	json.Unmarshal(must(200, "POST", notes+"/api/v1/devices/register", map[string]string{"pairingToken": pair.Token,
 		"publicKey": base64.StdEncoding.EncodeToString(randomBytes(32)), "platform": "unknown", "labelCiphertext": ""}, nil), &reg)
 	d.deviceID, d.deviceSecret = reg.ID, reg.Secret
-	if d.oid == "" || d.sealed == "" || d.deviceID == "" || d.deviceSecret == "" {
+	if !d.complete() {
 		t.Fatalf("kynotes credentials for org %s incomplete: page %t, link %t, device %t", org, d.oid != "", d.sealed != "", d.deviceID != "")
 	}
 	return d
