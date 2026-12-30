@@ -104,6 +104,64 @@ it('repeats a request whose answer was lost byte for byte, also when the user tr
   expect(puts().at(-1)!.body).toBe('BYTES 2');
 });
 
+const refusal = (status: number, code = '') => Response.json({ code, error: 'server words' }, { status });
+const gone = () => [new TypeError('gone'), new Response(null, { status: 502 }), new Response(null, { status: 503 })];
+
+it.each([
+  ['too many requests', refusal(429, 'rate_limited')],
+  ['no permission', refusal(403, 'verified_device_required')],
+  ['signed out', refusal(401)],
+  ['not found', refusal(404, 'not_found')],
+  ['changed meanwhile', refusal(412, 'conflict')],
+  ['the event is there', refusal(409, 'uid_conflict')],
+])('keeps a request whose answer was lost when a later try is refused: %s', async (_why, refused) => {
+  let n = 0;
+  request.mockImplementation(async () => ({ body: 'BYTES ' + ++n }));
+  answers = [...gone(), refused];
+  const data = start(), change = { body, guests: ['bob@x.test'], notTold: [] };
+  await expect(data.save(undefined, 'cal/1', change)).rejects.toThrow('could not confirm');
+  await expect(data.save(undefined, 'cal/1', change)).rejects.toThrow();
+  await data.save(undefined, 'cal/1', change);
+  // The server knows the same request again and tells nobody twice (TestGuestsEventAndMessagesAreOneWrite).
+  expect(puts().map((c) => c.body)).toEqual(Array(5).fill('BYTES 1'));
+  expect(new Set(puts().map((c) => c.path)).size).toBe(1);
+  await data.save(undefined, 'cal/1', change); // answered now: this is another event
+  expect(puts().at(-1)!.body).toBe('BYTES 2');
+});
+
+it.each([
+  ['no answer', () => new TypeError('gone')],
+  ['a server error', () => new Response(null, { status: 502 })],
+])('keeps it too when the refusal follows within one save: %s', async (_what, unclear) => {
+  let n = 0;
+  request.mockImplementation(async () => ({ body: 'BYTES ' + ++n }));
+  answers = [unclear(), refusal(429, 'rate_limited')];
+  const data = start(), change = { body, guests: ['bob@x.test'], notTold: [] };
+  await expect(data.save(undefined, 'cal/1', change)).rejects.toThrow('server words');
+  await data.save(undefined, 'cal/1', change);
+  expect(puts().map((c) => c.body)).toEqual(Array(3).fill('BYTES 1'));
+});
+
+it.each([
+  ['the bytes are refused', gone, refusal(422, 'plaintext_refused')],
+  ['a guest has left', gone, Response.json({ code: 'unknown_recipient', guests: ['bob@x.test'] }, { status: 422 })],
+  ['the calendar has a newer key', gone, refusal(409, 'rotate_required')],
+  ['the storage is full', gone, refusal(507)],
+  ['no try was unclear: too many requests', () => [], refusal(429, 'rate_limited')],
+  ['no try was unclear: no permission', () => [], refusal(403, 'verified_device_required')],
+  ['no try was unclear: changed meanwhile', () => [], refusal(412, 'conflict')],
+])('makes a new request once it is certain that nothing was stored: %s', async (_why, before, refused) => {
+  let n = 0;
+  request.mockImplementation(async () => ({ body: 'BYTES ' + ++n }));
+  answers = [...before(), refused];
+  const data = start(), change = { body, guests: ['bob@x.test'], notTold: [] };
+  if (before === gone) await expect(data.save(undefined, 'cal/1', change)).rejects.toThrow('could not confirm');
+  await expect(data.save(undefined, 'cal/1', change)).rejects.toThrow();
+  await data.save(undefined, 'cal/1', change);
+  expect(puts().slice(0, -1).every((c) => c.body === 'BYTES 1')).toBe(true);
+  expect(puts().at(-1)!.body).toBe('BYTES 2');
+});
+
 it('sends nothing when the browser refuses somebody, and says who', async () => {
   request.mockResolvedValue({ refused: [{ email: 'bob@x.test', account: 'usr_bob', trust: 'changed' }] });
   const failed = await start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] }).catch((e: unknown) => e);
