@@ -73,6 +73,24 @@ func (a *unlockedAccount) step(dev *contentkey.VerifiedDevice, path, binding str
 	return map[string]any{"path": path, "body": string(raw), "proof": proof}, err
 }
 
+// grantStep is the step that stores a new grant record. It names the record, so the page remembers it as
+// the newest it saw once the server has it.
+func (a *unlockedAccount) grantStep(dev *contentkey.VerifiedDevice, calendar, binding string, g contentkey.Record) (any, error) {
+	s, err := a.step(dev, "/api/e2ee/v1/calendars/"+url.PathEscape(calendar)+"/chains/grant", binding, map[string]any{"record": g.Encode()})
+	if err != nil {
+		return nil, err
+	}
+	mark := grantMark(&clientcore.GrantMark{Sequence: g.FieldInt("grant sequence"), Hash: g.Hash()})
+	mark["calendar"] = calendar
+	s.(map[string]any)["grant"] = mark
+	return s, nil
+}
+
+// grantMark is what the page keeps of a grant record, and gives back as SeenGrant.
+func grantMark(m *clientcore.GrantMark) map[string]any {
+	return map[string]any{"sequence": float64(m.Sequence), "hash": base64.StdEncoding.EncodeToString(m.Hash[:])}
+}
+
 // shareCalendar signs everything that gives Target the calendar's keys at Role: a first-use pin of
 // Target's bundle, the grant, the key change the calendar is due, and the wraps. It refuses a contact under a
 // key-change block (Launch trust) and returns that contact's safety number instead.
@@ -131,8 +149,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	}
 
 	id := req.Calendar.ID
-	base := "/api/e2ee/v1/calendars/" + url.PathEscape(id) + "/chains/"
-	grantRecs, err := clientcore.DecodeOptional(req.Grants, contentkey.TypeGrant)
+	grantRecs, err := clientcore.ServedGrants(req.Grants, req.Calendar.SeenGrant)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +170,7 @@ func shareCalendar(in [][]byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		s, err := a.step(dev, base+"grant", req.Binding, map[string]any{"record": g.Encode()})
+		s, err := a.grantStep(dev, id, req.Binding, g)
 		if err != nil {
 			return nil, err
 		}

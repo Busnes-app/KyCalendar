@@ -21,11 +21,9 @@ vi.mock('./calendarWasm', () => ({ calendarCrypto: {
   expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), newPersonalTask: vi.fn(), editPersonalTask: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
   parseImport: vi.fn(), sealImportedObject: vi.fn(), exportBegin: vi.fn(), exportItem: vi.fn(), exportEnd: vi.fn(),
 } }));
-const sharing = vi.hoisted(() => ({ SHARING: true }));
-vi.mock('./sharing', () => ({ get SHARING() { return sharing.SHARING; } }));
 // A source listens to the page until its session ends.
 const sessions: AbortController[] = [];
-afterEach(() => { for (const s of sessions.splice(0)) s.abort(); sharing.SHARING = true; cleanup(); vi.resetAllMocks(); localStorage.clear(); });
+afterEach(() => { for (const s of sessions.splice(0)) s.abort(); cleanup(); vi.resetAllMocks(); localStorage.clear(); });
 beforeEach(() => { vi.mocked(syncPersonalItems).mockResolvedValue({ token: '', items: new Map() }); });
 
 const snapshot = { ID: '', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} };
@@ -141,6 +139,20 @@ it('shows the user\'s own events first, then as many invitations as there is roo
   await expect(titles()).rejects.toThrow('Too many events');
 });
 
+it('lays out calendars of others before invitations nobody answered', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work, theirs]);
+  const from = (answer: string) => ({ organizer: 'ann@x.test', mine: false, ended: false, mark: false, answer, guests: [] }) as unknown as PersonalItem['meeting'];
+  const mine = [item('new', { meeting: from('NEEDS-ACTION') }), item('yes', { meeting: from('ACCEPTED') }), item('own')];
+  vi.mocked(syncPersonalItems).mockImplementation(async (c) => ({ token: 't', items: new Map((c.id === 'work' ? mine : [item('shared')]).map((i) => [i.name, i])) }));
+  vi.mocked(calendarCrypto.expandSkeleton).mockImplementation(async (uid) => Array.from({ length: 1500 }, (_, i) => ({ uid, recurrence_id: String(i), all_day: false, start_ms: i, end_ms: i + 1 })));
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  await waitFor(async () => {
+    const events = await data.listEvents(new Date(0), new Date(1), 'UTC', ['work', theirs.id]);
+    expect([[...new Set(events.map((e) => e.title))], data.cutShort!(events)]).toEqual([['Title own', 'Title yes', 'Title shared'], true]);
+  });
+});
+
 it('syncs each collection from its last snapshot', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   const first = { token: 't1', items: new Map<string, PersonalItem>() };
@@ -173,7 +185,7 @@ it('keeps syncing from the last good snapshot after a failed sync', async () => 
 
 it('offers sharing on an owned collection and the key-change review on a closed one', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work, closed]);
-  const data = sealedCalendarData(session());
+  const data = sealedCalendarDataFor(session(), undefined, true);
   const [open, shut] = await data.listCalendars();
   const { RowActions, RowNote } = data;
   render(<>{RowActions && <RowActions calendar={open} onChanged={() => {}} />}{RowActions && <RowActions calendar={shut} onChanged={() => {}} />}
@@ -270,18 +282,17 @@ it('keeps an existing share manageable while no new one can be made, view only o
   const bob = { account: 'usr_bob', email: 'bob@example.test', role: 'editor' as const, waiting: false };
   vi.mocked(calendarMembers).mockResolvedValue([bob]);
   vi.stubGlobal('confirm', () => true);
-  const show = async (c: PersonalCalendar) => {
+  const show = async (c: PersonalCalendar, sharing: boolean) => {
     cleanup();
     vi.mocked(personalCalendars).mockResolvedValue([c]);
-    const { RowActions, listCalendars } = sealedCalendarData(session());
+    const { RowActions, listCalendars } = sealedCalendarDataFor(session(), undefined, sharing);
     const [row] = await listCalendars();
     render(<>{RowActions && <RowActions calendar={row} onChanged={() => {}} />}</>);
   };
   for (const on of [false, true]) {
-    sharing.SHARING = on;
     for (const c of [{ ...work, snapshot: given }, { ...work, snapshot: given, readOnly: true, due: true as const }]) {
       const more = on && !c.readOnly;
-      await show(c);
+      await show(c, on);
       fireEvent.click(screen.getByRole('button', { name: more ? 'Share Work' : 'Sharing of Work' }));
       fireEvent.click(await screen.findByRole('button', { name: 'Stop sharing with bob@example.test' }));
       await waitFor(() => expect(changeAccess).toHaveBeenLastCalledWith(expect.anything(), c, 'usr_bob', '', ''));
@@ -290,9 +301,10 @@ it('keeps an existing share manageable while no new one can be made, view only o
   }
   expect(changeAccess).toHaveBeenCalledTimes(4);
   // Never shared: nothing to manage, and nothing to start either.
-  sharing.SHARING = false;
-  await show(work);
+  await show(work, false);
   expect(screen.queryByRole('button')).toBeNull();
+  await show(work, true);
+  expect(screen.getByRole('button', { name: 'Share Work' })).toBeTruthy();
   vi.unstubAllGlobals();
 });
 

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -719,5 +720,120 @@ func TestShareFinishesAnInterruptedStop(t *testing.T) {
 	}
 	if len(s.wraps["bob"]) != 1 || len(s.wraps["carol"]) != 2 {
 		t.Fatalf("keys: bob %d, carol %d", len(s.wraps["bob"]), len(s.wraps["carol"]))
+	}
+}
+
+// A server that serves the records as they were before somebody's access ended is refused by a browser
+// that saw the end: every signature in them holds, so only what the browser remembers tells.
+func TestOlderGrantsAreRefused(t *testing.T) {
+	defer wipeAccount()
+	s := newServed(t)
+	if out, err := s.mine(); err != nil || out["grant"] != nil {
+		t.Fatalf("a calendar never shared: %v %v", out, err)
+	}
+	seen := func(all []wireStep) []byte {
+		t.Helper()
+		var mark *wireMark
+		for _, st := range all {
+			if strings.HasSuffix(st.Path, "/grant") != (st.Grant != nil) {
+				t.Fatalf("%s names the record %v", st.Path, st.Grant)
+			}
+			if st.Grant != nil {
+				mark = st.Grant
+			}
+		}
+		grants := s.cals[cal].grants
+		r, _ := contentkey.DecodeRecord(grants[len(grants)-1])
+		if h := r.Hash(); mark == nil || mark.Calendar != cal || mark.Sequence != uint64(len(grants)) || !slices.Equal(mark.Hash, h[:]) {
+			t.Fatalf("marked %+v of %d grants", mark, len(grants))
+		}
+		return mark.Hash
+	}
+	s.shareTo("bob", "editor")
+	shared := seen(s.shareTo("carol", "editor"))
+	before := *s.cals[cal]
+	was := map[string]personalSnapshot{"alice": s.snapshot("alice"), "carol": s.snapshot("carol")}
+	stop := s.changed("bob", "")
+	s.commit(stop)
+	stopped := seen(stop)
+
+	open := func(id string, snap personalSnapshot, mark []byte) (map[string]any, error) {
+		t.Helper()
+		snap.SeenGrant = mark
+		fn := sharedMetadata
+		if id == "alice" {
+			fn = personalMetadata
+		}
+		out, err := fn([][]byte{mustJSON(t, snap)})
+		if err != nil {
+			return nil, err
+		}
+		return out.(map[string]any), nil
+	}
+	for _, id := range []string{"alice", "carol"} {
+		s.as(id)
+		now := s.snapshot(id)
+		for name, mark := range map[string][]byte{"none": nil, "an older record": shared, "the newest": stopped} {
+			out, err := open(id, now, mark)
+			if err != nil {
+				t.Fatalf("%s, who saw %s: %v", id, name, err)
+			}
+			if got := out["grant"].(map[string]any); got["sequence"] != float64(3) || got["hash"] != base64.StdEncoding.EncodeToString(stopped) {
+				t.Errorf("%s is told of %v", id, got)
+			}
+		}
+		if _, err := open(id, was[id], shared); err != nil {
+			t.Errorf("%s, before the stop: %v", id, err)
+		}
+		none := now
+		none.Grants = nil
+		for name, c := range map[string]struct {
+			snap personalSnapshot
+			mark []byte
+		}{"the records from before": {was[id], stopped}, "no grants": {none, stopped}, "half a mark": {now, stopped[:16]}} {
+			if _, err := open(id, c.snap, c.mark); err == nil {
+				t.Errorf("%s: %s opened", id, name)
+			}
+		}
+	}
+
+	// Nothing is signed or listed on older records either.
+	s.as("alice")
+	*s.cals[cal] = before
+	mark := func(on bool) personalSnapshot {
+		snap := was["alice"]
+		snap.Grants, snap.Contacts = nil, nil
+		if on {
+			snap.SeenGrant = stopped
+		}
+		return snap
+	}
+	contacts := s.contactsOf([]string{"bob", "carol"})
+	for name, ask := range map[string]func(personalSnapshot) map[string]any{
+		"a share": func(c personalSnapshot) map[string]any {
+			return invokeAccount(t, shareCalendar, mustJSON(t, shareRequest{Binding: strings.Repeat("d", 64), Calendar: c, Grants: before.grants,
+				Pins: s.owner.pins, Contacts: contacts, Target: "carol", Role: "editor", Email: "carol@example.test"}))
+		},
+		"a change": func(c personalSnapshot) map[string]any {
+			return invokeAccount(t, changeAccess, mustJSON(t, accessRequest{Binding: strings.Repeat("d", 64), Calendar: c, Grants: before.grants,
+				Pins: s.owner.pins, Contacts: contacts, Target: "carol", Role: "reader"}))
+		},
+	} {
+		if out := ask(mark(false)); out["error"] != nil {
+			t.Fatalf("%s without a mark: %v", name, out)
+		}
+		if out := ask(mark(true)); out["error"] == nil {
+			t.Errorf("%s went through on older records", name)
+		}
+	}
+	list := func(c personalSnapshot) error {
+		_, err := calendarMembers([][]byte{mustJSON(t, membersRequest{Calendar: c, Grants: before.grants, Contacts: contacts})})
+		return err
+	}
+	if err := list(mark(false)); err != nil {
+		t.Fatal(err)
+	}
+	if list(mark(true)) == nil {
+		t.Error("members listed from older records")
 	}
 }

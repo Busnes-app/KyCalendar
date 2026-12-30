@@ -1,6 +1,7 @@
 package clientcore
 
 import (
+	"bytes"
 	"errors"
 	"maps"
 	"slices"
@@ -22,6 +23,9 @@ type CollectionSnapshot struct {
 	// signers are verified against them.
 	Grants   [][]byte
 	Contacts map[string]ContactChains
+	// SeenGrant is the hash of the newest grant record this browser saw of the calendar, empty if it
+	// saw none: grants without it are older ones, and refused (ServedGrants).
+	SeenGrant []byte `json:",omitempty"`
 }
 
 // WrapSnapshot is one served wrap of a calendar key to this account.
@@ -63,7 +67,9 @@ type Collection struct {
 	Owner, Role string
 	// Chain is the calendar's verified key chain: it says whether an invitation may be filed here
 	// (clientitip.FoldTarget).
-	Chain    *contentkey.KeyChain
+	Chain *contentkey.KeyChain
+	// Granted is the newest grant record, nil for a calendar never shared.
+	Granted  *GrantMark
 	metadata []byte
 	granted  bool         // grant records were served: it is, or was, shared
 	self     itip.Address // the account that opened it
@@ -213,7 +219,7 @@ func (a *UnlockedAccount) open(row CollectionSnapshot, owner, role string, dir c
 		return nil, err
 	}
 	return &Collection{Org: a.Org, Key: keys[HeadVersion(chain)], keys: keys, doubted: doubted,
-		Owner: owner, Role: role, Chain: chain, metadata: row.Metadata, granted: len(row.Grants) > 0, self: a.Address()}, nil
+		Owner: owner, Role: role, Chain: chain, Granted: NewestGrant(grants), metadata: row.Metadata, granted: len(row.Grants) > 0, self: a.Address()}, nil
 }
 
 // OpenToChange opens one of the account's own calendars from records it verified, to change who may
@@ -262,10 +268,42 @@ func HeadVersion(chain *contentkey.KeyChain) uint64 {
 	return chain.Accepted[chain.Heads[0]].FieldInt("version")
 }
 
+// GrantMark names one grant record of a calendar: its place in the chain and its hash.
+type GrantMark struct {
+	Sequence uint64
+	Hash     [32]byte
+}
+
+// NewestGrant marks the head of a verified grant chain. It is nil without one head: a fork has no newest
+// record.
+func NewestGrant(grants *contentkey.AuthChain) *GrantMark {
+	if grants == nil || len(grants.Heads) != 1 {
+		return nil
+	}
+	return &GrantMark{Sequence: grants.Accepted[grants.Heads[0]].FieldInt("grant sequence"), Hash: grants.Heads[0]}
+}
+
+// ServedGrants decodes a calendar's served grant records, and refuses them when seen, the hash of the
+// newest record this browser saw, is not among them: a server could serve the chain as it was before
+// somebody's access ended, and every signature in it would hold.
+func ServedGrants(rows [][]byte, seen []byte) ([]contentkey.Record, error) {
+	recs, err := DecodeOptional(rows, contentkey.TypeGrant)
+	if err != nil {
+		return nil, err
+	}
+	if len(seen) == 0 {
+		return recs, nil
+	}
+	if !slices.ContainsFunc(recs, func(r contentkey.Record) bool { h := r.Hash(); return bytes.Equal(h[:], seen) }) {
+		return nil, errInput
+	}
+	return recs, nil
+}
+
 // grants verifies the calendar's grant records as owner's and returns the role they give this
 // account; a calendar without one is refused.
 func (a *UnlockedAccount) grants(owner string, row CollectionSnapshot, dir contentkey.Directory) (*contentkey.AuthChain, string, error) {
-	recs, err := DecodeOptional(row.Grants, contentkey.TypeGrant)
+	recs, err := ServedGrants(row.Grants, row.SeenGrant)
 	if err != nil {
 		return nil, "", err
 	}

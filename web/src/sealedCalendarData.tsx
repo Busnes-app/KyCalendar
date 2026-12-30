@@ -22,7 +22,6 @@ import { AcceptOwner } from './pages/AcceptOwner';
 import { guestParts } from './components/Guests';
 import { guestsData } from './guestsData';
 import { keyTime } from './guestDates';
-import { SHARING } from './sharing';
 import { inTime, sharedCheck, sharedLoads, sharedMost, sharedOpenLimit, sharedReadLimit, sharedWait, sideBySide } from './sideBySide';
 
 // The same cap the calendar routes answer with, so one range never lays out without bound.
@@ -192,9 +191,10 @@ export type SealedData = CalendarData & {
 // One source per session, so the cache outlives the page's remounts (another tab, Settings).
 const sources = new WeakMap<CalendarSession, SealedData>();
 
-/** The session's hosted calendar source, made once. `mailCell` comes with the settings and may come later. */
-export function sealedCalendarDataFor(session: CalendarSession, mailCell?: string): SealedData {
+/** The session's hosted calendar source, made once. What the settings say, `mailCell` and `sharing`, may come later. */
+export function sealedCalendarDataFor(session: CalendarSession, mailCell?: string, sharing = false): SealedData {
   if (mailCell) session.mailCell = mailCell;
+  if (sharing) session.sharing = true;
   let data = sources.get(session);
   if (!data) sources.set(session, (data = sealedCalendarData(session)));
   return data;
@@ -391,7 +391,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     const c = find(calendar.id);
     if (!c || c.unreadable || c.shared) return null;
     // Whom it is shared with already can be seen and ended whether or not it can be shared with more people.
-    const canShare = SHARING && !c.readOnly;
+    const canShare = session.sharing && !c.readOnly;
     if (!canShare && c.snapshot.Grants.length === 0) return null;
     const title = canShare ? `Share ${calendar.name}` : `Sharing of ${calendar.name}`;
     return (
@@ -808,8 +808,9 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         if (!await layItems(c, eventsOf(items), out)) throw tooMany();
       };
       const shown = ids.map(find).filter((c) => c && !c.unreadable && c.components.includes('VEVENT')) as PersonalCalendar[];
-      // The user's own events come first and must all fit. What others invited them to follows, answered
-      // before unanswered, as far as there is room: nobody can fill the calendar by inviting.
+      // The user's own events come first and must all fit. What they answered follows, then the calendars
+      // shared with them, and last what others invited them to, as far as there is room: nobody can fill
+      // the calendar by inviting.
       const invited: [PersonalCalendar, PersonalItem][] = [];
       for (const c of shown.filter((c) => !c.shared)) {
         const own: PersonalItem[] = [];
@@ -821,16 +822,20 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       }
       const answered = ([, item]: [PersonalCalendar, PersonalItem]) => ['ACCEPTED', 'TENTATIVE'].includes(item.meeting?.answer ?? '');
       let all = true;
-      for (const some of [invited.filter(answered), invited.filter((i) => !answered(i))]) {
+      const layInvited = async (some: typeof invited) => {
         for (const c of new Set(some.map(([c]) => c))) {
           const events: EventInfo[] = [];
           all = all && await layItems(c, some.filter(([of]) => of === c).map(([, item]) => item), events, out.length);
           out.push(...events);
         }
-      }
+      };
+      await layInvited(invited.filter(answered));
+      const mine = [failed, laidOut]; // what somebody else's calendar holds says nothing about the fault below
+      await others(shown.filter((c) => c.shared), out, MAX_INSTANCES, lay);
+      [failed, laidOut] = mine;
+      await layInvited(invited.filter((i) => !answered(i)));
       if (!all) cut.add(out);
       const damaged = failed > 0 && laidOut === 0;
-      await others(shown.filter((c) => c.shared), out, MAX_INSTANCES, lay);
       // When nothing lays out the fault is not one record's (the zone, the engine): say so rather
       // than show an empty calendar.
       if (damaged) throw new ApiError(0, 'layout_failed', "Events couldn't be shown in this browser. Reload the page to try again.");

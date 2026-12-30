@@ -157,7 +157,7 @@ func changeAccess(in [][]byte) (any, error) {
 	}
 	state := p.state
 	id := req.Calendar.ID
-	grantRecs, err := clientcore.DecodeOptional(req.Grants, contentkey.TypeGrant)
+	grantRecs, err := clientcore.ServedGrants(req.Grants, req.Calendar.SeenGrant)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +189,7 @@ func changeAccess(in [][]byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		s, err := a.step(dev, "/api/e2ee/v1/calendars/"+url.PathEscape(id)+"/chains/grant", req.Binding, map[string]any{"record": g.Encode()})
+		s, err := a.grantStep(dev, id, req.Binding, g)
 		if err != nil {
 			return nil, err
 		}
@@ -240,7 +240,7 @@ func calendarMembers(in [][]byte) (any, error) {
 		return nil, errInput
 	}
 	dir, _ := a.Contacts(req.Contacts)
-	recs, err := clientcore.DecodeOptional(req.Grants, contentkey.TypeGrant)
+	recs, err := clientcore.ServedGrants(req.Grants, req.Calendar.SeenGrant)
 	if err != nil {
 		return nil, err
 	}

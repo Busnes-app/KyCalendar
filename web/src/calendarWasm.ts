@@ -1,4 +1,5 @@
 import { checkedWasm } from './assetPin';
+import type { GrantMark } from './grantMarks';
 import { assertWorkerFree } from './hostedWorker';
 
 type Failure = { error: string };
@@ -109,7 +110,8 @@ export interface ChangedMember { account: string; email: string; newEmail?: stri
 /** Somebody the user shares a calendar of their own with. `email` is the address accepted for them, '' while
  * none is; `waiting`: they were not given its newest key yet. */
 export interface CalendarMember { account: string; email: string; role: string; waiting: boolean }
-export interface ShareStep { path: string; body: string; proof: string }
+/** `grant`: the grant record it stores, the newest of that calendar once the server has it. */
+export interface ShareStep { path: string; body: string; proof: string; grant?: GrantMark & { calendar: string } }
 type NoSteps = { blocked?: true; full?: true; downgrade?: true; mismatch?: true; safetyNumber?: string; head?: string; steps?: undefined };
 export type ShareResult = NoSteps | { blocked?: undefined; full?: undefined; downgrade?: undefined; mismatch?: undefined; safetyNumber: string; steps: ShareStep[] };
 
@@ -132,7 +134,7 @@ interface Exports extends GuestExports {
   newPersonalTask(snapshot: Uint8Array, item: Uint8Array, body: Uint8Array): Result<SealedWrite>;
   editPersonalTask(snapshot: Uint8Array, item: Uint8Array, edit: Uint8Array): Result<SealedWrite>;
   writePersonalItem(snapshot: Uint8Array, item: Uint8Array, draft: Uint8Array): Result<{skeleton: string; sealed: Uint8Array}>;
-  personalMetadata(snapshot: Uint8Array): Result<{ name: string; due: boolean; unfinished: boolean; version: number }>;
+  personalMetadata(snapshot: Uint8Array): Result<{ name: string; due: boolean; unfinished: boolean; version: number; grant?: GrantMark }>;
   sharedMetadata(snapshot: Uint8Array): Result<SharedMetadata>;
   chainOwner(chain: Uint8Array): Result<string>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
@@ -161,7 +163,7 @@ interface Exports extends GuestExports {
 
 /** A calendar somebody else shares with this account, as its owner signed it: the name, the
  * owner's address and whether this account may write. `version` is the newest key's. */
-export type SharedMetadata = { name: string; owner: string; writable: boolean; due: boolean; version: number };
+export type SharedMetadata = { name: string; owner: string; writable: boolean; due: boolean; version: number; grant?: GrantMark };
 /** `mismatch`: another confirmed member already has that address. `full`: too many contacts. */
 export type ConfirmResult = { steps?: ShareStep[]; safetyNumber?: string; mismatch?: true; full?: true };
 
