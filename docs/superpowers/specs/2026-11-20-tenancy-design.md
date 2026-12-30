@@ -776,9 +776,14 @@ that poll re-reads every org from revision 0; an org serves again once it reache
 A capsule can also hold a person who used Delete everything after it was made, in an org that is
 still active. So the reset also sets `tenancy_erased_pending`, and the next poll first reads
 KyIdentity's `GET /api/suite/erased` from revision 0 (every page, refused whole if any entry is
-malformed). It deletes each listed account as `user.erased` does, only when the entry's org is
-the account's, and clears the mark. Only then does it apply any org's status. If the read fails,
+malformed). It deletes each listed account as `user.erased` does (one of another org than the
+entry's only loses its access, for good), and clears the mark. Only then does it apply any org's status. If the read fails,
 the mark stays, every restored org stays `stale`, and the next poll tries again.
+
+Outside a restore the worker reads the same list all the time (`SyncErased`), from the last entry that is
+done, so a lost `user.erased` is made up for. If that entry is no longer where it was, as after a restore of
+KyIdentity, and once a day in any case, it reads the list from its start. An erasure can be repeated.
+After a failed read it waits, 2 minutes at first and 30 at most, whichever server does it next.
 
 This relies on a KyIdentity contract that T implies but does not state: a full listing from
 revision 0 includes every org ever created for the calling app, with tombstones as `deleted`. T
