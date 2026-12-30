@@ -222,7 +222,8 @@ type UserStore interface {
 	CreateSSOUser(ctx context.Context, u *User) error
 	// CreateDirectoryUser is CreateUser for the directory: an active account takes back an end kept for its
 	// subject, unless that is final (ErrSubjectEnded). With at it does so as ReviveUnknownSubject does, but
-	// answers ErrOutOfOrder whenever the end stands; without at, whatever the end's order.
+	// answers ErrOutOfOrder whenever the end stands, and checks the binding as CreateSSOUser does; without
+	// at, whatever the end's order.
 	CreateDirectoryUser(ctx context.Context, u *User, at *DirectoryOrder) error
 	// CreateUserAs is CreateUser by actor: ErrActorRevoked unless actor is still an active
 	// administrator with a live session, checked under the local-admins lock.
@@ -316,7 +317,8 @@ type UserStore interface {
 	// order they came with; one older than what was applied since changes nothing and is ErrNotFound,
 	// as is a missing account. A resume that is after what was applied by its revision or by the second
 	// it was signed in, but not by both, changes nothing and is ErrOutOfOrder: it may be sent again, signed
-	// anew. An account that is neither takes one with a lower revision that was signed later.
+	// anew. An account that is neither takes one with a lower revision that was signed later; with at.Final
+	// only an active one does, and only a pause.
 	PauseSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	ResumeSSOUser(ctx context.Context, userID string, at DirectoryOrder) error
 	// EndUnknownSubject and ReviveUnknownSubject are EndSSOUser and ResumeSSOUser for somebody who has no

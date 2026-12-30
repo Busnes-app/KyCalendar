@@ -348,6 +348,72 @@ func TestKySignOnWebhookDeleteOnlyDeactivatesSCIMUsers(t *testing.T) {
 	}
 }
 
+// user.erased asks for the person's data to go, so it deletes a SCIM-owned account as well, and neither SCIM
+// nor a sign-in under way makes it anew.
+func TestKySignOnWebhookErasesSCIMUsers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := boundStore(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	account := func(id string) *store.User {
+		return &store.User{ID: id, Username: "dora", Role: "user", Status: "active", SSOProvider: "scim", SSOSubject: "ext-d", SSOIssuer: idpBinding}
+	}
+	if err := st.Users().CreateUser(ctx, account("usr_d")); err != nil {
+		t.Fatal(err)
+	}
+	client := sso.NewKySignOnClient(st)
+	var closed []string
+	client.BeforeDelete = func(_ context.Context, id string) error { closed = append(closed, id); return nil }
+	if err := webhook(client, sso.DirectoryEvent{Type: "user.erased", Subject: "ext-d"}); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := st.Users().GetUserByID(ctx, "usr_d"); !errors.Is(err, store.ErrNotFound) || len(closed) != 1 {
+		t.Fatalf("want the account gone and its meetings closed: %+v %v %v", u, err, closed)
+	}
+	if err := st.Users().CreateDirectoryUser(ctx, account("usr_d2"), nil); !errors.Is(err, store.ErrSubjectEnded) {
+		t.Fatalf("SCIM made it anew: %v", err)
+	}
+}
+
+// rebound saves another sign-in provider just before the directory makes an account.
+type rebound struct{ store.Store }
+type reboundUsers struct{ store.UserStore }
+
+func (r rebound) Users() store.UserStore { return reboundUsers{r.Store.Users()} }
+
+func (u reboundUsers) CreateDirectoryUser(ctx context.Context, user *store.User, at *store.DirectoryOrder) error {
+	if _, err := u.BindSignIn(ctx, store.System, store.SignInBinding{}, map[string]string{sso.KeyBound: sso.KindOIDC + " https://other.example"}); err != nil {
+		return err
+	}
+	return u.UserStore.CreateDirectoryUser(ctx, user, at)
+}
+
+// A provider saved while a message is applied: no active account of the old one appears, and the message is
+// asked for again and then ignored.
+func TestKySignOnWebhookBesideAProviderChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := boundStore(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	client := sso.NewKySignOnClient(rebound{st})
+	ann := sso.DirectoryEvent{Type: "user.created", Subject: "ann-1", Username: "ann", Active: true}
+	if err := webhook(client, ann); !errors.Is(err, store.ErrBindingChanged) {
+		t.Fatalf("%v, want ErrBindingChanged", err)
+	}
+	if err := webhook(client, ann); err != nil {
+		t.Fatalf("sent again: %v", err)
+	}
+	if n, err := st.Users().CountUsers(ctx); err != nil || n != 0 {
+		t.Fatalf("%d accounts %v", n, err)
+	}
+}
+
 // idpBinding is the binding boundStore records; rows the webhook may touch carry it.
 const idpBinding = sso.KindKyIdentity + " https://idp.example"
 

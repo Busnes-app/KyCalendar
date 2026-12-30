@@ -471,11 +471,15 @@ func (u *userStore) CreateSSOUser(ctx context.Context, user *User) error {
 }
 
 func (u *userStore) CreateDirectoryUser(ctx context.Context, user *User, at *DirectoryOrder) error {
-	return u.createUser(ctx, System, user, newAccount{directory: true, at: at})
+	actor := System
+	if at != nil {
+		actor = ssoBinding
+	}
+	return u.createUser(ctx, actor, user, newAccount{directory: true, at: at})
 }
 
-// ssoBinding is the Actor of a sign-in's own account creation: no administrator to recheck,
-// but the binding must still be the stored one.
+// ssoBinding is the Actor of an account creation by a sign-in or a directory message: no administrator to
+// recheck, but the binding must still be the stored one.
 var ssoBinding = Actor{system: true, binding: true}
 
 // checkBinding fails with ErrBindingChanged unless the stored signin_bound is binding. The
@@ -1654,6 +1658,10 @@ func (u *userStore) revokeSSOUser(ctx context.Context, userID string, deactivate
 	if at != nil && !at.Deleted && at.Revision > 0 { // a late delivery from before the activation in force ends nothing
 		where += " AND NOT (status = 'active' AND pause_revision > ? AND pause_signed >= ?)"
 		args = append(args, at.Revision, at.signed())
+		if at.Final { // nor does it take the recorded number back once the account has ended for good
+			where += " AND NOT (status = 'inactive' AND ended_by = 'final' AND pause_revision > ?)"
+			args = append(args, at.Revision)
+		}
 	}
 	// Row first, as in changeAccess: the row lock keeps a concurrent sign-in from slipping a grant in after the purge.
 	res, err := tx.ExecContext(ctx, u.store.rebind("UPDATE users SET "+set+" WHERE "+where), args...)
@@ -1810,7 +1818,9 @@ type DirectoryOrder struct {
 	Signed   time.Time
 	Replay   bool
 	Deleted  bool // EndSSOUser: the person was deleted, not only disabled, so their username is free
-	Final    bool // EndSSOUser: disabled, and no later event gives the account back
+	// Final: from a directory that never gives back an account it has disabled. So EndSSOUser's end is for good,
+	// and an older event signed anew takes no number back, except to end or pause an account in use.
+	Final bool
 }
 
 // signed is Signed as pause_signed keeps it: whole seconds, 0 when there is none.
@@ -1823,6 +1833,13 @@ func (at DirectoryOrder) signed() int64 { return max(at.Signed.Unix(), 0) }
 func (u *userStore) movePause(ctx context.Context, userID, from, to string, at DirectoryOrder, order string, args ...any) error {
 	if at.Replay {
 		order, args = "pause_revision < ? AND pause_signed <= ? AND "+order, append([]any{at.Revision, at.signed()}, args...)
+	}
+	if at.Final { // only a pause of an active account may take the recorded number back
+		newer := "pause_revision <= ?"
+		if to == AccountPaused {
+			newer = "(status = 'active' OR pause_revision <= ?)"
+		}
+		order, args = newer+" AND "+order, append([]any{at.Revision}, args...)
 	}
 	query := `UPDATE users SET status = CASE WHEN ` + from + ` THEN ? ELSE status END, ended_by = CASE WHEN ` + from + ` THEN '' ELSE ended_by END, ` + recordOrder + `, updated_at = ? WHERE id = ? AND sso_provider <> 'local' AND ` + order
 	args = append([]any{to, at.Revision, at.Revision, at.signed(), at.signed(), time.Now().UTC(), userID}, args...)

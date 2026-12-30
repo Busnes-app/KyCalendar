@@ -301,6 +301,9 @@ func TestEndSSOUserFinalAndProfileOrder(t *testing.T) {
 	if err := st.Users().UpdateKySignOnProfile(ctx, ann.ID, "Ann", "ann@example", 20); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.Users().ResumeSSOUser(ctx, ann.ID, at(15, 210)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("an older activation of an active account, signed anew: %v, want ErrNotFound", err)
+	}
 	if err := st.Users().EndSSOUser(ctx, ann.ID, at(10, 100)); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a late end: %v, want ErrNotFound", err)
 	}
@@ -313,4 +316,20 @@ func TestEndSSOUserFinalAndProfileOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	is("an activation after it", "inactive", "Ann", false)
+	if err := st.Users().EndSSOUser(ctx, ann.ID, at(35, 500)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("an older end, signed anew: %v, want ErrNotFound", err)
+	}
+	if err := st.Users().PauseSSOUser(ctx, ann.ID, at(35, 510)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("an older pause, signed anew: %v, want ErrNotFound", err)
+	}
+	if err := st.Users().ResumeSSOUser(ctx, ann.ID, at(35, 520)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("an older activation, signed anew: %v, want ErrNotFound", err)
+	}
+	if err := st.Users().UpdateKySignOnProfile(ctx, ann.ID, "Late", "late@example", 35); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("its profile: %v, want ErrNotFound", err)
+	}
+	if err := st.Users().EndSSOUser(ctx, ann.ID, at(50, 600)); err != nil {
+		t.Fatalf("a newer end: %v", err)
+	}
+	is("ended again", "inactive", "Ann", false)
 }

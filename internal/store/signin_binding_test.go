@@ -34,6 +34,9 @@ func TestSignInWritesRecheckTheBindingUnderTheLock(t *testing.T) {
 		"CreateSSOUser": func() error {
 			return st.Users().CreateSSOUser(ctx, &store.User{ID: "usr_new", Username: "new", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "sub-new", SSOIssuer: old})
 		},
+		"CreateDirectoryUser": func() error {
+			return st.Users().CreateDirectoryUser(ctx, &store.User{ID: "usr_dir", Username: "dir", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "sub-dir", SSOIssuer: old}, &store.DirectoryOrder{Revision: 1, Signed: now})
+		},
 		"CreateSession": func() error {
 			return st.Sessions().CreateSession(ctx, &store.Session{TokenHash: "tok_carol", UserID: carol.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}, store.Credentials{Binding: old})
 		},

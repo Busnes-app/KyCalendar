@@ -244,7 +244,7 @@ func TestADirectoryCreateTakesAnEndBackOnlyWithTheAccount(t *testing.T) {
 		at := func(n int64) *DirectoryOrder {
 			return &DirectoryOrder{Revision: n, Signed: time.Unix(1700000000+n, 0)}
 		}
-		if err := users.CreateUser(ctx, ssoPerson("taken", "somebody", "active")); err != nil {
+		if err := errors.Join(users.CreateUser(ctx, ssoPerson("taken", "somebody", "active")), s.Settings().SetSetting(ctx, "signin_bound", "iss")); err != nil {
 			t.Fatal(err)
 		}
 		for _, subject := range []string{"scim", "webhook"} {
