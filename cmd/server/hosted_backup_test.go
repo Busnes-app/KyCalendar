@@ -20,12 +20,14 @@ import (
 )
 
 // A multi-tenant server with a stored pairing and a stored schedule runs past the scheduled
-// time, and nothing is deposited. The single-tenant server on the same rows deposits.
+// time, and nothing is deposited. The single-tenant server on the same rows deposits: the stored
+// schedule wins over an interval configured as 0.
 func TestMultiTenantIgnoresAStoredPairingAndSchedule(t *testing.T) {
 	for _, multi := range []bool{false, true} {
 		cfg := serverConfig(t, testdb.Config(t))
 		st := openStore(t, cfg)
 		pairedBackup(t, cfg, st)
+		cfg.Backup.DepositInterval = 0
 		settings := backup.Settings(context.Background(), st.Settings())
 		if err := recoveryclient.SetInterval(settings, 3600); err != nil {
 			t.Fatal(err)
