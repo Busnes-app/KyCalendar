@@ -100,6 +100,7 @@ func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(false, s.handleE2EEUpdateCalendarMetadata))
 	handle("GET /api/e2ee/v1/calendars/{id}/changes", s.requireE2EE(false, s.handleE2EECalendarChanges))
 	if s.hosted() {
+		handle(keyringCopyPattern, s.requireE2EE(true, s.keyWrite(s.handleReplaceKeyringCopy)))
 		handle(phoneWriterPattern, s.requireE2EE(false, s.keyWrite(s.handleRegisterPhoneWriter)))
 		handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}/guests", s.requireE2EE(false, s.handleE2EEPutGuests))
 		handle("POST /api/e2ee/v1/outbox/states", s.requireE2EE(false, s.handleE2EEOutboxStates))

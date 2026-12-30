@@ -34,6 +34,12 @@ type WebEnrollmentCalendar struct {
 	Metadata    []byte `json:"metadata"`
 }
 
+// IsEnvelope tells whether b has the form of a keyring envelope: 0x01, the key version (4 bytes, from 1),
+// a nonce (12) and a ciphertext with its tag (16). Only the keyring key can tell more.
+func IsEnvelope(b []byte) bool {
+	return len(b) > 33 && b[0] == 1 && binary.BigEndian.Uint32(b[1:5]) > 0
+}
+
 type EnrollmentCommitment struct {
 	Proof     []byte `json:"enrollment_proof"`
 	Signature []byte `json:"enrollment_commit_sig"`
@@ -135,7 +141,7 @@ func (b *WebEnrollment) Verify(org, account, email string) (EnrollmentKeys, erro
 		return out, ErrRecord
 	}
 	slotKey := slot.Field("slot public key")
-	if bytes.Equal(slotKey, bundle.Field("account public key")) || bytes.Equal(slotKey, device.Field("X-Wing public key")) || len(b.Wrapped) <= 33 || b.Wrapped[0] != 1 || binary.BigEndian.Uint32(b.Wrapped[1:5]) != 1 || len(b.InboxWrap) == 0 || len(b.AccountWrap) == 0 {
+	if bytes.Equal(slotKey, bundle.Field("account public key")) || bytes.Equal(slotKey, device.Field("X-Wing public key")) || !IsEnvelope(b.Wrapped) || binary.BigEndian.Uint32(b.Wrapped[1:5]) != 1 || len(b.InboxWrap) == 0 || len(b.AccountWrap) == 0 {
 		return out, ErrRecord
 	}
 	aw, err := read(b.AccountWrapRecord, TypeAccountWrap)

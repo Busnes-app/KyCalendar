@@ -237,6 +237,7 @@ type IdentityResetRequest struct {
 // E2EEStore provides org-scoped, cell-checked persistence for format v2 sync, chains and keys.
 type E2EEStore interface {
 	EnrollWebAccount(ctx context.Context, org OrgID, userID, sessionID, serverSecret string, batch *contentkey.WebEnrollment, commitment contentkey.EnrollmentCommitment, maxCalendars int) error
+	ReplaceKeyringCopy(ctx context.Context, org OrgID, c KeyringCopy) error
 	HasKeyringEnrollment(ctx context.Context, org OrgID, userID string) (bool, error)
 	CreateSealedCalendar(ctx context.Context, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error
 	UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte, writer *WriterCheck) error
