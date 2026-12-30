@@ -169,7 +169,7 @@ func TestScenarios(t *testing.T) {
 			}
 		}
 		notRun(t, "KyPost cell isolation and booking page of a slug made on Y: KyPost runs as one deployment serving both cells (e2e-1,e2e-2)")
-		notRun(t, "backup and attachment keys under cells/<cell>/: only KyNotes uses the run's S3, under orgs/<org>/ or, from KyNotes-server #213, cells/<cell>/orgs/<org>/, and KyRecovery is not in the run")
+		notRun(t, "object keys under cells/<cell>/: only KyNotes uses the run's S3, under orgs/<org>/ or, from KyNotes-server #213, cells/<cell>/orgs/<org>/")
 	})
 
 	t.Run("S3 encrypted event in the shipped web app", func(t *testing.T) {
@@ -775,7 +775,7 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 		}
 		notRun(t, "KyMessages MarkTenantPurged and S3 attachment prefix deletion: S3/SeaweedFS is not in the run")
 		notRun(t, "KyPost address_tombstones for deleted native mailboxes: not checked yet")
-		notRun(t, "KyRecovery backup deletion: KyRecovery is not in the run")
+		notRun(t, "org B in a database backup taken before its deletion (S6b and S8): the run takes no backup")
 	})
 }
 

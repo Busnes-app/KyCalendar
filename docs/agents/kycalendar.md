@@ -1,6 +1,7 @@
 ## KyRecovery integration
 
-Every product in the suite backs up to `kyrecovery-server`, a blind store: it keeps sealed
+Every single-tenant install of a product in the suite backs up to `kyrecovery-server` (a multi-tenant
+KyCalendar does not: "Plan 4 backup and restore contracts" below), a blind store: it keeps sealed
 `kycap/3` containers it cannot open, pins the suite recovery public key, and hands that key
 to each product at pairing. The wire contract lives in
 `kyrecovery-server/zero_code_pairing_handoff_spec.md` (v2.0.0). Older copies of that file in

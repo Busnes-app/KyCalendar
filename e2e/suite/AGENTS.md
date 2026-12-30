@@ -163,7 +163,7 @@ repository as a copy.
     to mark org B `deleted` and KyCalendar X, KyMessages, and KyPost to purge org B's rows
     (verifying KyPost removes `user_orgs` while retaining its opaque `subject_orgs` tombstone
     and orgs A and C stay intact).
-  Checks the run cannot make without KyRecovery, or with receiving and SMTP off, are logged `NOT RUN:`.
+  Checks the run cannot make without a database backup, or with receiving and SMTP off, are logged `NOT RUN:`.
 
 ## Local Contracts
 - Nothing here creates, suspends or deletes an org, or enables an app, by any path but

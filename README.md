@@ -10,7 +10,7 @@ installable web app. Server-side CalDAV, app passwords and the `/mcp` agent endp
 removed; native apps are not released yet (see [Clients](docs/CLIENTS.md)). Built on the suite
 server base: Go backend, embedded React PWA, SQLite or
 PostgreSQL, local and federated sign-in (KyIdentity or any OpenID Connect provider), SCIM provisioning, and
-disaster recovery through the suite's KyRecovery.
+disaster recovery through the suite's KyRecovery (single-tenant servers).
 
 Installer integration: [product-owned setup contract](docs/INSTALLER_SETUP.md).
 
