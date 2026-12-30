@@ -46,8 +46,8 @@ func (s *Server) resetWrite(h http.HandlerFunc) http.HandlerFunc {
 
 // countKeyWrite counts by attempt, before anything of the write is checked. So nobody may use up what
 // somebody else needs to take their access away: each device has a number of its own for that, by the proof
-// requireE2EE has checked, and without a proof each session. For the rest an account has one number for
-// proved writes and one for those of sessions alone.
+// requireE2EE has checked. For the rest an account has one number for proved writes and one for a phone
+// writer's registrations, the only ones without a device proof (hostedProofless).
 func (s *Server) countKeyWrite(h http.HandlerFunc, removes func(*http.Request) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.hosted() {
@@ -55,14 +55,12 @@ func (s *Server) countKeyWrite(h http.HandlerFunc, removes func(*http.Request) b
 			return
 		}
 		key, device := "e2ee-keys:"+sessionUser(r.Context()).ID, e2eeDeviceID(r.Context())
-		switch removal := removes(r); {
-		case removal && device != "":
-			id := sha256.Sum256([]byte(device)) // the client chose it
-			key += ":removal:device:" + hex.EncodeToString(id[:])
-		case removal:
-			key += ":removal:session:" + sessionOf(r.Context()).TokenHash
+		switch {
 		case device == "":
 			key += ":session"
+		case removes(r):
+			id := sha256.Sum256([]byte(device)) // the client chose it
+			key += ":removal:device:" + hex.EncodeToString(id[:])
 		}
 		if !s.allowAccountAttempt(r.Context(), key, keyWritesPerHour, time.Hour) {
 			w.Header().Set("Retry-After", "600")
@@ -76,9 +74,6 @@ func (s *Server) countKeyWrite(h http.HandlerFunc, removes func(*http.Request) b
 // appendsRemoval reports whether the body, which stays readable, is an append of a record that takes
 // access away. What it says is not checked: it decides only which of the caller's numbers counts.
 func appendsRemoval(r *http.Request) bool {
-	if e2eeDeviceID(r.Context()) == "" {
-		return false // only a device can remove anything
-	}
 	read, err := io.ReadAll(io.LimitReader(r.Body, e2eeMaxBody+1))
 	r.Body = struct {
 		io.Reader
@@ -96,26 +91,25 @@ func appendsRemoval(r *http.Request) bool {
 
 // registerE2EERoutes mounts the /api/e2ee/v1/ sealed sync, chain, wrap, inbox and outbox API
 // (EE13). Every route enforces session authentication, active org and served cell (KY_CELLS),
-// rejects XML request bodies, and checks X-Ky-Device-Proof when required or present.
+// rejects XML request bodies, and checks X-Ky-Device-Proof when required or present; hosted, every
+// write needs one (hostedProofless).
 func (s *Server) registerE2EERoutes(handle func(string, http.Handler)) {
 	// Calendars, change feeds, and sealed objects.
 	handle("GET /api/e2ee/v1/calendars", s.requireE2EE(false, s.handleE2EEListCalendars))
 	handle("POST /api/e2ee/v1/calendars", s.requireE2EE(false, s.keyWrite(s.handleE2EECreateCalendar)))
-	// Hosted object and metadata writes are signed by a verified device: a session alone can't
-	// replace or delete what members sealed.
-	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(s.hosted(), s.handleE2EEUpdateCalendarMetadata))
+	handle("PUT /api/e2ee/v1/calendars/{id}/metadata", s.requireE2EE(false, s.handleE2EEUpdateCalendarMetadata))
 	handle("GET /api/e2ee/v1/calendars/{id}/changes", s.requireE2EE(false, s.handleE2EECalendarChanges))
 	if s.hosted() {
 		handle(phoneWriterPattern, s.requireE2EE(false, s.keyWrite(s.handleRegisterPhoneWriter)))
-		handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}/guests", s.requireE2EE(true, s.handleE2EEPutGuests))
+		handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}/guests", s.requireE2EE(false, s.handleE2EEPutGuests))
 		handle("POST /api/e2ee/v1/outbox/states", s.requireE2EE(false, s.handleE2EEOutboxStates))
 		handle("POST /api/e2ee/v1/mail/recipients", s.requireE2EE(false, s.handleMailRecipients))
 		handle("GET /api/e2ee/v1/mail/missed", s.requireE2EE(false, s.handleMailMissed))
 		handle("GET /api/e2ee/v1/calendars/{id}/objects", s.requireE2EE(false, s.handleE2EEListObjects))
 	}
 	handle("GET /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEGetObject))
-	handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(s.hosted(), s.handleE2EEPutObject))
-	handle("DELETE /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(s.hosted(), s.handleE2EEDeleteObject))
+	handle("PUT /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEPutObject))
+	handle("DELETE /api/e2ee/v1/calendars/{id}/objects/{name}", s.requireE2EE(false, s.handleE2EEDeleteObject))
 
 	// Scheduling inbox and sealed outbox submit (EE8, EE10, EE13, EE23).
 	handle("GET /api/e2ee/v1/accounts/me/inbox", s.requireE2EE(false, s.handleE2EEListInbox))

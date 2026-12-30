@@ -262,7 +262,7 @@ func TestSubscriptionOfAFormerOwner(t *testing.T) {
 			t.Run(name+"/new link/"+at, func(t *testing.T) {
 				carol, calID := begin(t, at, true)
 				was, events := read(t, calID)
-				rec := e2eeReq(t, w.srv, carol.sess, "PATCH", "/api/subscriptions/"+calID, map[string]any{"url": w.link + "2"}, nil)
+				rec := e2eeReq(t, w.srv, carol.sess, "PATCH", "/api/subscriptions/"+calID, map[string]any{"url": w.link + "2"}, carol.proof("PATCH", "/api/subscriptions/"+calID))
 				reached(t)
 				if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "No such subscription") {
 					t.Errorf("%d %s, want 404", rec.Code, rec.Body)
@@ -279,7 +279,7 @@ func TestSubscriptionOfAFormerOwner(t *testing.T) {
 		t.Run(name+"/unsubscribe", func(t *testing.T) {
 			carol, calID := begin(t, "delete", true)
 			was, events := read(t, calID)
-			rec := e2eeReq(t, w.srv, carol.sess, "DELETE", "/api/subscriptions/"+calID, nil, nil)
+			rec := e2eeReq(t, w.srv, carol.sess, "DELETE", "/api/subscriptions/"+calID, nil, carol.proof("DELETE", "/api/subscriptions/"+calID))
 			reached(t)
 			if rec.Code != http.StatusNotFound {
 				t.Errorf("%d %s, want 404", rec.Code, rec.Body)
@@ -297,7 +297,7 @@ func TestSubscriptionOfAFormerOwner(t *testing.T) {
 					}
 					was, events := read(t, calID)
 					if how == "refresh" {
-						rec := e2eeReq(t, w.srv, carol.sess, "POST", "/api/calendars/"+calID+"/refresh", nil, nil)
+						rec := e2eeReq(t, w.srv, carol.sess, "POST", "/api/calendars/"+calID+"/refresh", nil, carol.proof("POST", "/api/calendars/"+calID+"/refresh"))
 						if rec.Code != http.StatusNotFound {
 							t.Errorf("%d %s, want 404", rec.Code, rec.Body)
 						}
@@ -347,13 +347,13 @@ func TestWritesWaitForAnErasure(t *testing.T) {
 			return w.subscribe(c, map[string]any{"calendar_id": calID, "url": w.link}).Code
 		}},
 		{what: "a new link", at: "source", subscribed: true, do: func(c *p4Client, calID string) int {
-			return e2eeReq(t, w.srv, c.sess, "PATCH", "/api/subscriptions/"+calID, map[string]any{"url": w.link + "2"}, nil).Code
+			return e2eeReq(t, w.srv, c.sess, "PATCH", "/api/subscriptions/"+calID, map[string]any{"url": w.link + "2"}, c.proof("PATCH", "/api/subscriptions/"+calID)).Code
 		}},
 		{what: "a feed's events", at: "events", subscribed: true, do: func(c *p4Client, calID string) int {
-			return e2eeReq(t, w.srv, c.sess, "POST", "/api/calendars/"+calID+"/refresh", nil, nil).Code
+			return e2eeReq(t, w.srv, c.sess, "POST", "/api/calendars/"+calID+"/refresh", nil, c.proof("POST", "/api/calendars/"+calID+"/refresh")).Code
 		}},
 		{what: "an unsubscribe", at: "delete", subscribed: true, do: func(c *p4Client, calID string) int {
-			return e2eeReq(t, w.srv, c.sess, "DELETE", "/api/subscriptions/"+calID, nil, nil).Code
+			return e2eeReq(t, w.srv, c.sess, "DELETE", "/api/subscriptions/"+calID, nil, c.proof("DELETE", "/api/subscriptions/"+calID)).Code
 		}},
 	} {
 		t.Run(c.what, func(t *testing.T) {

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { calendarMembers, changeAccess, finishAccess, personalCalendars, shareCalendar, type PersonalCalendar } from './calendarAccount';
+import { ReloadRequired } from './api';
 import type { CalendarSession } from './calendarSession';
 import { calendarCrypto } from './calendarWasm';
 
@@ -51,6 +52,12 @@ it('says which limit is reached instead of asking to try again', async () => {
   await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow('The limit on key changes is reached.');
   server(steps[1].path, () => new Response('full', { status: 507 }));
   await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toThrow(/stopped/);
+});
+
+it('asks for a reload when the page is from before an update, and sends nothing after that', async () => {
+  const posts = server(steps[1].path, () => { throw new ReloadRequired(); });
+  await expect(shareCalendar(session({ steps, safetyNumber: 'x' }), calendar, 'bob@example.test', 'reader')).rejects.toBeInstanceOf(ReloadRequired);
+  expect(posts).toHaveLength(2);
 });
 
 it('writes nothing for a member under a key-change block', async () => {

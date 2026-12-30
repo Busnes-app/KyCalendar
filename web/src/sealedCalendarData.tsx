@@ -8,9 +8,9 @@ import type { Status, Task, TaskBody } from './tasksApi';
 import { filterTasks } from './taskFilter';
 import type { CalendarData, Late } from './calendarData';
 import { closedName, createCollection, finishAccess, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
-import type { CalendarSession } from './calendarSession';
+import type { CalendarSession, SignedMethod } from './calendarSession';
 import { seenGrant } from './grantMarks';
-import { secureFetch } from './api';
+import { ReloadRequired, secureFetch } from './api';
 import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
 import { deletePersonalObject, encodeBase64, errorCode, ItemConflict, ItemWriteFailed, keyChanged, keyChangedText, putPersonalObject, syncPersonalItems,
   type ItemSnapshot, type PersonalItem } from './personalItems';
@@ -649,11 +649,12 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
 
   let pendingSubscribe: { id: string; name: string } | undefined;
 
-  async function subscriptionRoute(path: string, method: string, body?: object) {
-    await session.guard(true);
+  async function subscriptionRoute(path: string, method: SignedMethod, content?: object) {
+    const body = content && JSON.stringify(content);
+    const proof = await session.writeProof(method, decodeURIComponent(path), { body });
     return secureFetch(path, {
       method, signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
-      ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      headers: { 'X-Ky-Device-Proof': proof, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body,
     });
   }
 
@@ -762,6 +763,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         return '';
       }
       if (signal.aborted) throw error;
+      if (error instanceof ReloadRequired) return 'Calendar was updated. Reload this page and import the file again to finish; rows already imported are not duplicated';
       if (error instanceof ItemWriteFailed && error.code === keyChanged) readAgain();
       if (error instanceof ItemWriteFailed && error.status === 507) return 'your storage is full. Rows already imported stay';
       return 'Calendar could not confirm the save. Import the file again to finish; rows already imported are not duplicated';
@@ -912,10 +914,11 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         if (fixed(c)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
         await session.guard(true);
         const meta = await calendarCrypto.sealPersonalMetadata(c.snapshot, b.name);
-        const proof = await session.writeProof('PUT', '/api/e2ee/v1/calendars/' + id + '/metadata');
+        const body = JSON.stringify({ sealed_metadata: encodeBase64(meta) });
+        const proof = await session.writeProof('PUT', '/api/e2ee/v1/calendars/' + id + '/metadata', { body });
         const response = await secureFetch('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/metadata', {
           method: 'PUT', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
-          headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body: JSON.stringify({ sealed_metadata: encodeBase64(meta) }),
+          headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body,
         });
         if (!response.ok && await errorCode(response) === keyChanged) {
           readAgain();

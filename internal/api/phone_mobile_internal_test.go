@@ -215,7 +215,7 @@ func TestAndroidLibraryWrites(t *testing.T) {
 	}
 	put := string(toJSON(t, map[string]any{"skeleton": string(edited.Skeleton), "sealed": edited.Sealed}))
 	target := object(calID, uid)
-	if rec := w.as(web, "PUT", target, put, "If-Match", etag, HeaderDeviceProof, w.proof(u, payload, w.binding(web), "PUT", target)); rec.Code != 200 {
+	if rec := w.as(web, "PUT", target, put, "If-Match", etag, HeaderDeviceProof, w.proof(u, payload, w.binding(web), "PUT", target, put, etag)); rec.Code != 200 {
 		t.Fatalf("the browser's change: %d %s", rec.Code, rec.Body)
 	} else {
 		item.Late = []int{} // it was checked, and none was late

@@ -105,16 +105,11 @@ func (s *Server) verifyPhoneWrite(w http.ResponseWriter, r *http.Request, writer
 		s.badPhoneProof(w)
 		return by, false
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, e2eeMaxBody+1))
-	if len(body) > e2eeMaxBody || errors.As(err, new(*http.MaxBytesError)) {
-		s.writeE2EEStoreError(w, store.ErrObjectTooLarge)
+	body, status, code, msg := signedBody(r)
+	if status != 0 {
+		s.writeJSON(w, status, map[string]string{"error": msg, "code": code})
 		return by, false
 	}
-	if err != nil {
-		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The body didn't arrive whole", "code": "bad_body"})
-		return by, false
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
 	binding, err := s.webProofBinding(sess.TokenHash)
 	if err != nil {
 		s.writeUnavailable(w, err)

@@ -82,7 +82,7 @@ slot-opening, wrap-opening or decryption helper (`TestServerBuildOpensNoSlot`,
 
 Hosted enrollment accepts one identity-signed web device and keyring slot. The first bundle binds both heads. Initial self-wraps and pins bind their sealed bytes. Both sides digest the typed `WebEnrollment` as compact JSON in declared field order, using padded base64 for byte fields and null for absent collections. A web signer can never receive an identity-key wrap.
 
-- `DeviceProofMessage` and `DeviceProofLabel` define the EE13 transcript shared by the server verifier and browser collection signer.
+- `DeviceRequest.Message` and `DeviceProofLabel` define the EE13 transcript shared by the server verifier and the browser signer: account, organization, device, session binding, method, decoded path, raw query, `If-Match`, `If-None-Match`, the SHA-256 of the body, time and nonce (`TestDeviceProofCoversTheRequest`; its bytes are fixed by `TestDeviceProofBytesAreFixed`). A change of its fields needs a new label.
 - `PhoneWriterRegistration` and `PhoneWrite` define what a phone writer signs, for the server and the mobile core alike. The registration is signed by the web-keyring signer (hybrid) and by the new key; a write covers the whole request (method, path, query, both preconditions, body hash). `phonewriter_test.go` holds each field to the signature.
 
 ## Verification

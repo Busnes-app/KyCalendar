@@ -184,6 +184,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     const method = request.method();
     session.writes.push({ method, path: request.url(), body: request.postData() ?? '' });
     if (path === '/api/calendars' && method === 'GET') return route.fulfill({ json: subscriptions() });
+    if (!request.headers()['x-ky-device-proof']) return route.fulfill({ status: 403, json: { error: 'Calendar was updated. Reload the page', code: 'verified_device_required' } });
     const refresh = /^\/api\/calendars\/([^/]+)\/refresh$/.exec(path);
     const patch = /^\/api\/subscriptions\/([^/]+)$/.exec(path);
     const body = method === 'GET' || refresh ? {} : request.postDataJSON();
@@ -302,6 +303,11 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     // The organisation stopped after this browser signed in: the server keeps the session and refuses it.
     if (session.stopped && path !== '/api/settings') return route.fulfill({ status: 403, json: { error: 'Your organisation is not active on this service', code: 'org_not_active' } });
     if (path === '/api/auth/logout') return route.fulfill({ json: {} });
+    // The server was updated while this page was open: it takes nothing the page signs.
+    if (session.updated && request.headers()['x-ky-device-proof']) {
+      session.refused.push(request.method() + ' ' + path);
+      return route.fulfill({ status: 401, json: { error: 'Calendar was updated. Reload the page', code: 'reload_required' } });
+    }
     if (exportOnly && (request.method() !== 'GET' || !exportOnlyReads.test(path))) {
       session.refused.push(request.method() + ' ' + path);
       return route.fulfill({ status: 403, json: { error: 'This sign-in can only export your calendars', code: 'export_only' } });
@@ -318,6 +324,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     }
     if (path === account + '/inbox') return route.fulfill({ json: { items: inbox } });
     if (path.startsWith(account + '/inbox/')) {
+      if (!request.headers()['x-ky-device-proof']) return route.fulfill({ status: 403, json: { code: 'verified_device_required' } });
       const i = inbox.findIndex(m => m.id === decodeURIComponent(path.slice(account.length + '/inbox/'.length)));
       if (i >= 0) inbox.splice(i, 1);
       return route.fulfill(i < 0 ? { status: 404, json: {} } : { status: 204, body: '' });

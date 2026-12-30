@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { eventView, sealedCalendarData, sealedCalendarDataFor, savedColors, toTask, UNREADABLE_TITLE } from './sealedCalendarData';
 import { calendarMembers, changeAccess, confirmMember, createCollection, finishAccess, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import { deletePersonalObject, ItemConflict, ItemWriteFailed, putPersonalObject, syncPersonalItems, type PersonalItem } from './personalItems';
-import { secureFetch } from './api';
+import { ReloadRequired, secureFetch } from './api';
 import type { EventBody } from './calendarApi';
 import { calendarCrypto } from './calendarWasm';
 import type { CalendarSession } from './calendarSession';
@@ -19,7 +19,7 @@ vi.mock('./personalItems', () => ({
   ItemConflict: class ItemConflict extends Error {},
   ItemWriteFailed: class ItemWriteFailed extends Error { constructor(readonly status: number, readonly code = '') { super('failed'); } },
 }));
-vi.mock('./api', () => ({ secureFetch: vi.fn() }));
+vi.mock('./api', async (real) => ({ ...await real<typeof import('./api')>(), secureFetch: vi.fn() }));
 vi.mock('./calendarWasm', () => ({ calendarCrypto: {
   expandSkeleton: vi.fn(), newPersonalEvent: vi.fn(), newPersonalTask: vi.fn(), editPersonalTask: vi.fn(), editPersonalEvent: vi.fn(), deletePersonalOccurrence: vi.fn(), sealPersonalMetadata: vi.fn(),
   parseImport: vi.fn(), sealImportedObject: vi.fn(), exportBegin: vi.fn(), exportItem: vi.fn(), exportEnd: vi.fn(),
@@ -797,6 +797,7 @@ it('renames with a sealed name and never sends the colour', async () => {
   const [url, init] = vi.mocked(secureFetch).mock.calls[0];
   expect([url, init?.method, init?.body]).toEqual(['/api/e2ee/v1/calendars/work/metadata', 'PUT', JSON.stringify({ sealed_metadata: 'TUVUQQ==' })]);
   expect((init?.headers as Record<string, string>)['X-Ky-Device-Proof']).toBe('proof PUT /api/e2ee/v1/calendars/work/metadata');
+  expect(s.writeProof).toHaveBeenLastCalledWith('PUT', url, { body: init?.body });
   // A colour alone touches only this browser.
   await data.patchCalendar!('work', { name: 'Work', color: '#111111' });
   expect(secureFetch).toHaveBeenCalledOnce();
@@ -934,6 +935,11 @@ it('shows an outside calendar to its owner with the link status the server lists
   expect(vi.mocked(secureFetch).mock.calls.map((c) => c[0])).toEqual(['/api/calendars']);
 });
 
+/** What the session signed, and what was sent with the proof it gave: the same method, path and body. */
+const signedWrites = (s: CalendarSession) => vi.mocked(s.writeProof).mock.calls.map(([method, path, write]) => [method, path, write?.body, 'proof ' + method + ' ' + path]);
+const sentSubscriptions = () => vi.mocked(secureFetch).mock.calls.filter(([, init]) => init?.method)
+  .map(([path, init]) => [init!.method, path, init!.body, new Headers(init!.headers).get('X-Ky-Device-Proof')]);
+
 it('subscribes a new sealed calendar with only its ID and the link, and reuses it after a failed link', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   vi.mocked(createCollection).mockResolvedValue(undefined);
@@ -961,7 +967,7 @@ it('subscribes a new sealed calendar with only its ID and the link, and reuses i
   ]);
   expect(made).toMatchObject({ id, name: 'Team', role: 'owner', subscription: { host: 'outlook.example' } });
   expect(savedColors()[id as string]).toBe('#112233');
-  expect(s.guard).toHaveBeenCalledWith(true);
+  expect(signedWrites(s)).toEqual(sentSubscriptions());
 });
 
 it('goes no further with a subscription once the session is locked', async () => {
@@ -1067,7 +1073,7 @@ it('changes the link and refreshes with the hosted shapes, and only on a subscri
   vi.mocked(secureFetch).mockResolvedValueOnce(reply(200, []))
     .mockResolvedValueOnce(reply(200, { subscription: { host: 'new.example', refreshed_at: null, checked_at: null } }))
     .mockResolvedValueOnce(reply(429, { error: 'Refreshed less than a minute ago' }));
-  const data = sealedCalendarData(session());
+  const s = session(), data = sealedCalendarData(s);
   await data.listCalendars();
   expect(await data.updateSubscriptionLink!('feed', 'https://new.example/c.ics')).toMatchObject({ name: 'Team feed', subscription: { host: 'new.example' } });
   await expect(data.refreshSubscription!('feed')).rejects.toMatchObject({ status: 429 });
@@ -1077,6 +1083,7 @@ it('changes the link and refreshes with the hosted shapes, and only on a subscri
     ['/api/subscriptions/feed', 'PATCH', JSON.stringify({ url: 'https://new.example/c.ics' })],
     ['/api/calendars/feed/refresh', 'POST', undefined],
   ]);
+  expect(signedWrites(s)).toEqual(sentSubscriptions());
 });
 
 it('unsubscribes only from an outside calendar of its own, and takes one already gone as done', async () => {
@@ -1086,7 +1093,7 @@ it('unsubscribes only from an outside calendar of its own, and takes one already
   vi.mocked(secureFetch).mockResolvedValueOnce(reply(200, []))
     .mockResolvedValueOnce(reply(204, undefined)).mockResolvedValueOnce(reply(404, { error: 'No such subscription' }))
     .mockResolvedValueOnce(reply(500, { error: 'Failed to remove the subscription' }));
-  const data = sealedCalendarData(session());
+  const s = session(), data = sealedCalendarData(s);
   await data.listCalendars();
   await data.unsubscribeCalendar!('feed');
   await data.unsubscribeCalendar!('closed');
@@ -1094,6 +1101,7 @@ it('unsubscribes only from an outside calendar of its own, and takes one already
   for (const id of ['work', 'theirs', 'none']) await expect(data.unsubscribeCalendar!(id)).rejects.toMatchObject({ status: 404 });
   expect(vi.mocked(secureFetch).mock.calls.slice(1).map((c) => [c[0], c[1]?.method, c[1]?.body])).toEqual(
     ['feed', 'closed', 'feed'].map((id) => ['/api/subscriptions/' + id, 'DELETE', undefined]));
+  expect(signedWrites(s)).toEqual(sentSubscriptions());
 });
 
 it('imports a file row by row through the sealed create path, reporting duplicates, skips and a stop', async () => {
@@ -1130,6 +1138,17 @@ it('imports a file row by row through the sealed create path, reporting duplicat
     imported: 1, duplicates: 1, skipped_count: 3, stopped: 'Stopped at row 6: your storage is full. Rows already imported stay',
     skipped: [{ row: 4, reason: 'it is too large' }, { row: 5, reason: 'it is a task; this calendar holds events' }, { row: 8, reason: 'years must be 1900 to 9000' }],
   });
+});
+
+it('stops an import that the page is too old for, and says to reload', async () => {
+  const { data } = await writableData();
+  vi.mocked(calendarCrypto.parseImport).mockResolvedValue({
+    rows: [2, 3].map((n) => ({ row: n, uid: 'csv-' + n, name: 'csv-' + n + '.ics', component: 'VEVENT' as const, fields: { title: 'Row ' + n } })), skipped: [] });
+  vi.mocked(calendarCrypto.newPersonalEvent).mockResolvedValue(sealedOut);
+  vi.mocked(putPersonalObject).mockRejectedValue(new ReloadRequired());
+  const result = await data.importCSV!('work', new File(['Subject'], 'a.csv'), 'UTC', 'dmy');
+  expect(result).toMatchObject({ imported: 0, stopped: expect.stringMatching(/row 2: Calendar was updated\. Reload/) });
+  expect(putPersonalObject).toHaveBeenCalledOnce();
 });
 
 it('reads an import file once, before any calendar is made for it, and refuses one that is not a calendar', async () => {

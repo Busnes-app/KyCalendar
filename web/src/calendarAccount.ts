@@ -1,5 +1,5 @@
 import type { CalendarSession } from './calendarSession';
-import { secureFetch } from './api';
+import { ReloadRequired, secureFetch } from './api';
 import { calendarCrypto, wipeCalendarAccount, type CalendarMember, type ChangedMember, type ShareStep } from './calendarWasm';
 import { shownText } from './calendarApi';
 import { sawGrant, seenGrant } from './grantMarks';
@@ -490,6 +490,7 @@ export async function postSteps(session: CalendarSession, steps: ShareStep[], st
       headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': step.proof }, body: step.body,
     }).catch((error) => {
       session.lifetime.signal.throwIfAborted();
+      if (error instanceof ReloadRequired) throw error;
       throw new Error(words(stored), { cause: error }); // it may be stored all the same
     });
     if (response.status === 409) throw new StepConflict(words(stored));

@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { secureFetch } from './api';
+import { ReloadRequired, secureFetch } from './api';
 import { StepConflict, confirmMember, guestContacts, postSteps, readPins, type PersonalCalendar } from './calendarAccount';
-import type { CalendarSession } from './calendarSession';
+import type { CalendarSession, SignedWrite } from './calendarSession';
 import { browserZone, type EventBody, type EventInfo } from './calendarApi';
 import type { SealedInvite } from './calendarWasm';
 import { guestsData, GuestsRefused, MailUnseen, type InboxItem } from './guestsData';
 import type { PersonalItem } from './personalItems';
 
-vi.mock('./api', () => ({ secureFetch: vi.fn() }));
+vi.mock('./api', async (real) => ({ ...await real<typeof import('./api')>(), secureFetch: vi.fn() }));
 vi.mock('./calendarAccount', () => ({ StepConflict: class extends Error {}, confirmMember: vi.fn(), postSteps: vi.fn(), readPins: vi.fn(async () => ['pins']),
   guestContacts: vi.fn(async (about: string[]) => ({ ids: new Map(about.map((a) => a.toLowerCase()).map((a) => [a, 'usr_' + a.split('@')[0]])), absent: [], contacts: { served: about } })) }));
 
@@ -29,9 +29,10 @@ let lifetime: AbortController, request: ReturnType<typeof vi.fn>;
 const puts = () => calls.filter((c) => c.method === 'PUT');
 const changed = vi.fn(), readAgain = vi.fn();
 
+const signed = vi.fn(async (_m: string, path: string, _sent: SignedWrite) => 'proof ' + path);
 let own: PersonalCalendar[] = [], current = async (c: PersonalCalendar) => c, mailCell: string | undefined;
 function start(view: (item: object, date?: string) => EventInfo = (item) => event(item as PersonalItem)) {
-  const session = { lifetime, mailCell, guard: vi.fn(async () => {}), writeProof: vi.fn(async (_m: string, path: string) => 'proof ' + path), guestRequest: request } as unknown as CalendarSession;
+  const session = { lifetime, mailCell, guard: vi.fn(async () => {}), writeProof: signed, guestRequest: request } as unknown as CalendarSession;
   return guestsData(session, {
     own: () => own, current: (c) => current(c), sync: async () => ({ token: '', items: new Map(items.map((i) => [i.name, i])) }),
     item: async (ev) => ({ c: mine, item: items.find((i) => i.wire.uid === ev.uid)! }),
@@ -78,6 +79,7 @@ it('sends a new event and its messages in one signed request, first-use pins bef
   expect(vi.mocked(postSteps).mock.calls[0][1]).toEqual([{ path: '/pins' }]);
   expect(puts()).toEqual([{ path: `/api/e2ee/v1/calendars/cal%2F1/objects/${item.uid}.ics/guests`, method: 'PUT', body: 'BYTES',
     headers: { 'Content-Type': 'application/json', 'If-None-Match': '*', 'X-Ky-Device-Proof': `proof /api/e2ee/v1/calendars/cal/1/objects/${item.uid}.ics/guests` } }]);
+  expect(signed.mock.lastCall?.[2]).toEqual({ body: 'BYTES', ifNoneMatch: '*' }); // the proof covers what is sent
 });
 
 it('takes what became of earlier messages into a change, and names the version it was made from', async () => {
@@ -86,6 +88,7 @@ it('takes what became of earlier messages into a change, and names the version i
   expect(calls[0]).toMatchObject({ path: '/api/e2ee/v1/outbox/states', body: '{"message_ids":["m1"]}' }); // m2 arrived long ago
   expect(request.mock.calls[0][3]).toMatchObject({ Cancel: true, Failed: ['m1'], Delivered: [], ExpectPartsVersion: 7 });
   expect(puts()[0].headers['If-Match']).toBe('"4"');
+  expect(signed.mock.lastCall?.[2]).toEqual({ body: puts()[0].body, ifMatch: '"4"' });
 });
 
 it('repeats a request whose answer was lost byte for byte, also when the user tries again', async () => {
@@ -121,6 +124,12 @@ it.each([
 ])('says what a refusal means and does not repeat it (%#)', async (answer, words) => {
   answers = [answer];
   await expect(start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] })).rejects.toThrow(words);
+  expect(puts()).toHaveLength(1);
+});
+
+it('asks for a reload at once when the page is from before an update', async () => {
+  answers = [new ReloadRequired()];
+  await expect(start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] })).rejects.toBeInstanceOf(ReloadRequired);
   expect(puts()).toHaveLength(1);
 });
 
@@ -225,7 +234,8 @@ it('files by itself what needs no decision and lists the rest', async () => {
   data.watch(seen);
   await data.refresh();
   expect(puts().map((c) => c.body)).toEqual(['FILED']);
-  expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/e2ee/v1/accounts/me/inbox/old']);
+  expect(calls.filter((c) => c.method === 'DELETE').map((c) => [c.path, c.headers?.['X-Ky-Device-Proof']]))
+    .toEqual([['/api/e2ee/v1/accounts/me/inbox/old', 'proof /api/e2ee/v1/accounts/me/inbox/old']]);
   expect(data.waiting().map((w) => [w.key, w.kind, w.trust, w.from?.account])).toEqual([
     ['inbox/new', 'invitation', 'new', undefined], ['inbox/broken', 'closed', undefined, undefined],
     ['inbox/mail', 'closed', undefined, undefined], // later, once the settings name the Krotri Mail cell
