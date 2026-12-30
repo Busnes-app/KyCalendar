@@ -9,8 +9,8 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// Every sign-in write, and every one a directory message makes, rechecks the binding inside its own transaction, after taking the
-// local-admins lock BindSignIn holds: a save that commits while the write waits for the lock
+// Every sign-in write, and every one a directory message makes, rechecks the binding inside its own
+// transaction, after taking the local-admins lock BindSignIn holds: a save that commits while the write waits for the lock
 // always wins. A recheck read before the lock would pass here and write under the old binding
 // (spec AC8; code review round 2, F2 and F3).
 func TestSignInWritesRecheckTheBindingUnderTheLock(t *testing.T) {

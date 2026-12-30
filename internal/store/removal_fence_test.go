@@ -78,7 +78,7 @@ func TestRemovalFence(t *testing.T) {
 }
 
 // The writes of a directory message leave an account alone that carries another binding than the message's,
-// also while that is still the stored one.
+// and every account once another binding is stored.
 func TestBoundToARow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,21 +94,26 @@ func TestBoundToARow(t *testing.T) {
 	if err := st.Users().CreateUser(ctx, &store.User{ID: "usr_ann", Username: "ann", Email: "ann@example.test", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "ann", SSOIssuer: other}); err != nil {
 		t.Fatal(err)
 	}
-	u, at := st.Users().BoundTo(issuer), store.DirectoryOrder{Revision: 5, Signed: time.Now(), Final: true}
-	for name, err := range map[string]error{
-		"EndSSOSignIns":         u.EndSSOSignIns(ctx, "usr_ann", time.Time{}),
-		"RevokeSSOUser":         u.RevokeSSOUser(ctx, "usr_ann", true),
-		"RevokeErasedSSOUser":   u.RevokeErasedSSOUser(ctx, "usr_ann"),
-		"EndSSOUser":            u.EndSSOUser(ctx, "usr_ann", at),
-		"PauseSSOUser":          u.PauseSSOUser(ctx, "usr_ann", at),
-		"ResumeSSOUser":         u.ResumeSSOUser(ctx, "usr_ann", at),
-		"UpdateKySignOnProfile": u.UpdateKySignOnProfile(ctx, "usr_ann", "Eve", "eve@example.test", 5),
-	} {
-		if !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("%s: %v, want ErrNotFound", name, err)
+	untouched := func(bound string, want error) {
+		t.Helper()
+		u, at := st.Users().BoundTo(bound), store.DirectoryOrder{Revision: 5, Signed: time.Now(), Final: true}
+		for name, err := range map[string]error{
+			"EndSSOSignIns":         u.EndSSOSignIns(ctx, "usr_ann", time.Time{}),
+			"RevokeSSOUser":         u.RevokeSSOUser(ctx, "usr_ann", true),
+			"RevokeErasedSSOUser":   u.RevokeErasedSSOUser(ctx, "usr_ann"),
+			"EndSSOUser":            u.EndSSOUser(ctx, "usr_ann", at),
+			"PauseSSOUser":          u.PauseSSOUser(ctx, "usr_ann", at),
+			"ResumeSSOUser":         u.ResumeSSOUser(ctx, "usr_ann", at),
+			"UpdateKySignOnProfile": u.UpdateKySignOnProfile(ctx, "usr_ann", "Eve", "eve@example.test", 5),
+		} {
+			if !errors.Is(err, want) {
+				t.Errorf("%s: %v, want %v", name, err, want)
+			}
+		}
+		if got, err := st.Users().GetUserByID(ctx, "usr_ann"); err != nil || got.Status != "active" || got.Username != "ann" || got.DisplayName != "" || got.Email != "ann@example.test" {
+			t.Errorf("the account: %+v %v", got, err)
 		}
 	}
-	if got, err := st.Users().GetUserByID(ctx, "usr_ann"); err != nil || got.Status != "active" || got.Username != "ann" || got.DisplayName != "" || got.Email != "ann@example.test" {
-		t.Errorf("the account: %+v %v", got, err)
-	}
+	untouched(issuer, store.ErrNotFound)
+	untouched(other, store.ErrBindingChanged) // the account's own, but no longer the stored one
 }
