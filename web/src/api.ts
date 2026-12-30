@@ -29,6 +29,12 @@ export async function secureFetch(input: RequestInfo | URL, init: RequestInit = 
 /** The sign-in is kept, but refused while the organisation isn't active or has the app off for the person. */
 export const ORG_NOT_ACTIVE = 'ky-calendar-org-not-active';
 
+/** Whether a key that had to go may still be in this browser (`detail`): the page says so until it is gone. */
+export const KEY_LEFT = 'ky-calendar-key-left';
+
+/** Whether this browser failed to store the newest record of a shared calendar (`detail`, grantMarks.ts). */
+export const GRANT_UNSAVED = 'ky-calendar-grant-unsaved';
+
 export async function orgNotActive(response: Response): Promise<boolean> {
   return response.status === 403 && (await response.clone().json().catch(() => null))?.code === 'org_not_active';
 }

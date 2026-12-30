@@ -284,6 +284,23 @@ describe('Sign-out', () => {
     expect(screen.queryByText(/Not signed out yet/)).toBeNull();
   });
 
+  it('says that the calendar key stayed in this browser after the sign-out too, until the person goes on', async () => {
+    signedInWithLogout(json(503, { code: 'unavailable' }), json(200, { logged_out: true }));
+    render(<App />);
+    const out = (await screen.findAllByRole('button', { name: 'Sign out' }))[0];
+    fireEvent(window, new CustomEvent('ky-calendar-key-left', { detail: true }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/couldn’t delete your calendar key.*clear this site’s data/);
+    fireEvent.click(out);
+    expect((await screen.findByText(/Not signed out yet/)).textContent).toContain('key couldn’t be deleted');
+    expect(screen.getAllByRole('alert')).toHaveLength(1); // they would lie on top of each other
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('heading', { name: 'Your calendar key may still be here' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/You’re signed out.*clear this site’s data/);
+    expect(screen.queryByLabelText('Password')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByLabelText('Password')).toBeTruthy();
+  });
+
   it('recovers a lost CSRF cookie with one /api/auth/me read and one retry', async () => {
     const calls = signedInWithLogout(json(403, { code: 'csrf_failed' }), json(200, { logged_out: true }));
     render(<App />);

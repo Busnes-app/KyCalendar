@@ -1012,13 +1012,72 @@ for (const [who, answer] of Object.entries({
   });
 }
 
-test('a kept key that cannot be deleted leaves the page unavailable, not at the sign-in', async ({ page, context }) => {
+// While refuses is set, this browser deletes no key.
+const refuseDeletes = () => {
+  const real = IDBObjectStore.prototype.delete;
+  window.refuses = true;
+  IDBObjectStore.prototype.delete = function (key) {
+    if (window.refuses) throw new DOMException('Full', 'QuotaExceededError');
+    return real.call(this, key);
+  };
+};
+const keyLeft = page => page.getByRole('heading', { name: 'Your calendar key may still be here' });
+
+test('a kept key that cannot be deleted is said before any sign-in starts, and is gone once a retry works', async ({ page, context }) => {
   await enrolledBrowserAccount(context, page);
-  await page.addInitScript(() => { IDBObjectStore.prototype.delete = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
+  await page.addInitScript(refuseDeletes);
   const keys = await opensAfterItsSignInEnded(page, signedOut);
-  await expect(page.getByText('temporarily unavailable')).toBeVisible();
-  expect(keys()).toEqual({ asked: 1, left: undefined });
+  await expect(keyLeft(page)).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('clear this site’s data');
+  await page.getByRole('button', { name: 'Try to delete it again' }).click();
+  await expect(page.getByRole('button', { name: 'Try to delete it again' })).toBeEnabled();
+  await expect(keyLeft(page)).toBeVisible();
+  expect(keys()).toEqual({ asked: 1, left: undefined }); // no sign-in was started
   expect(await keptKeys(page)).toBe(1);
+  await page.evaluate(() => { window.refuses = false; });
+  await page.getByRole('button', { name: 'Try to delete it again' }).click();
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  await expect(page.getByText('clear this site’s data')).toHaveCount(0);
+  expect(keys().left).toBe(0);
+});
+
+test('a sign-out that cannot delete the key says so afterwards, and signs in again only on request', async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  await page.addInitScript(refuseDeletes);
+  await page.goto('/');
+  await expect(shown(page).first()).toBeAttached();
+  await page.route('**/api/auth/logout', route => route.fulfill({ json: {} }));
+  let started = 0;
+  await page.route('**/api/sso/kysignon/login*', async route => {
+    started++;
+    await route.fulfill({ status: 503, json: {} });
+  });
+  await page.getByRole('button', { name: 'Sign out' }).filter({ visible: true }).click();
+  await expect(keyLeft(page)).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('clear this site’s data');
+  expect([started, await keptKeys(page)]).toEqual([0, 1]);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('clear this site’s data'); // it stays true
+  expect(started).toBe(1);
+});
+
+test("an administrator's sign-out deletes the key a member left in this browser", async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  await page.goto('/');
+  await expect(shown(page).first()).toBeAttached();
+  let ended = false;
+  await page.route('**/api/auth/me', route => route.fulfill({ json: ended ? { authenticated: false }
+    : { authenticated: true, user: { id: 'admin', username: 'admin', role: 'admin' } } }));
+  await page.route('**/api/auth/logout', route => { ended = true; return route.fulfill({ json: {} }); });
+  await page.route('**/api/sso/kysignon/login*', route => route.fulfill({ status: 503, json: {} }));
+  await page.reload();
+  const signOut = page.getByRole('button', { name: 'Sign out' }).filter({ visible: true });
+  await expect(signOut).toBeVisible();
+  expect(await keptKeys(page)).toBe(1);
+  await signOut.click();
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  expect(await keptKeys(page)).toBe(0);
 });
 
 for (const again of [false, true]) {

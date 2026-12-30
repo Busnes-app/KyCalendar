@@ -3,12 +3,12 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { pendingHandoffKey } from './calendarLogin';
 import { CalendarNotSetUp } from './calendarAccount';
-import { CalendarSession } from './calendarSession';
+import { CalendarSession, forgetKey } from './calendarSession';
 import { captureCalendarHandoff, unlockCalendar } from './calendarUnlock';
 import { encodeBytes, type CachedKek, type SeedRow } from './ky-ui/keyring';
 
 // The browser's store, which outlives a page.
-const kept = vi.hoisted(() => ({ kek: undefined as unknown, seeds: new Map<string, unknown>(), puts: 0 }));
+const kept = vi.hoisted(() => ({ kek: undefined as unknown, seeds: new Map<string, unknown>(), puts: 0, stuck: false }));
 const server = vi.hoisted(() => ({ setUp: async () => true }));
 vi.mock('./ky-ui/keyring', async importActual => ({
   ...await importActual<typeof import('./ky-ui/keyring')>(),
@@ -17,7 +17,7 @@ vi.mock('./ky-ui/keyring', async importActual => ({
     getSeed: async (pk: string) => kept.seeds.get(pk), deleteSeed: async (pk: string) => { kept.seeds.delete(pk); },
     purgeSeeds: async () => { kept.seeds.clear(); },
     putKek: async (row: CachedKek) => { kept.kek = row; kept.puts++; },
-    getKek: async () => kept.kek, deleteKek: async () => { kept.kek = undefined; },
+    getKek: async () => kept.kek, deleteKek: async () => { if (kept.stuck) throw new Error('storage_unavailable'); kept.kek = undefined; },
   }),
 }));
 vi.mock('./calendarWasm', () => ({
@@ -44,6 +44,7 @@ beforeEach(async () => {
   localStorage.clear();
   kept.kek = undefined;
   kept.puts = 0;
+  kept.stuck = false;
   exportOnly = true;
   server.setUp = async () => true;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(String(url).endsWith('/keyring-binding')
@@ -89,6 +90,22 @@ it('signing out of such an export tells the other tabs and leaves nothing either
   await returned();
   await session.revoke();
   expect(localStorage.getItem('ky-calendar-revocation-epoch')).toBe('5');
+});
+
+it.each([['with an unlocked calendar', true], ['without one', false]])('a sign-out %s says whether the key is gone, and never fails for it', async (_, unlocked) => {
+  exportOnly = false;
+  await returned();
+  const said: boolean[] = [];
+  const hear = (e: Event) => said.push((e as CustomEvent<boolean>).detail);
+  window.addEventListener('ky-calendar-key-left', hear);
+  const signOut = () => unlocked ? session.revoke() : forgetKey();
+  kept.stuck = true;
+  await signOut();
+  expect([said, kept.kek !== undefined, localStorage.getItem('ky-calendar-revocation-epoch') !== null]).toEqual([[true], true, unlocked]);
+  kept.stuck = false;
+  await signOut();
+  expect([said, kept.kek]).toEqual([[true, false], undefined]);
+  window.removeEventListener('ky-calendar-key-left', hear);
 });
 
 it.each([['nothing set up', async () => false], ['no answer', async () => { throw new Error('offline'); }]])('drops the sign-in\'s one-time seed at once with %s', async (_, setUp) => {

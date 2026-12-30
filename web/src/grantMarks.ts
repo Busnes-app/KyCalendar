@@ -1,3 +1,5 @@
+import { GRANT_UNSAVED } from './api';
+
 /** The newest grant record this browser saw of each shared calendar. A server could serve a calendar's grants
  * as they were before somebody's access ended, and every signature in them would hold: Wasm refuses grants
  * without the record remembered here. It stays after a sign-out, like the record itself.
@@ -6,6 +8,8 @@
 export interface GrantMark { sequence: number; hash: string }
 
 const seen = new Map<string, GrantMark>();
+// Calendars whose newest record this browser's store didn't take. They are stored again when they are read again.
+const unsaved = new Set<string>();
 const prefix = (calendar: string) => `ky-calendar-grant:${calendar}:`;
 let kept = true;
 
@@ -32,12 +36,22 @@ export const seenGrant = (calendar: string) => newest(calendar)?.hash ?? '';
 
 /** Remember a grant record that was verified here, or signed here and stored by the server. */
 export function sawGrant(calendar: string, { sequence, hash }: GrantMark) {
-  if (sequence <= (newest(calendar)?.sequence ?? 0)) return;
-  seen.set(calendar, { sequence, hash });
+  if (sequence > (newest(calendar)?.sequence ?? 0)) seen.set(calendar, { sequence, hash });
+  else if (!unsaved.has(calendar)) return;
   if (!kept) return;
+  const before = unsaved.size > 0;
+  if (save(calendar)) unsaved.delete(calendar);
+  else unsaved.add(calendar);
+  if (before !== unsaved.size > 0) window.dispatchEvent(new CustomEvent(GRANT_UNSAVED, { detail: !before }));
+}
+
+/** Whether this browser's store holds the newest record seen here, or a newer one. */
+function save(calendar: string) {
+  const { sequence, hash } = seen.get(calendar)!;
   try {
-    localStorage.setItem(prefix(calendar) + sequence, hash);
-    // Only what is older than a record that is stored goes, whichever tab wrote it.
-    for (const older of stored(calendar)) if (older.sequence < sequence) localStorage.removeItem(prefix(calendar) + older.sequence);
-  } catch { /* while the page is open */ }
+    if (!stored(calendar).some((there) => there.sequence >= sequence)) localStorage.setItem(prefix(calendar) + sequence, hash);
+  } catch { return false; } // full or blocked: remembered while the page is open
+  // Only what is older than a record that is stored goes, whichever tab wrote it.
+  for (const older of stored(calendar)) if (older.sequence < sequence) localStorage.removeItem(prefix(calendar) + older.sequence);
+  return true;
 }

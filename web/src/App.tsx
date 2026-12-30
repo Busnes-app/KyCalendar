@@ -8,6 +8,7 @@ import { driveOrigin } from './drivePicker';
 import { Dashboard } from './pages/Dashboard';
 import { Login, WebSSO } from './pages/Login';
 import { CalendarKeyScreen } from './pages/CalendarKeyScreen';
+import { KeyLeft } from './pages/KeyLeft';
 import { OrgStopped } from './pages/OrgStopped';
 import { useCalendarUnlock } from './useCalendarUnlock';
 import { ChangePassword } from './pages/ChangePassword';
@@ -28,7 +29,7 @@ import './ky-ui/navigation.css';
 import './ky-ui/shell.css';
 import './ky-ui/appearance.css';
 import './ky-ui/appearance-themes.css';
-import { ORG_NOT_ACTIVE, endServerSession, orgNotActive } from './api';
+import { GRANT_UNSAVED, KEY_LEFT, ORG_NOT_ACTIVE, endServerSession, orgNotActive } from './api';
 import { names, profile } from './brand';
 
 // FullCalendar is the bulk of the bundle; load it only for the calendar (same-origin chunk).
@@ -96,6 +97,21 @@ export const App: React.FC = () => {
     window.addEventListener(ORG_NOT_ACTIVE, stop);
     return () => window.removeEventListener(ORG_NOT_ACTIVE, stop);
   }, []);
+  // The key of a sign-in that is over could not be deleted: said on every screen until it is gone. The hosted sign-in
+  // page leaves for KyIdentity by itself, so it waits behind a page of its own until the person goes on.
+  const [keyLeft, setKeyLeft] = useState(false);
+  const [signInAnyway, setSignInAnyway] = useState(false);
+  const [grantUnsaved, setGrantUnsaved] = useState(false);
+  useEffect(() => {
+    const left = (e: Event) => setKeyLeft((e as CustomEvent<boolean>).detail);
+    const unsaved = (e: Event) => setGrantUnsaved((e as CustomEvent<boolean>).detail);
+    window.addEventListener(KEY_LEFT, left);
+    window.addEventListener(GRANT_UNSAVED, unsaved);
+    return () => {
+      window.removeEventListener(KEY_LEFT, left);
+      window.removeEventListener(GRANT_UNSAVED, unsaved);
+    };
+  }, []);
   const checkAuth = async (retry = false) => {
     if (retry) setRetrying(true);
     else setLoading(true);
@@ -120,7 +136,7 @@ export const App: React.FC = () => {
       }
       const a = authResp.ok ? await authResp.json() : { authenticated: false };
       // Only the server's own word ends it. A 403 org_not_active or a proxy's refusal says nothing about the sign-in.
-      if (__KY_HOSTED_WEB__ && kept && authResp.status === 200 && a.authenticated === false) await (await import('./calendarSession')).dropEndedKey(kept);
+      if (__KY_HOSTED_WEB__ && authResp.status === 200 && a.authenticated === false) setKeyLeft(await (await import('./calendarSession')).endedKeyLeft(kept));
       if (a.authenticated) {
         setUser(a.exportOnly === true ? { ...a.user, exportOnly: true, orgLeaving: a.orgLeaving === true } : a.user);
       } else if (!setResp?.ok) {
@@ -197,10 +213,17 @@ export const App: React.FC = () => {
   const shown = (screen: React.ReactNode) => (
     <>
       {screen}
-      {unfinished && (
+      {unfinished ? (
         <div className="alert alert-error sign-out-unfinished" role="alert">
           Not signed out yet: {names.calendar} can’t be reached right now.{' '}
+          {keyLeft && 'Your calendar key couldn’t be deleted from this browser either. '}
           <button type="button" onClick={() => void handleLogout()}>Try again</button>
+        </div>
+      ) : keyLeft && (
+        <div className="alert alert-error sign-out-unfinished" role="alert">
+          {names.calendar} couldn’t delete your calendar key from this browser. If other people use this computer, clear
+          this site’s data in your browser’s settings.{' '}
+          <button type="button" onClick={() => window.location.reload()}>Reload</button>
         </div>
       )}
     </>
@@ -216,7 +239,7 @@ export const App: React.FC = () => {
   }
 
   if (unavailable) {
-    return (
+    return shown(
       <main className="ky-auth auth-page">
         <div className="ky-auth-body">
           <div className="ky-auth-brand">
@@ -224,7 +247,7 @@ export const App: React.FC = () => {
             <h1>{names.calendar}</h1>
           </div>
           <div className="ky-auth-card" role="alert">
-            <p>{names.calendar} is temporarily unavailable. You have not been signed out; try again in a moment.</p>
+            <p>{names.calendar} is temporarily unavailable. {signedOut ? 'Try' : 'You have not been signed out; try'} again in a moment.</p>
             <button type="button" className="ky-auth-submit" onClick={() => { if (!retrying) void checkAuth(true); }} aria-disabled={retrying}>
               {retrying ? 'Trying…' : 'Try again'}
             </button>
@@ -235,12 +258,15 @@ export const App: React.FC = () => {
     );
   }
 
-  if (stopped) return <OrgStopped signIn={() => setStopped(false)} />;
+  if (stopped) return shown(<OrgStopped signIn={() => setStopped(false)} />);
 
   if (!user) {
     const hosted = settings?.sso_required === true;
     const failedSSO = location.pathname === '/login' && new URLSearchParams(location.search).get('sso_error') !== null;
-    if (hosted || failedSSO) return <WebSSO hosted={hosted} stepUp={signedOut} issuer={settings?.keyring_issuer} />;
+    if (keyLeft && !signInAnyway && !failedSSO) {
+      return <KeyLeft retrying={retrying} retry={() => void checkAuth(true)} signIn={() => setSignInAnyway(true)} />;
+    }
+    if (hosted || failedSSO) return shown(<WebSSO hosted={hosted} stepUp={signedOut} issuer={settings?.keyring_issuer} />);
     return (
       <Login
         appName={names.calendar}
@@ -308,6 +334,15 @@ export const App: React.FC = () => {
       />
 
       <main className="ky-content">
+        {sealed && grantUnsaved && (
+          <div className="zone-notice" role="alert">
+            <p>
+              This browser couldn’t store the newest security record of a calendar you share. After you close this page,
+              {' '}{names.calendar} may not notice if it is shown older sharing settings here. Free up storage space, or allow this site to
+              store data in your browser’s settings.
+            </p>
+          </div>
+        )}
         {sealed?.fresh && <Suspense fallback={null}><StoreKeyAgain session={sealed} issuer={settings?.keyring_issuer} /></Suspense>}
         {activeTab === 'calendar' && sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><HostedCalendarPage session={sealed} sidebarSlot={sidebarSlot} invitations={settings?.invitations === true && (settings.invitations_outside !== true || 'outside')} me={user.email ?? ''} mailCell={typeof settings?.mail_cell === 'string' ? settings.mail_cell : undefined} sharing={settings?.sharing === true} /></Suspense>}
         {activeTab === 'calendar' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><CalendarPage scheduling={settings?.scheduling === true} meetings={settings?.meetings === true && apps.some((a) => a.id === 'kymessage')} chat={settings?.meetings === true && apps.some((a) => a.id === 'kymessage-chat')} status={settings?.meetings === true} me={user.email ?? ''} drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
