@@ -25,7 +25,7 @@ import (
 
 // bookingWorld is a server with scheduling on and KyPost linked (sends recorded by fake), booking
 // pages allowed, and bob's booking type: 60 minutes, any hour of any day, one hour's notice.
-// The first offered slot must stay in the future while requests race across an hour boundary.
+// A held slot stays in the future when the hour turns before it is confirmed; see lasting for holding one.
 type bookingWorld struct {
 	srv   *api.Server
 	st    store.Store
@@ -139,6 +139,22 @@ func (v *visitor) page(t *testing.T, w *bookingWorld, slug string) pageView {
 	return p
 }
 
+// lasting leaves out the first slot a page offers. That one is offered only until the next full
+// hour, so a test that holds it fails when the hour turns between its two requests; every later
+// one is offered for at least an hour more. A test that needs any free slot takes it from here.
+func lasting(t *testing.T, slots []struct{ Start, End string }) []struct{ Start, End string } {
+	t.Helper()
+	if len(slots) < 2 {
+		t.Fatalf("%d slots offered, none that lasts past the next full hour", len(slots))
+	}
+	return slots[1:]
+}
+
+// offers reports whether the page still offers the slot at start.
+func (p pageView) offers(start string) bool {
+	return slices.ContainsFunc(p.Slots, func(s struct{ Start, End string }) bool { return s.Start == start })
+}
+
 func holdBody(start, email string) string {
 	return fmt.Sprintf(`{"start":%q,"name":"Carol Visitor","email":%q,"note":"About the order, line 1\nline 2"}`, start, email)
 }
@@ -180,7 +196,7 @@ func TestBookingFlowHoldConfirmInviteCancel(t *testing.T) {
 	if p.Host != "bob" || p.Title != "Intro call" || len(p.Slots) == 0 {
 		t.Fatalf("page %+v", p)
 	}
-	start := p.Slots[1].Start
+	start := lasting(t, p.Slots)[0].Start
 	// The hold is mailed from bob through KyPost; it carries the confirm link, nothing carol wrote.
 	if r := v.do(t, w.srv, "POST", "/api/book/"+w.slug+"/hold", holdBody(start, "Carol@Example.net")); r.Code != 202 {
 		t.Fatalf("hold: %d %s", r.Code, r.Body.String())
@@ -276,7 +292,7 @@ func TestBookingMemberCancelShowsCancelled(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
-	id, token := w.hold(t, v, v.page(t, w, w.slug).Slots[0].Start)
+	id, token := w.hold(t, v, lasting(t, v.page(t, w, w.slug).Slots)[0].Start)
 	if r := v.do(t, w.srv, "POST", "/api/book/confirm", linkJSON(id, token)); r.Code != 200 {
 		t.Fatalf("confirm: %d", r.Code)
 	}
@@ -303,7 +319,7 @@ func TestBookingRaces(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
-	slots := v.page(t, w, w.slug).Slots
+	slots := lasting(t, v.page(t, w, w.slug).Slots)
 	id, token := w.hold(t, v, slots[0].Start)
 	confirms := make(chan *httptest.ResponseRecorder, 8)
 	var wg sync.WaitGroup
@@ -366,7 +382,7 @@ func TestBookingConfirmRechecksFreeBusy(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
-	slot := v.page(t, w, w.slug).Slots[0]
+	slot := lasting(t, v.page(t, w, w.slug).Slots)[0]
 	id, token := w.hold(t, v, slot.Start)
 	s, _ := time.Parse(time.RFC3339, slot.Start)
 	body := fmt.Sprintf(`{"title":"Dentist","start":%q,"end":%q,"zone":"UTC"}`, s.Add(30*time.Minute).Format(time.RFC3339), s.Add(90*time.Minute).Format(time.RFC3339))
@@ -382,7 +398,7 @@ func TestBookingHoldExpires(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
-	slot := v.page(t, w, w.slug).Slots[0]
+	slot := lasting(t, v.page(t, w, w.slug).Slots)[0]
 	s, _ := time.Parse(time.RFC3339, slot.Start)
 	token := crypto.RandomHex(32)
 	now := time.Now()
@@ -392,8 +408,8 @@ func TestBookingHoldExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The expired hold no longer blocks the slot and cannot be confirmed.
-	if got := v.page(t, w, w.slug).Slots[0].Start; got != slot.Start {
-		t.Fatalf("an expired hold still blocks %s (first slot %s)", slot.Start, got)
+	if !v.page(t, w, w.slug).offers(slot.Start) {
+		t.Fatalf("an expired hold still blocks %s", slot.Start)
 	}
 	if r := v.do(t, w.srv, "POST", "/api/book/confirm/view", linkJSON(b.ID, token)); !strings.Contains(r.Body.String(), `"status":"expired"`) {
 		t.Fatalf("view of an expired hold: %d %s", r.Code, r.Body.String())
@@ -434,7 +450,7 @@ func TestBookingSwitchOffHidesEverything(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
-	id, token := w.hold(t, v, v.page(t, w, w.slug).Slots[0].Start)
+	id, token := w.hold(t, v, lasting(t, v.page(t, w, w.slug).Slots)[0].Start)
 	if r := call(t, w.srv, "PUT", "/api/admin/booking", `{"allowed":false}`, w.admin); r.Code != 200 || !audited(t, w.st, "admin.booking_pages") {
 		t.Fatalf("switch off: %d", r.Code)
 	}
@@ -484,7 +500,7 @@ func TestBookingPublicFormsRefuseForgedAndBadInput(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
-	slots := v.page(t, w, w.slug).Slots
+	slots := lasting(t, v.page(t, w, w.slug).Slots)
 	path := "/api/book/" + w.slug + "/hold"
 	// No CSRF token, a token from another browser, and a cross-site request are all refused.
 	bare := &visitor{ip: "198.51.100.200:1"}
@@ -557,7 +573,7 @@ func TestBookingLimits(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
-	slots := v.page(t, w, w.slug).Slots
+	slots := lasting(t, v.page(t, w, w.slug).Slots)
 	path := "/api/book/" + w.slug + "/hold"
 	// Two open holds per address, from any IP.
 	for i := 0; i < 2; i++ {
@@ -597,11 +613,11 @@ func TestBookingHoldDroppedWhenMailIsRefused(t *testing.T) {
 	defer refusing.Close()
 	api.SetKyPostClientForTest(w.srv, &kypost.Client{BaseURL: refusing.URL, Secret: kypostSecret, HTTP: refusing.Client()})
 	v := newVisitor()
-	start := v.page(t, w, w.slug).Slots[0].Start
+	start := lasting(t, v.page(t, w, w.slug).Slots)[0].Start
 	if r := v.do(t, w.srv, "POST", "/api/book/"+w.slug+"/hold", holdBody(start, "carol@example.net")); r.Code != 503 || codeOf(t, r.Body.Bytes()) != "mail_failed" {
 		t.Fatalf("hold with mail refused: %d %s", r.Code, r.Body.String())
 	}
-	if got := newVisitor().page(t, w, w.slug).Slots[0].Start; got != start {
+	if !newVisitor().page(t, w, w.slug).offers(start) {
 		t.Fatal("a hold whose mail failed still blocks the slot")
 	}
 }
@@ -657,7 +673,7 @@ func TestBookingRowForgetsTheVisitorOnceConfirmed(t *testing.T) {
 	t.Parallel()
 	w := newBookingWorld(t)
 	v := newVisitor()
-	id, token := w.hold(t, v, v.page(t, w, w.slug).Slots[0].Start)
+	id, token := w.hold(t, v, lasting(t, v.page(t, w, w.slug).Slots)[0].Start)
 	if r := v.do(t, w.srv, "POST", "/api/book/confirm", linkJSON(id, token)); r.Code != 200 {
 		t.Fatalf("confirm: %d", r.Code)
 	}

@@ -133,9 +133,8 @@ change offers "Review key change", which shows `ConfirmKeyChange` for each chang
   delete, which this layer does not do.
 - Renames have no version check: two renames at once, the last one wins.
 - In hosted mode, object `PUT`/`DELETE` and metadata `PUT` need the browser's device proof
-  (`X-Ky-Device-Proof`, the existing proof over method, path and session binding); the proof
-  does not sign the body or the precondition, so it does not vouch for the sealed bytes or the
-  name sent with it. Binding the body needs a new proof format (tracked follow-up).
+  (`X-Ky-Device-Proof`). The proof signs the whole request: method, path, query, preconditions
+  and body, with the session binding (#359).
 - A skeleton that does not lay out (a damaged record) is left out of the views rather than
   failing them; when none in the range lays out (a fault that is not one record's, such as the
   zone), the view shows an error instead of an empty calendar.

@@ -64,14 +64,15 @@ func newP6Booking(t *testing.T) *p6Booking {
 	}
 	b := &p6Booking{p6World: w, fake: fake, kypost: key, calID: api.CalendarIDForTest("cal_p6_book")}
 	b.ck1 = w.createFeedCalendar(w.alice, b.calID, "Bookings", "")
-	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/booking-types", map[string]any{
+	create := sentRequest{method: "POST", path: "/api/booking-types", body: jsonOf(t, map[string]any{
 		"enabled": true, "title": "Intro call", "duration_min": 60, "zone": "UTC", "notice_min": 60, "horizon_days": 3,
 		"windows": []map[string]any{
 			{"day": 0, "start": "00:00", "end": "24:00"}, {"day": 1, "start": "00:00", "end": "24:00"}, {"day": 2, "start": "00:00", "end": "24:00"},
 			{"day": 3, "start": "00:00", "end": "24:00"}, {"day": 4, "start": "00:00", "end": "24:00"}, {"day": 5, "start": "00:00", "end": "24:00"},
 			{"day": 6, "start": "00:00", "end": "24:00"}},
 		"calendar_id": b.calID,
-	}, nil)
+	})}
+	rec := create.send(w.alice, deviceProofHeader(t, w.alice.dev.DeviceSign, create.signed(w.alice)))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("booking type: %d %s", rec.Code, rec.Body.String())
 	}
@@ -214,7 +215,7 @@ func TestE2EEHostRemovesABooking(t *testing.T) {
 	for i, forgotten := range []bool{false, true} {
 		v := newVisitor()
 		p := b.page(v)
-		_, sec, id, confirm := b.hold(v, p, p.Slots[i].Start)
+		_, sec, id, confirm := b.hold(v, p, lasting(t, p.Slots)[i].Start)
 		if rec := b.visit(v, "POST", "/api/book/confirm", map[string]string{"id": id, "token": confirm}); rec.Code != http.StatusOK {
 			t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
 		}
@@ -254,12 +255,12 @@ func TestE2EEP6BookingSealedInBrowser(t *testing.T) {
 	}
 
 	// A plaintext hold is refused in hosted mode, before anything is stored.
-	if rec := b.visit(v, "POST", "/api/book/"+b.slug+"/hold", map[string]string{"start": p.Slots[0].Start, "name": p6Name,
+	if rec := b.visit(v, "POST", "/api/book/"+b.slug+"/hold", map[string]string{"start": lasting(t, p.Slots)[0].Start, "name": p6Name,
 		"email": "carol@example.net", "note": p6Note}); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("plaintext hold: %d %s", rec.Code, rec.Body.String())
 	}
 
-	h, sec, id, confirm := b.hold(v, p, p.Slots[0].Start)
+	h, sec, id, confirm := b.hold(v, p, lasting(t, p.Slots)[0].Start)
 	held := b.booking(id)
 	if held.UID != sec.UID || held.Name != "" || held.Note != "" || held.KeyVersion != 1 || held.ManageHash != clientbooking.AccessHash(sec.Token) {
 		t.Fatalf("hold row %+v", held)
@@ -316,7 +317,7 @@ func TestE2EEP6BookingSealedInBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	to2 := p.Slots[2].Start
+	to2 := lasting(t, p.Slots)[1].Start
 	if rec := b.visit(v, "POST", "/api/book/manage/reschedule", map[string]any{"id": sec.UID, "token": sec.Token, "start": to2}); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("reschedule without a sealed payload: %d %s", rec.Code, rec.Body.String())
 	}
@@ -367,7 +368,7 @@ func TestE2EEP6BookingConfirmAfterRotationKeepsHoldVersion(t *testing.T) {
 	}
 	v := newVisitor()
 	p := b.page(v)
-	h, sec, id, confirm := b.hold(v, p, p.Slots[0].Start)
+	h, sec, id, confirm := b.hold(v, p, lasting(t, p.Slots)[0].Start)
 
 	root := b.alice.fetchOrgRoot(b.dir)
 	gc := b.alice.fetchGrants(b.calID, b.alice.user.ID, root, nil, b.dir)
@@ -382,7 +383,7 @@ func TestE2EEP6BookingConfirmAfterRotationKeepsHoldVersion(t *testing.T) {
 	}
 
 	// A hold sealed to the old version after the rotation is refused: the page must reload.
-	late, _, err := clientbooking.Prepare(p.Seal, b.mailKey(), mustTime(t, p.Slots[1].Start), time.Hour, "dan@example.net", "Dan", "", time.Now())
+	late, _, err := clientbooking.Prepare(p.Seal, b.mailKey(), mustTime(t, lasting(t, p.Slots)[1].Start), time.Hour, "dan@example.net", "Dan", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,8 +424,9 @@ func mustTime(t *testing.T, s string) time.Time {
 }
 
 // While booking pages are off on a hosted server, no route of theirs stores anything: a page's
-// title, zone and hours are readable to the server, turned on or not. Only deleting works. The
-// routes come from the hosted list, so a new one has to be named here.
+// title, zone and hours are readable to the server, turned on or not. Only deleting works. A
+// member's own routes do nothing at all without the device's proof. The routes come from the hosted
+// list, so a new one has to be named here.
 func TestHostedBookingRoutesStoreNothingWhileOff(t *testing.T) {
 	b := newP6Booking(t)
 	var id string
@@ -456,6 +458,15 @@ func TestHostedBookingRoutesStoreNothingWhileOff(t *testing.T) {
 		"POST /api/book/confirm/view": link, "POST /api/book/confirm": link, "POST /api/book/manage": link,
 		"POST /api/book/manage/cancel": link, "POST /api/book/manage/reschedule": link,
 	}
+	// own sends a member's request without the proof, which stores nothing, and then with it.
+	own := func(r sentRequest) *httptest.ResponseRecorder {
+		t.Helper()
+		wantCode(t, r.method+" "+r.path+" without a proof", r.send(b.alice, ""), http.StatusForbidden, "verified_device_required")
+		if now := stored(); now != before {
+			t.Fatalf("%s %s without a proof: %s, was %s", r.method, r.path, now, before)
+		}
+		return r.send(b.alice, deviceProofHeader(t, b.alice.dev.DeviceSign, r.signed(b.alice)))
+	}
 	seen := 0
 	for route := range api.HostedRouteAllowlistForTest() {
 		method, path, _ := strings.Cut(route, " ")
@@ -471,7 +482,7 @@ func TestHostedBookingRoutesStoreNothingWhileOff(t *testing.T) {
 		path = strings.NewReplacer("{id}", id, "{slug}", b.slug).Replace(path)
 		var rec *httptest.ResponseRecorder
 		if strings.HasPrefix(path, "/api/booking-types") {
-			if rec = e2eeReq(t, b.srv, b.alice.sess, method, path, body, nil); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"off"`) {
+			if rec = own(sentRequest{method: method, path: path, body: jsonOf(t, body)}); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"off"`) {
 				t.Errorf("%s: %d %s, want 409 off", route, rec.Code, rec.Body)
 			}
 		} else if rec = b.visit(newVisitor(), method, path, body); rec.Code < 400 || rec.Code >= 500 {
@@ -484,7 +495,7 @@ func TestHostedBookingRoutesStoreNothingWhileOff(t *testing.T) {
 	if seen != len(bodies) {
 		t.Errorf("%d of %d routes are on the hosted list", seen, len(bodies))
 	}
-	if rec := e2eeReq(t, b.srv, b.alice.sess, "DELETE", "/api/booking-types/"+id, nil, nil); rec.Code != http.StatusNoContent {
+	if rec := own(sentRequest{method: "DELETE", path: "/api/booking-types/" + id}); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete while off: %d %s", rec.Code, rec.Body)
 	}
 }

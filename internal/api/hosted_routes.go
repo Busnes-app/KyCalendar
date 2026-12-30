@@ -92,6 +92,7 @@ var hostedRouteAllowlist = map[string]bool{
 	"GET /api/e2ee/v1/accounts/{userId}/chains/{kind}":       true,
 	"POST /api/e2ee/v1/accounts/me/chains/{kind}":            true,
 	"POST /api/e2ee/v1/accounts/me/reset":                    true,
+	phoneWriterPattern:                                       true,
 	"GET /api/e2ee/v1/accounts/me/slots":                     true,
 	"PUT /api/e2ee/v1/accounts/me/slots/{slotId}":            true,
 	"GET /api/e2ee/v1/accounts/me/previous-keys":             true,
@@ -117,13 +118,14 @@ var hostedRouteAllowlist = map[string]bool{
 // commit 27ae9e12 until P8 migrates the suite end-to-end harness to E2EE.
 func (s *Server) hosted() bool { return s.config.Tenancy.Multi }
 
-// Booking-page management and subscription writes use the same enrollment boundary
-// as sealed writes, after the everyday-session check.
-func (s *Server) requireEnrolledEveryday(h http.HandlerFunc) http.HandlerFunc {
-	return s.requireEveryday(func(w http.ResponseWriter, r *http.Request) {
-		if s.checkHostedEnrollment(w, r, sessionUser(r.Context())) {
-			h(w, r)
+// requireSignedEveryday is for the hosted writes outside the sealed API that change a member's calendars
+// or booking pages: the device proof every sealed write needs, and no administrator.
+func (s *Server) requireSignedEveryday(h http.HandlerFunc) http.HandlerFunc {
+	return s.requireE2EE(false, func(w http.ResponseWriter, r *http.Request) {
+		if s.refuseAdmin(w, sessionUser(r.Context())) {
+			return
 		}
+		h(w, r)
 	})
 }
 
@@ -185,10 +187,10 @@ func (s *Server) hostedRoutes() {
 	s.handleHosted("GET /api/freebusy", s.requireEveryday(s.handleFreeBusy))
 
 	s.handleHosted("GET /api/booking-types", s.requireEveryday(s.handleListBookingTypes))
-	s.handleHosted("POST /api/booking-types", s.requireEnrolledEveryday(s.handleCreateBookingType))
-	s.handleHosted("PUT /api/booking-types/{id}", s.requireEnrolledEveryday(s.handleUpdateBookingType))
-	s.handleHosted("POST /api/booking-types/{id}/rotate", s.requireEnrolledEveryday(s.handleRotateBookingType))
-	s.handleHosted("DELETE /api/booking-types/{id}", s.requireEnrolledEveryday(s.handleDeleteBookingType))
+	s.handleHosted("POST /api/booking-types", s.requireSignedEveryday(s.handleCreateBookingType))
+	s.handleHosted("PUT /api/booking-types/{id}", s.requireSignedEveryday(s.handleUpdateBookingType))
+	s.handleHosted("POST /api/booking-types/{id}/rotate", s.requireSignedEveryday(s.handleRotateBookingType))
+	s.handleHosted("DELETE /api/booking-types/{id}", s.requireSignedEveryday(s.handleDeleteBookingType))
 	s.handleHosted("GET /api/book/{slug}", http.HandlerFunc(s.handleBookingPage))
 	s.handleHosted("POST /api/book/{slug}/hold", http.HandlerFunc(s.handleBookingHold))
 	s.handleHosted("POST /api/book/confirm/view", http.HandlerFunc(s.handleBookingConfirmView))
@@ -201,10 +203,10 @@ func (s *Server) hostedRoutes() {
 	s.handleHosted("POST /api/itip/respond", http.HandlerFunc(s.handleITIPRespond))
 	s.handleHosted("POST /api/kypost/out-of-office", http.HandlerFunc(s.handleKyPostOutOfOffice))
 	s.handleHosted("POST /api/kypost/inbox-key", http.HandlerFunc(s.handleKyPostInboxKey))
-	s.handleHosted("POST /api/subscriptions", s.requireEnrolledEveryday(s.handleCreateSubscription))
-	s.handleHosted("PATCH /api/subscriptions/{id}", s.requireEnrolledEveryday(s.handlePatchSubscription))
-	s.handleHosted("DELETE /api/subscriptions/{id}", s.requireEnrolledEveryday(s.handleDeleteSubscription))
-	s.handleHosted("POST /api/calendars/{id}/refresh", s.requireEnrolledEveryday(s.handleRefreshSubscription))
+	s.handleHosted("POST /api/subscriptions", s.requireSignedEveryday(s.handleCreateSubscription))
+	s.handleHosted("PATCH /api/subscriptions/{id}", s.requireSignedEveryday(s.handlePatchSubscription))
+	s.handleHosted("DELETE /api/subscriptions/{id}", s.requireSignedEveryday(s.handleDeleteSubscription))
+	s.handleHosted("POST /api/calendars/{id}/refresh", s.requireSignedEveryday(s.handleRefreshSubscription))
 
 	s.handleHosted(enrollWebPattern, s.requireE2EE(false, s.handleEnrollWebAccount))
 	s.registerE2EERoutes(s.handleHosted)

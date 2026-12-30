@@ -27,6 +27,9 @@ func TestHostedBookingPruneHasSeparateSchedule(t *testing.T) {
 		if raised, there := periods["restore-mark"]; there != multi || there && raised != store.RestoreMarkInterval {
 			t.Errorf("multi=%t: restore-mark = %v (present: %t)", multi, raised, there)
 		}
+		if every, there := periods["erased"]; there != multi || there && every != api.OrgsInterval {
+			t.Errorf("multi=%t: erased = %v (present: %t)", multi, every, there)
+		}
 		booking, separate := periods["booking-prune"]
 		if separate != multi || (separate && booking != time.Minute) || periods["subscriptions"] != time.Minute {
 			t.Errorf("multi=%t: subscriptions = %v, booking-prune = %v (present: %t)", multi, periods["subscriptions"], booking, separate)

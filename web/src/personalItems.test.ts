@@ -37,6 +37,7 @@ it('retries a lost create response with the same target and create-only precondi
     expect(path).toBe('/api/e2ee/v1/calendars/personal/objects/id-1.ics');
     expect(init.headers.get('If-None-Match')).toBe('*');
     expect(init.body).not.toContain(draft.title);
+    expect(session.writeProof).toHaveBeenCalledWith('PUT', path, { body: init.body, ifNoneMatch: '*' });
   }
 });
 
@@ -65,6 +66,9 @@ it('updates and deletes only the object as it was read', async () => {
   expect(JSON.parse(put.body)).toEqual({ skeleton: 'S', sealed: 'AQI=', expect_parts_version: 3 });
   expect([delPath, del.method, del.headers.get('If-Match')])
     .toEqual(['/api/e2ee/v1/calendars/personal/objects/a%20b.ics?expect_parts_version=3', 'DELETE', '"e1"']);
+  // Each proof covers the rest of the request exactly as it is sent.
+  expect(vi.mocked(session.writeProof).mock.calls.map((c) => c[2])).toEqual([
+    { body: put.body, ifMatch: '"e1"' }, { query: 'expect_parts_version=3', ifMatch: '"e1"' }]);
   // The proofs sign the decoded path the server verifies, one per method.
   expect([put.headers.get('X-Ky-Device-Proof'), del.headers.get('X-Ky-Device-Proof')])
     .toEqual(['proof PUT /api/e2ee/v1/calendars/personal/objects/a b.ics', 'proof DELETE /api/e2ee/v1/calendars/personal/objects/a b.ics']);

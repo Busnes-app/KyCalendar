@@ -16,6 +16,9 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
+// objectHTTP is the S3 client's transport; nil is the library's default. Tests set it.
+var objectHTTP *http.Client
+
 // RestoreMarks keeps the restore marks (store.RestoreMarks) in a multi-tenant install's bucket, each an
 // object of its own, "<app>/cells/<storage cell>/platform/restore/<id>/<mark>". The highest counts:
 // storage may carry out a write long after its sender gave up, and a later mark must stand then.

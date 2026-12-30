@@ -41,7 +41,7 @@ func SuiteGroupDisplayName(id string) string { return "suite-group:" + id }
 func (g *groupStore) reconcileSuiteGroup(ctx context.Context, org OrgID, scope SCIMScope, sg SuiteGroup) (SuiteGroupChange, error) {
 	var ch SuiteGroupChange
 	q := g.store.rebind
-	tx, err := g.store.lockedTx(ctx, "group-names")
+	tx, err := g.store.lockedTx(ctx, "group-names", orgLockKey(org)) // the second for markGroupMemberRemovedTx
 	if err != nil {
 		return ch, err
 	}

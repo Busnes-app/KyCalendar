@@ -447,8 +447,23 @@ func TestCalendarWithADueKeyIsReadOnly(t *testing.T) {
 	if _, err := sealPersonalMetadata([][]byte{own, []byte("Renamed")}); err == nil {
 		t.Fatal("sealed a name under a key somebody without access holds")
 	}
-	if out := invokeAccount(t, shareCalendar, o.request(cal, "dave", "reader")); out["error"] == nil {
-		t.Fatalf("gave a due key to somebody new: %v", out)
+	// Somebody new gets no due key: sharing replaces it before it wraps anything for them.
+	out2 := invokeAccount(t, shareCalendar, o.request(cal, "dave", "reader"))
+	if out2["error"] != nil {
+		t.Fatalf("sharing with a due key: %v", out2)
+	}
+	var reasons []string
+	for _, st := range steps(t, out2) {
+		var body struct{ Record []byte }
+		if err := json.Unmarshal([]byte(st.Body), &body); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := contentkey.DecodeRecord(body.Record); err == nil && r.Type == contentkey.TypeChain {
+			reasons = append(reasons, string(r.Field("reason")))
+		}
+	}
+	if len(reasons) < 2 || reasons[0] != "rotate" {
+		t.Fatalf("key records of a share with a due key: %v", reasons)
 	}
 
 	bob.who.unlock(t)

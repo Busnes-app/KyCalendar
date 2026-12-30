@@ -209,8 +209,11 @@ func (in KeyChainIn) judge(g *graph, n *cnode, ps [][32]byte, states map[[32]byt
 		if !in.Authority.served(st.named) {
 			return kState{}, false, fmt.Errorf("%w: named authority head never served", ErrGap)
 		}
-	} else if in.Scope == "group" || (reason != "create" && in.Authority != nil && len(in.Authority.Accepted) > 0) {
-		// Only a calendar with no grant record yet (an unshared personal calendar) names none.
+	} else if in.Scope == "group" || ((reason == "share" || reason == "handover") && in.Authority != nil && len(in.Authority.Accepted) > 0) {
+		// Before its first grant a personal calendar's records name none: record #1, and a new key its
+		// owner made meanwhile. The chains don't say which came first, so such a record stays valid once
+		// there are grants. It gives nobody anything: authority takes it from the owner alone, covers
+		// with nobody but the owner as holder, and none follows a record that names a head (ErrForward).
 		return kState{}, false, fmt.Errorf("%w: a key-version record names its authority head", ErrChain)
 	}
 	for _, p := range ps {
@@ -417,9 +420,10 @@ func (in KeyChainIn) covers(st kState) bool {
 
 // versionDue computes the chain-level EE9(2) rotation due triggers for headVer: untrusted
 // version, Rule 2 record, handover record, any non-pending holder no longer covered by the
-// authority's current head, or any signer of a record carrying headVer no longer authorised
-// at the latest grants and rosters. Adding a new member to the authority does NOT make a clean
-// version due (allowing a share instead of a rotation).
+// authority's current head, anyone the authority removed since the version was made (removedSince), or
+// any signer of a record carrying headVer no longer authorised at the latest grants and rosters. Adding
+// a new member to the authority does NOT make a clean version due (allowing a share instead of a
+// rotation).
 func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]byte]bool) bool {
 	if kc.Untrusted[headVer] {
 		return true
@@ -456,7 +460,11 @@ func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]b
 		if r.FieldInt("version") != headVer {
 			continue
 		}
-		if rule2Rec[h] || string(r.Field("reason")) == "handover" {
+		reason := string(r.Field("reason"))
+		if reason != "share" && reason != "handover" && in.removedSince(r) {
+			return true
+		}
+		if rule2Rec[h] || reason == "handover" {
 			return true
 		}
 		for _, he := range holderEntries(r) {
@@ -479,6 +487,38 @@ func (in KeyChainIn) versionDue(kc *KeyChain, headVer uint64, rule2Rec map[[32]b
 		}
 		if !in.signerAuthorizedAtHead(r, auth) {
 			return true
+		}
+	}
+	return false
+}
+
+// removedSince reports whether a grant or roster record that isn't at or before the head made names
+// took somebody out, or gave a group's member another bundle, made being the record that made a key version.
+// They may hold that version although no record served here says so: a share can be missing from what was
+// served. Letting them in again changes nothing about that, since they may have replaced the account key it
+// was sealed to meanwhile, as a member with another bundle may have.
+func (in KeyChainIn) removedSince(made Record) bool {
+	c := in.Authority
+	if c == nil {
+		return false
+	}
+	named := made.Field("grant head hash")
+	if in.Scope == "group" {
+		named = made.Field("roster head hash")
+	}
+	for h := range c.Accepted {
+		if len(named) == 32 && c.descends(h, [32]byte(named)) {
+			continue
+		}
+		for _, parent := range c.g.nodes[h].parents {
+			for _, p := range c.acceptedAncestors(parent) {
+				for k, old := range c.states[p].m {
+					now, ok := c.states[h].m[k]
+					if !ok || in.Scope == "group" && fields(now, 2)[0] != fields(old, 2)[0] {
+						return true
+					}
+				}
+			}
 		}
 	}
 	return false

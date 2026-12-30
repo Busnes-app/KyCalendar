@@ -30,6 +30,12 @@ func (r Role) CanRead() bool   { return r >= Reader }
 func (r Role) CanWrite() bool  { return r >= Editor }
 func (r Role) CanManage() bool { return r >= Manager }
 
+// CanSealName is whether r may set c's sealed name: a personal calendar's name is its owner's word
+// alone, a group's calendar has no owner, so its managers name it.
+func CanSealName(c *store.Calendar, r Role) bool {
+	return r == Owner || (c.OwnerKind == "group" && r.CanManage())
+}
+
 // CanEditEvents is whether r may create, change or delete events in c. A subscribed calendar
 // mirrors its link and an archived suite group's calendar is kept read-only, so nobody edits
 // their events; the store refuses such writes as well.

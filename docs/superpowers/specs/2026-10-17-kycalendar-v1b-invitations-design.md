@@ -307,4 +307,5 @@ Not in the early-November 2026 release. Rough estimates:
 | KyMessages | meeting rooms, guest waiting room, starting with the Element spike | ~2–3 weeks |
 
 On top of that comes the real-device gate, which only an operator can run. The flag stays off
-until the KyPost transport has landed.
+until the KyPost transport has landed. The device gate is for self-hosted servers: hosted offers no
+CalDAV, so it does not apply there (decided 30 Dec 2026).

@@ -47,9 +47,9 @@ describe('TaskDialog', () => {
     expect(document.querySelector('img')).toBeNull();
   });
 
-  it('says that a task is from somebody whose access had ended, not that the list is read-only', () => {
+  it('says that a task may be from somebody whose access had ended, not that the list is read-only', () => {
     render(<TaskDialog task={{ ...task, editable: false, origin: { booked: false, room: false, ended: true } }} lists={lists} defaultList="cal_t" subtasks={[]} onClose={vi.fn()} onChanged={vi.fn()} />);
-    expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual(["Written by somebody whose access had ended. You can't change it here."]);
+    expect(screen.getAllByRole('note').map((n) => n.textContent)).toEqual(["Saved with a key that people whose access had ended may still have. The app can't tell who wrote it. You can't change it here."]);
   });
 
   it('says that a list waits for its new encryption key', () => {

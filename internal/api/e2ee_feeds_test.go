@@ -39,6 +39,7 @@ type p6Feed struct {
 	status int
 	etag   string
 	hits   int
+	body   string // served whole instead of the two events, when set
 	served func() // runs while a fetch is being answered
 }
 
@@ -65,6 +66,10 @@ func (f *p6Feed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", f.etag)
+	if f.body != "" {
+		_, _ = io.WriteString(w, f.body)
+		return
+	}
 	_, _ = fmt.Fprintf(w, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outside//EN\r\n"+
 		"BEGIN:VEVENT\r\nUID:feed-1@outside\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\n"+
 		"SUMMARY:%[1]s one\r\nDESCRIPTION:%[1]s notes\r\nLOCATION:%[1]s room\r\nEND:VEVENT\r\n"+
@@ -179,7 +184,7 @@ func (w *p6World) createFeedCalendar(c *p4Client, calID, name, desc string) *con
 
 func (w *p6World) subscribe(c *p4Client, body map[string]any) *httptest.ResponseRecorder {
 	w.t.Helper()
-	return e2eeReq(w.t, w.srv, c.sess, "POST", "/api/subscriptions", body, nil)
+	return e2eeReq(w.t, w.srv, c.sess, "POST", "/api/subscriptions", body, c.proof("POST", "/api/subscriptions"))
 }
 
 type p6Object struct {
@@ -373,8 +378,9 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": calID, "url": w.link}); rec.Code != http.StatusNotFound {
 		t.Errorf("subscribing twice: %d, want 404", rec.Code)
 	}
-	if rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+calID, map[string]any{"url": w.link, "name": "x"}, nil); rec.Code != http.StatusBadRequest {
-		t.Errorf("PATCH with a name: %d, want 400", rec.Code)
+	for _, field := range []string{"name", "description"} {
+		rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+calID, map[string]any{"url": w.link, field: "x"}, w.alice.proof("PATCH", "/api/subscriptions/"+calID))
+		wantCode(t, "PATCH with a "+field, rec, http.StatusBadRequest, "plaintext_refused")
 	}
 
 	// The name opens for the owner; it is nowhere in the database.
@@ -653,12 +659,17 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 		w.feed.served = nil
 		back()
 	}
-	body := func(do func(), s string) *onRead { return &onRead{strings.NewReader(s), do} }
+	// Signed over the text itself, so the stop comes when the server reads the body and not before.
+	send := func(do func(), method, path, s string) *httptest.ResponseRecorder {
+		t.Helper()
+		proof := deviceProofHeader(t, w.alice.dev.DeviceSign, sentRequest{method: method, path: path, body: s}.signed(w.alice))
+		return e2eeReq(t, w.srv, w.alice.sess, method, path, &onRead{strings.NewReader(s), do}, map[string]string{api.HeaderDeviceProof: proof})
+	}
 
 	for _, c := range stops {
 		before := w.feed.hits
 		w.feed.served = c.feed
-		rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/subscriptions", body(c.body, `{"calendar_id":"`+id+`","url":"`+w.link+`"}`), nil)
+		rec := send(c.body, "POST", "/api/subscriptions", `{"calendar_id":"`+id+`","url":"`+w.link+`"}`)
 		check("subscribe, "+c.when, rec, before, c.fetches, c.want, c.code)
 		if sub, err := cals.GetSubscription(w.ctx, id); !errors.Is(err, store.ErrNotFound) || len(w.objects(id)) != 0 {
 			t.Errorf("subscribe, %s: %+v %v with %d objects are left", c.when, sub, err, len(w.objects(id)))
@@ -698,7 +709,7 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	for _, c := range stops {
 		before := w.feed.hits
 		w.feed.served = c.feed
-		rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, body(c.body, `{"url":"`+w.link+`2"}`), nil)
+		rec := send(c.body, "PATCH", "/api/subscriptions/"+id, `{"url":"`+w.link+`2"}`)
 		check("new link, "+c.when, rec, before, c.fetches, c.want, c.code)
 		unchanged("new link, " + c.when)
 	}
@@ -706,7 +717,7 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	w.feed.set("MARKER-FEED-BRAVO", http.StatusInternalServerError)
 	before := w.feed.hits
 	w.feed.served = pause
-	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/calendars/"+id+"/refresh", nil, nil)
+	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/calendars/"+id+"/refresh", nil, w.alice.proof("POST", "/api/calendars/"+id+"/refresh"))
 	check("refresh", rec, before, 1, http.StatusForbidden, "org_not_active")
 	if was.CheckedAt = nil; true { // the refresh claims its minute before the fetch
 		sub, err := cals.GetSubscription(w.ctx, id)
@@ -735,8 +746,8 @@ type stopAfterEventsCalendars struct {
 	stop func()
 }
 
-func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context, id string, objs []*store.CalendarObject, lim store.OwnerLimits, worker store.WorkerWrap, mark string) error {
-	err := c.CalendarStore.ReplaceSealedSubscription(ctx, id, objs, lim, worker, mark)
+func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context, owner, id string, objs []*store.CalendarObject, lim store.OwnerLimits, worker store.WorkerWrap, mark string) error {
+	err := c.CalendarStore.ReplaceSealedSubscription(ctx, owner, id, objs, lim, worker, mark)
 	c.stop()
 	return err
 }
@@ -761,7 +772,7 @@ func TestAStopBeforeANewLinkIsStoredBringsTheOldOneBack(t *testing.T) {
 	}})
 	api.SetFeedClientForTest(w.srv, w.client)
 	w.feed.set("MARKER-FEED-NEW", http.StatusOK) // the same content would write nothing
-	rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, strings.NewReader(`{"url":"`+w.link+`2"}`), nil)
+	rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, strings.NewReader(`{"url":"`+w.link+`2"}`), w.alice.proof("PATCH", "/api/subscriptions/"+id))
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "org_not_active") {
 		t.Errorf("new link: %d %s, want 403 org_not_active", rec.Code, rec.Body)
 	}
@@ -881,6 +892,104 @@ func TestE2EEP6FeedRefreshSealedBackoff(t *testing.T) {
 		t.Errorf("after success: failures=%d error=%q next in %v", sub.Failures, sub.Error, gap)
 	}
 	w.noMarker("MARKER-FEED-ALPHA", "MARKER-FEED-BRAVO", "MARKER-FEED-CHARLIE", "MARKER-FEED-DELTA", secret)
+}
+
+// zoneFeed is a small feed that is stored large: its one time zone, about zone bytes of dates, is copied
+// into each of the events.
+func zoneFeed(events, zone int) string {
+	var b strings.Builder
+	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outside//EN\r\nBEGIN:VTIMEZONE\r\nTZID:Outside\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nRDATE:19700201T000000")
+	for i := 0; i*16 < zone; i++ { // one long line: many short ones are slow to parse
+		fmt.Fprintf(&b, ",%04d%02d01T000000", 1971+i/12, 1+i%12)
+	}
+	b.WriteString("\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n")
+	for i := range events {
+		fmt.Fprintf(&b, "BEGIN:VEVENT\r\nUID:big-%d@outside\r\nDTSTAMP:20261201T000000Z\r\nDTSTART;TZID=Outside:20261215T090000\r\nDTEND;TZID=Outside:20261215T100000\r\nSUMMARY:Big\r\nEND:VEVENT\r\n", i)
+	}
+	b.WriteString("END:VCALENDAR\r\n")
+	return b.String()
+}
+
+// A feed that would be stored larger than one calendar may be is refused as too large, never as full
+// storage: at the subscribe, at a new link and at a refresh. The earlier events and link stay.
+func TestAnOutsideCalendarTooLargeToStore(t *testing.T) {
+	w := newP6World(t)
+	const zone = 200 << 10
+	serve := func(body string) {
+		w.feed.mu.Lock()
+		defer w.feed.mu.Unlock()
+		w.feed.body = body
+		w.feed.etag = fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(body)))
+	}
+	tooLarge := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `"the calendar is too large"`) {
+			t.Fatalf("%d %s, want 422 too large", rec.Code, rec.Body.String())
+		}
+	}
+	size := func(id string) (n int64) {
+		for _, o := range w.objects(id) {
+			n += int64(len(o.Data) + len(o.Sealed))
+		}
+		return n
+	}
+	below, above := zoneFeed(110, zone), zoneFeed(130, zone)
+
+	calID := api.CalendarIDForTest("cal_p6_large")
+	ck := w.createFeedCalendar(w.alice, calID, "Feed", "")
+	serve(above)
+	tooLarge(w.subscribe(w.alice, map[string]any{"calendar_id": calID, "url": w.link}))
+	if _, err := w.st.Calendars().GetSubscription(w.ctx, calID); !errors.Is(err, store.ErrNotFound) || len(w.objects(calID)) != 0 {
+		t.Fatalf("a refused subscribe left something: %v, %d objects", err, len(w.objects(calID)))
+	}
+	serve(below)
+	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": calID, "url": w.link}); rec.Code != http.StatusCreated {
+		t.Fatalf("below the limit: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := size(calID); n > store.MaxSealedSubscription || n < 40<<20 {
+		t.Fatalf("the feed below the limit is stored as %d bytes", n)
+	}
+	serve("")
+	if sub := w.refresh(calID); sub.Error != "" {
+		t.Fatal(sub.Error)
+	}
+	first := w.objects(calID)
+	old, err := w.st.Calendars().GetSubscription(w.ctx, calID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unchanged := func(what string) {
+		t.Helper()
+		now := w.objects(calID)
+		if len(now) != len(first) || len(now) == 0 {
+			t.Fatalf("%s: %d objects, want %d", what, len(now), len(first))
+		}
+		for name, o := range now {
+			if !bytes.Equal(o.Sealed, first[name].Sealed) {
+				t.Errorf("%s changed %s", what, name)
+			}
+			if ics, err := w.open(w.alice, calID, name, ck); err != nil || !strings.Contains(ics, "MARKER-FEED-ALPHA") {
+				t.Errorf("%s: opening %s: %v", what, name, err)
+			}
+		}
+		sub, err := w.st.Calendars().GetSubscription(w.ctx, calID)
+		if err != nil || sub.URLSealed != old.URLSealed || sub.FeedMark != old.FeedMark || !sub.RefreshedAt.Equal(*old.RefreshedAt) {
+			t.Errorf("%s: subscription %+v %v, want %+v", what, sub, err, old)
+		}
+	}
+
+	serve(above)
+	if sub := w.refresh(calID); sub.Error != "the calendar is too large" || sub.Failures != 1 {
+		t.Fatalf("refresh: %q after %d failures", sub.Error, sub.Failures)
+	}
+	unchanged("the refresh")
+	link := "/api/subscriptions/" + calID
+	tooLarge(e2eeReq(t, w.srv, w.alice.sess, "PATCH", link, map[string]any{"url": w.link + "&new=1"}, w.alice.proof("PATCH", link)))
+	unchanged("the new link")
+	serve(below)
+	if sub := w.refresh(calID); sub.Error != "" || sub.Failures != 0 || len(w.objects(calID)) != 110 {
+		t.Fatalf("a smaller version: %q, %d objects", sub.Error, len(w.objects(calID)))
+	}
 }
 
 // Read-only covers content only: the owner shares the subscribed calendar with Bob, removes Bob
@@ -1202,7 +1311,7 @@ func TestE2EEUnsubscribe(t *testing.T) {
 	}
 	del := func(c *p4Client, id string) int {
 		t.Helper()
-		return e2eeReq(t, w.srv, c.sess, "DELETE", "/api/subscriptions/"+id, nil, nil).Code
+		return e2eeReq(t, w.srv, c.sess, "DELETE", "/api/subscriptions/"+id, nil, c.proof("DELETE", "/api/subscriptions/"+id)).Code
 	}
 	rows := func() (n int) {
 		t.Helper()

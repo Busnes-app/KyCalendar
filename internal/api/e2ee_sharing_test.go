@@ -505,7 +505,8 @@ func (c *p4Client) postGroupPlan(gid string, plan *contentkey.ChainPlan) *http.R
 	return e2eeReq(c.env.t, c.env.srv, c.sess, "POST", path, body, c.proof("POST", path)).Result()
 }
 
-func (c *p4Client) postCalPlan(calID string, plan *contentkey.ChainPlan) *http.Response {
+// postCalPlan uploads plan, with the calendar's name sealed under the key it brings when one is given.
+func (c *p4Client) postCalPlan(calID string, plan *contentkey.ChainPlan, name ...byte) *http.Response {
 	path := "/api/e2ee/v1/calendars/" + calID + "/chains/calendar"
 	body := map[string]any{"record": plan.Record.Encode()}
 	if plan.CalendarKey != nil {
@@ -513,6 +514,9 @@ func (c *p4Client) postCalPlan(calID string, plan *contentkey.ChainPlan) *http.R
 			"version":    plan.Record.FieldInt("version"),
 			"public_key": plan.CalendarKey.PublicKey(),
 		}
+	}
+	if len(name) > 0 {
+		body["sealed_metadata"] = name
 	}
 	var acctWraps, grpWraps []map[string]any
 	for _, w := range plan.Wraps {

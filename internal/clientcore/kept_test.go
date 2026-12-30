@@ -181,9 +181,23 @@ func (p *person) rotated(row CollectionSnapshot, tablet *hybridsig.PrivateKey) C
 		p.t.Fatalf("%d wraps", len(plan.Wraps))
 	}
 	row.Chain = append(slices.Clone(row.Chain), plan.Record.Encode())
+	row.Metadata = must(c.Under(plan.CalendarKey))(p.t)
 	row.Older = append(slices.Clone(row.Older), WrapSnapshot{row.WrapRecord, row.WrappedSeed})
 	row.WrapRecord, row.WrappedSeed = plan.Wraps[0].Record.Encode(), plan.Wraps[0].Ciphertext
 	return row
+}
+
+// entry is an entry its holder sealed under row's newest key.
+func (p *person) entry(row CollectionSnapshot) PersonalItem {
+	p.t.Helper()
+	a := p.unlock()
+	s := &sealed{t: p.t, a: a, c: must(a.OpenCollection(row))(p.t), wk: must(contentkey.NewWorkerKey())(p.t)}
+	skel, b, err := skeleton.SplitV2([]byte(visit), skeleton.Holder)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	s.skel, s.base = string(skel), must(skeleton.EncodeBase(b, 0))(p.t)
+	return s.item(s.holder(contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1}, s.base))
 }
 
 // shared is row after its owner granted bob the calendar and gave them its key. The key stays the same.
@@ -251,7 +265,7 @@ func headOf(t *testing.T, floor []byte, id string) [32]byte {
 }
 
 // After a restart the kept keys read what the account reads: every version, a booking and a room's
-// link under worker keys, and where an entry comes from. Nothing opened so may be written.
+// link under worker keys, and where an entry comes from.
 func TestKeptKeysReadTheSame(t *testing.T) {
 	p := newPerson(t)
 	first := p.unlock()
@@ -292,7 +306,7 @@ func TestKeptKeysReadTheSame(t *testing.T) {
 	if name, err := c.Name(); err != nil || name != "Calendar" {
 		t.Errorf("name %q %v", name, err)
 	}
-	if c.Writable() || c.Owner != "alice" {
+	if !c.Writable() || c.Owner != "alice" {
 		t.Errorf("writable %v, owner %q", c.Writable(), c.Owner)
 	}
 	if name, err := p.opens(k, p.tasks).Name(); err != nil || name != "Tasks" {
@@ -382,9 +396,40 @@ func TestKeptFloorHoldsTheAccount(t *testing.T) {
 	}
 }
 
+// A name and a subscription's mark count only under the newest key, although the older one still opens;
+// the calendar opens without them, and its owner names it again.
+func TestNameUnderAReplacedKey(t *testing.T) {
+	p := newPerson(t)
+	a := p.unlock()
+	c := must(a.OpenCollection(p.calendar))(t)
+	old := must(c.Key.SealCalendarMeta(p.org, "Old", FeedMarker))(t)
+	p.calendar.Metadata = old
+	if c = must(a.OpenCollection(p.calendar))(t); must(c.Name())(t) != "Old" || !c.Feed() {
+		t.Fatal("the name and mark don't count under the newest key")
+	}
+	before := p.entry(p.calendar)
+	row := p.rotated(p.calendar, nil)
+	if c = must(a.OpenCollection(row))(t); must(c.Name())(t) != "Old" || !c.Feed() {
+		t.Fatal("a key change lost the name or the mark")
+	}
+	row.Metadata = old
+	c = must(a.OpenCollection(row))(t)
+	if _, _, err := c.Metadata(); !errors.Is(err, ErrDoubted) || must(c.Name())(t) != "" || c.Feed() {
+		t.Fatalf("under a replaced key: %v, feed %v", err, c.Feed())
+	}
+	if _, err := c.ReadItem(before); err != nil {
+		t.Fatalf("an entry under it: %v", err)
+	}
+	row.Metadata = must(c.Rename("New"))(t)
+	if c = must(a.OpenCollection(row))(t); must(c.Name())(t) != "New" || c.Feed() {
+		t.Fatal("the calendar can't be named again")
+	}
+}
+
 // A kept key opens only the calendar and version it was made for.
 func TestKeptKeysMustMatchTheChain(t *testing.T) {
 	p := newPerson(t)
+	before := p.entry(p.calendar)
 	p.calendar = p.rotated(p.calendar, nil)
 	k := p.keep(nil, p.calendar, p.tasks)
 	for name, change := range map[string]func(keptKeys){
@@ -414,8 +459,11 @@ func TestKeptKeysMustMatchTheChain(t *testing.T) {
 	keys := must(decodeKeys(bytes.Clone(k.Keys)))(t)
 	delete(keys["personal-alice"], 1)
 	c := p.opens(p.restart(&Kept{Keys: must(keys.encode())(t), Floor: k.Floor}), p.calendar)
-	if _, err := c.Name(); !errors.Is(err, contentkey.ErrOpen) {
-		t.Errorf("name under a key that wasn't kept: %v", err)
+	if _, err := c.ReadItem(before); !errors.Is(err, contentkey.ErrOpen) {
+		t.Errorf("an entry under a key that wasn't kept: %v", err)
+	}
+	if name, err := c.Name(); err != nil || name != "Calendar" {
+		t.Errorf("name %q %v", name, err)
 	}
 	// Records under the name of another calendar, or changed ones.
 	opened := p.restart(k)
@@ -798,6 +846,7 @@ func TestKeptDoubt(t *testing.T) {
 	p := newPerson(t)
 	created := lastOf(t, p.calendar.Chain).Hash()
 	tablet := p.tablet()
+	before := p.entry(p.calendar)
 	p.calendar = p.rotated(p.calendar, tablet)
 	k := p.keep(nil, p.calendar)
 	doubted := func(k *Kept, row CollectionSnapshot) map[uint64]bool {
@@ -846,8 +895,8 @@ func TestKeptDoubt(t *testing.T) {
 	keys = must(decodeKeys(bytes.Clone(k.Keys)))(t)
 	delete(keys["personal-alice"], 1)
 	row.Older = nil
-	if _, err := p.opens(p.restart(&Kept{Keys: must(keys.encode())(t), Floor: k.Floor}), row).Name(); !errors.Is(err, contentkey.ErrOpen) {
-		t.Errorf("a name without its key: %v", err)
+	if _, err := p.opens(p.restart(&Kept{Keys: must(keys.encode())(t), Floor: k.Floor}), row).ReadItem(before); !errors.Is(err, contentkey.ErrOpen) {
+		t.Errorf("an entry without its key: %v", err)
 	}
 
 	p.loseTablet(created)

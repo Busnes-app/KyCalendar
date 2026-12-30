@@ -278,8 +278,8 @@ func TestOlderWrapsOnlyAdd(t *testing.T) {
 	if v, err := c.ReadItem(f.Event); err != nil || v["title"] != "Dentist" || len(c.keys) != 1 || c.Due {
 		t.Fatalf("%v %v, %d keys, due %v", v, err, len(c.keys), c.Due)
 	}
-	// For its name nothing is opened but wraps of the version that is sealed under.
-	if named := row.ForName(); len(named.Older) != 3 || len(row.Older) != 4 {
+	// Its name counts under the newest key alone, so nothing else is opened for it.
+	if named := row.ForName(); len(named.Older) != 0 || len(row.Older) != 4 {
 		t.Fatalf("%d of %d older wraps for the name", len(named.Older), len(row.Older))
 	}
 	key := c.Key

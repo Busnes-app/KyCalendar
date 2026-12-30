@@ -245,8 +245,11 @@ func prepareStart(ctx context.Context, cfg *config.Config, st store.Store) error
 		log.Printf("[BACKUP] removed %d snapshot scratch directories a stopped process left", n)
 	}
 	// A key this server cannot prove refuses every backup run; it is said at startup too.
-	if err := backup.SyncRecoveryKey(ctx, cfg, st); err != nil {
-		log.Printf("[BACKUP] recovery key: %s", recoveryclient.AuditSafe(err.Error()))
+	// Multi-tenant: there are no backup runs, and a stored key counts for nothing.
+	if !ten.Multi {
+		if err := backup.SyncRecoveryKey(ctx, cfg, st); err != nil {
+			log.Printf("[BACKUP] recovery key: %s", recoveryclient.AuditSafe(err.Error()))
+		}
 	}
 	return nil
 }
@@ -475,6 +478,7 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 	}
 	if cfg.Tenancy.Multi {
 		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings},
+			worker.Job{Name: "erased", Every: api.OrgsInterval, AtStart: true, Run: srv.SyncErased},
 			worker.Job{Name: "restore-mark", Every: store.RestoreMarkInterval, Run: func(ctx context.Context) {
 				if err := st.RaiseRestoreMark(ctx); err != nil {
 					log.Printf("the restore mark was not raised: %s", store.LogText(err))
@@ -515,8 +519,12 @@ func prune(ctx context.Context, st store.Store) {
 // whether a run is due (after the lock, so a server that waited never runs a stale due run),
 // then runs it. ok is false when no RunConfig can be built: a deployment key that cannot seal
 // is a configuration fault, not a run that might succeed next minute, and retrying would log
-// and audit a failure every tick forever.
+// and audit a failure every tick forever. A multi-tenant server has no such job at all, even
+// with a pairing and a schedule stored (backup.Refused).
 func backupJob(cfg *config.Config, st store.Store, client recoveryclient.Depositor, tick time.Duration) (worker.Job, bool) {
+	if cfg.Tenancy.Multi {
+		return worker.Job{}, false
+	}
 	rc, err := backup.RunConfig(cfg, appversion.String())
 	if err != nil {
 		log.Printf("[BACKUP] scheduler disabled: %v", err)
@@ -720,7 +728,7 @@ func runBackupDrill(args []string) bool {
 
 // openForBackup opens a one-shot backup command's configuration and store and loads the stored
 // installer setup, as runServer does, so a managed install's capsules and drills carry its
-// installer credentials.
+// installer credentials. On a multi-tenant server it ends the command (backup.Refused).
 func openForBackup(ctx context.Context) (*config.Config, store.Store) {
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
@@ -729,6 +737,10 @@ func openForBackup(ctx context.Context) (*config.Config, store.Store) {
 	st, err := store.Open(ctx, cfg.Database)
 	if err != nil {
 		log.Fatalf("DB error: %v", err)
+	}
+	if err := backup.Refused(ctx, cfg, st); err != nil {
+		st.Close()
+		log.Fatal(err)
 	}
 	if err := loadInstallerConfiguration(ctx, cfg, st); err != nil {
 		log.Fatalf("Installer configuration unavailable: %v", err)

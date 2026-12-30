@@ -787,7 +787,7 @@ func TestExportOrgSealedDeletedGroupHandover(t *testing.T) {
 	}))
 	meta, err := c1.CalendarKey.SealCalendarMeta(string(org), "Handover Team", "")
 	must(err)
-	must(st.E2EE().UpdateSealedCalendarMetadata(ctx, org, calID, meta))
+	must(st.E2EE().UpdateSealedCalendarMetadata(ctx, org, calID, meta, nil))
 
 	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:ev-ho\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261216T090000Z\r\nDTEND:20261216T100000Z\r\nSUMMARY:Deleted group handover secret\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	sk, base, err := skeleton.SplitV2([]byte(raw), skeleton.Holder)
@@ -1538,7 +1538,7 @@ func TestExportOrgSharedCalendarMultiMemberCompatibilityRoundTrip(t *testing.T) 
 	}))
 	meta, err := c1.CalendarKey.SealCalendarMeta(string(org), "Shared Compat Calendar", "")
 	must(err)
-	must(st.E2EE().UpdateSealedCalendarMetadata(ctx, org, calID, meta))
+	must(st.E2EE().UpdateSealedCalendarMetadata(ctx, org, calID, meta, nil))
 
 	// Store 4 objects of ~4 KiB each (~16 KiB single-member copy) so 2 holders require ~32 KiB
 	// decoded output and ~52+ KiB merge working set.

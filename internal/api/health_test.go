@@ -86,6 +86,19 @@ func TestHealthBackupFailureIsDegradedWithoutDetail(t *testing.T) {
 	}
 }
 
+// A multi-tenant server makes no backups of its own, so a stored schedule and a stored failure say nothing.
+func TestHealthIgnoresStoredBackupsWhenMultiTenant(t *testing.T) {
+	t.Parallel()
+	srv, st, _ := newHostedTestServer(t)
+	ctx := context.Background()
+	if err := recoveryclient.SetInterval(backup.Settings(ctx, st.Settings()), 3600); err != nil {
+		t.Fatal(err)
+	}
+	api.RecordLastRun(ctx, st.Settings(), "failure", errors.New("dial tcp 10.9.8.7: refused"))
+	_, body, _ := getHealth(t, srv, http.MethodGet)
+	wantCheck(t, body, "backup", "ok", "")
+}
+
 func TestHealthBackupFailureIgnoredWhenScheduleOff(t *testing.T) {
 	t.Parallel()
 	srv, st, _ := setupTestServer(t)
