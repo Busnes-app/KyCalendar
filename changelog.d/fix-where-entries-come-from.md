@@ -1,8 +1,8 @@
 Fixed
 
 - Hosted calendars: the event and task windows and the export's *Overview* page say when an entry was booked by
-  a visitor and by whom, when the server added its video link, and when it was written by somebody whose access
-  had ended. Such text is shown without characters that change its reading direction. A booking that holds more
+  a visitor and by whom, when the server added its video link, and when it was saved with a key that people
+  whose access had ended may still have. Such text is shown without characters that change its reading direction. A booking that holds more
   than a booking page makes, such as a repetition, an alarm or an attachment, stays closed.
 - When a calendar's encryption key changes while its entries are read or exported, the browser reads the keys once
   more before it shows or lists an entry as one that can't be opened.

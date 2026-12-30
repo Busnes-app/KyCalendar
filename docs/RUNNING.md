@@ -250,6 +250,32 @@ or throughput claim is made. The design follows ky_server_base pull request #121
   doesn't start with it), KyPost is linked and serves calendar mail of version 2, and the release you run
   pins KyPost's sending key. To go back, set `plan` or `off`; messages that KyPost has are still followed to
   their end.
+- `KYCALENDAR_SHARING=true` lets members of a multi-tenant server share their own calendars:
+  [Sharing calendars](#sharing-calendars-on-a-multi-tenant-server).
+
+### Sharing calendars on a multi-tenant server
+
+`KYCALENDAR_SHARING` is `false` by default. While it is, the browser doesn't offer to share a calendar and the
+server refuses new shares and more access.
+
+**Before you switch it on**, every server must run a version whose browser app can share calendars and stop it
+again (this one or a newer one). Earlier versions know the setting too, but
+
+- they take encrypted parts of an entry that a newer one refuses, and a newer one keeps those as they are;
+- they refuse the new key a calendar gets when somebody's access ends, so the calendar stays view only until it is
+  loaded from a newer server.
+
+So, in this order:
+
+1. [Stop every old server](#stop-every-old-server-first), start the new version everywhere with the switch off.
+2. Change `KYCALENDAR_SHARING` to `true` as a [shared setting](#shared-and-per-host-settings): stop every server,
+   change it on all of them, record it once, start them.
+3. Members see *Share* beside their own calendars after the next load of the page. Calendar apps that are older than
+   this version may keep a calendar closed once its key was changed. They erase nothing, and open it after an update.
+
+**The way back** is the switch: set it to `false` the same way. Nobody new gets access and nobody gets more. Calendars
+that are shared stay shared; their owners still see with whom, and can lower or stop it. Turning the switch off ends no share by
+itself. Don't go back to an earlier version while calendars are shared: it doesn't have the checks above.
 
 ### Stop every old server first
 
@@ -303,7 +329,7 @@ never their values. A different encryption key is reported alone and is never ac
 
 - **Shared:** `KY_APP_URL`, `KY_APP_NAME`, `KY_ENV`, `KY_SESSION_SECRET`, the encryption key,
   `KY_COOKIE_SECURE`, `KY_COOKIE_DOMAIN`, `KY_RATE_LIMIT_EXEMPT_NETWORKS`, the CAPTCHA settings,
-  SCIM, `KY_SSO_ENABLED`, `KY_KYSIGNON_*`, the SAML settings, `KYCALENDAR_SCHEDULING`, `KYCALENDAR_INVITATIONS`, the KyPost
+  SCIM, `KY_SSO_ENABLED`, `KY_KYSIGNON_*`, the SAML settings, `KYCALENDAR_SCHEDULING`, `KYCALENDAR_INVITATIONS`, `KYCALENDAR_SHARING`, the KyPost
   and KyMessages URL, secret-file contents and allow-private switches, `KYCALENDAR_BACKUP_DEPOSIT_INTERVAL`,
   `KYCALENDAR_BACKUP_ALLOW_PRIVATE_RECOVERY`, every `KY_CALENDAR_MAX_*` cap.
 - **Per host:** `KY_HOST`, `KY_PORT`, `KY_DATA_DIR`, `KY_DB_DSN`, the pool sizes,

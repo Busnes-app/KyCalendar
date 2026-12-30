@@ -1176,10 +1176,17 @@ func (e *e2eeStore) queueResetPendingSharesTx(ctx context.Context, tx *sql.Tx, u
 }
 
 func (e *e2eeStore) UserAccountGrants(ctx context.Context, org OrgID, userID string) ([]CalendarAccountGrant, error) {
-	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+	return e.userAccountGrants(ctx, e.store.db, org, userID)
+}
+
+func (e *e2eeStore) userAccountGrants(ctx context.Context, db interface {
+	queryer
+	rowQuerier
+}, org OrgID, userID string) ([]CalendarAccountGrant, error) {
+	if err := e.checkUserOrg(ctx, db, org, userID); err != nil {
 		return nil, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT g.calendar_id, g.user_id, g.role
+	rows, err := db.QueryContext(ctx, e.q(`SELECT g.calendar_id, g.user_id, g.role
 FROM calendar_account_grants g JOIN calendars c ON c.id = g.calendar_id
 WHERE g.user_id = ? AND c.org_id = ? ORDER BY g.calendar_id`), userID, org)
 	if err != nil {

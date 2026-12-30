@@ -484,6 +484,11 @@ Run again with the same name it says "Already fenced" as long as no server has u
 devices and keys that were removed, and deleted events are there again; later changes are missing. Tell the
 organizations the time of the backup, so that they check their devices and whom they share with.
 
+A browser that saw a shared calendar's access change after the backup keeps that calendar closed: the restored
+records are older than what it knows. This is on purpose, since a server could otherwise bring an ended share
+back. Nothing is erased. Once the owner knows that the restore is the reason, each person clears the site data of
+KyCalendar in that browser and signs in again; the owner then stops the shares that had been stopped before.
+
 **The restore mark.** Every four minutes, and at each start, a server writes a higher number into the database
 and then to `<prefix>/cells/<cell>/platform/restore/` in the object storage. A database whose number is below
 the one in the object storage was restored: a server refuses to start on it, and one that runs stops at its

@@ -343,7 +343,21 @@ with an older one as closed. **Limits:** all of this lasts as long as the page i
 loaded anew takes the key version, the entries and the contact chains it is served, as far as the signed chains
 and the account's pins allow; it can't compare them with what an earlier page saw. A shared calendar that is missing from one listing
 and back in the next is read as by a new page. A calendar restored from a backup under an older key opens again after
-a reload.
+a reload, unless its grant records are older too.
+
+**The newest grant record (`clientcore.ServedGrants`)** is the one thing the web client keeps beyond the page. Per
+calendar it stores the sequence and hash of the newest grant record it verified, or signed and the server stored,
+in the browser's `localStorage`, each record as an item of its own so that no tab replaces a newer one with an
+older one; it stays there after a sign-out. Served grants that don't contain that record are
+older ones, from before somebody's access was lowered or ended: the calendar stays closed, and nothing is signed or
+sealed for it. The record counts, too, when the calendar doesn't open, for example because it ends this account's own
+access (`clientcore.ServedHead`; only people whose identity the account confirmed count as its signers). A calendar
+opened before the record was seen is read again before anything more is sealed in it. A browser that never saw the newer record, or whose storage was cleared, can't tell. An export-only
+sign-in keeps the mark in the page's memory only.
+
+**Who wrote an entry isn't proven.** Everybody a calendar is shared with holds its key, readers too, and an entry carries no
+signature of its writer. The server takes changes only from those who may edit, and decides that in the transaction of the write; the client
+can't check that it did. The settings page of the web client says so beside the safety number.
 
 **Worker parts from the server (EE15, P6):** a hosted feed refresh seals each fetched version
 under one fresh worker key per run, wrapped to the newest calendar key version: one base per

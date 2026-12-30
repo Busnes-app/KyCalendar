@@ -29,18 +29,18 @@ let lifetime: AbortController, request: ReturnType<typeof vi.fn>;
 const puts = () => calls.filter((c) => c.method === 'PUT');
 const changed = vi.fn(), readAgain = vi.fn();
 
-let own: PersonalCalendar[] = [], mailCell: string | undefined;
+let own: PersonalCalendar[] = [], current = async (c: PersonalCalendar) => c, mailCell: string | undefined;
 function start(view: (item: object, date?: string) => EventInfo = (item) => event(item as PersonalItem)) {
   const session = { lifetime, mailCell, guard: vi.fn(async () => {}), writeProof: vi.fn(async (_m: string, path: string) => 'proof ' + path), guestRequest: request } as unknown as CalendarSession;
   return guestsData(session, {
-    own: () => own, sync: async () => ({ token: '', items: new Map(items.map((i) => [i.name, i])) }),
+    own: () => own, current: (c) => current(c), sync: async () => ({ token: '', items: new Map(items.map((i) => [i.name, i])) }),
     item: async (ev) => ({ c: mine, item: items.find((i) => i.wire.uid === ev.uid)! }),
     fields: (b) => ({ fields: b.title }), view: (_c, item, date) => view(item, date), conflict: () => new Error('changed meanwhile'), readAgain, changed,
   }, 0);
 }
 
 beforeEach(() => {
-  own = [mine]; mailCell = undefined; calls = []; items = []; mailed = []; inbox = []; answers = [];
+  own = [mine]; current = async (c) => c; mailCell = undefined; calls = []; items = []; mailed = []; inbox = []; answers = [];
   lifetime = new AbortController();
   request = vi.fn(async (): Promise<object> => ({ body: '{"the":"bytes"}', steps: [] }));
   vi.mocked(secureFetch).mockImplementation(async (path, init = {}) => {
@@ -55,6 +55,18 @@ beforeEach(() => {
   });
 });
 afterEach(() => { lifetime.abort(); vi.clearAllMocks(); });
+
+it('makes a new event with guests in the calendar as it is once who has access to it changed', async () => {
+  const snapshot = { ...mine.snapshot, WrapRecord: 'new key' };
+  current = async (c) => ({ ...c, snapshot });
+  await start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] });
+  expect(JSON.stringify(request.mock.calls)).toContain('new key');
+  // Not read again: nothing is sealed.
+  request.mockClear();
+  current = async () => { throw new Error('access changed'); };
+  await expect(start().save(undefined, 'cal/1', { body, guests: ['bob@x.test'], notTold: [] })).rejects.toThrow('access changed');
+  expect(request).not.toHaveBeenCalled();
+});
 
 it('sends a new event and its messages in one signed request, first-use pins before it', async () => {
   request.mockResolvedValue({ body: 'BYTES', steps: [{ path: '/pins' }], notSetUp: ['cleo@x.test'] });

@@ -190,6 +190,8 @@ func (s *Server) writeE2EEStoreError(w http.ResponseWriter, err error) {
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "invite_limit"})
 	case errors.As(err, new(store.NotToldLimitError)):
 		s.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error(), "code": "not_told_limit"})
+	case errors.Is(err, store.ErrForbidden):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient calendar authority", "code": "forbidden"})
 	case errors.Is(err, store.ErrShareRefused):
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Key share refused", "code": "share_refused"})
 	case errors.Is(err, store.ErrSharingClosed):
@@ -436,7 +438,7 @@ func (s *Server) handleE2EEUpdateCalendarMetadata(w http.ResponseWriter, r *http
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Sealed metadata is required", "code": "plaintext_refused"})
 		return
 	}
-	if err := s.store.E2EE().UpdateSealedCalendarMetadata(r.Context(), org, cal.ID, req.SealedMetadata); err != nil {
+	if err := s.store.E2EE().UpdateSealedCalendarMetadata(r.Context(), org, cal.ID, req.SealedMetadata, writerCheck(user, cal, role, access.CanSealName)); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}
@@ -690,6 +692,7 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	obj.RefuseGuests = s.hosted()
+	obj.Writer = writerCheck(user, cal, role, access.CanEditEvents)
 	if req.Meeting != nil {
 		if obj.Component != ical.CompEvent {
 			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only an event takes a video meeting", "code": "meetings_off"})
@@ -775,7 +778,7 @@ func (s *Server) handleE2EEDeleteObject(w http.ResponseWriter, r *http.Request) 
 		}
 		expectVer = &v
 	}
-	if err := s.store.E2EE().DeleteSealedObject(r.Context(), org, cal.ID, name, ifMatch, expectVer); err != nil {
+	if err := s.store.E2EE().DeleteSealedObject(r.Context(), org, cal.ID, name, ifMatch, expectVer, writerCheck(user, cal, role, access.CanEditEvents)); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}

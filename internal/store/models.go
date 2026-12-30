@@ -219,6 +219,8 @@ type CalendarObject struct {
 	// RefuseGuests refuses the write (ErrEventHasGuests) when the new or the stored event is a
 	// meeting or the mark of one (itip.Shared): only PutGuestObject changes those.
 	RefuseGuests bool
+	// Writer, for a client's own write, decides again in the write's transaction (WriterCheck).
+	Writer *WriterCheck
 	// PreValidatedV2 is an optional transient parse cache produced before opening the DB
 	// transaction (NewPreValidatedV2) so sealV2ForWrite avoids re-parsing inside the write lock.
 	PreValidatedV2 *PreValidatedV2
