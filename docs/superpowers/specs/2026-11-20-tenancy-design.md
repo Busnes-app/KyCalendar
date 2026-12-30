@@ -544,9 +544,10 @@ state only to the account's own holder, as T owner answer 4 does.
     hosted mailboxes as aligned is unverified (open question 6).
 - **Free/busy** answers every address outside the caller's org like a stranger's (L5, L6), so
   it reveals nothing about another org's accounts, or whether an address is a customer.
-- **Scheduling switch**: until the device gate passes, launch deployments pin
-  `KYCALENDAR_SCHEDULING=false` (`AGENTS.md:323`). With scheduling off, nothing is delivered
-  internally or by mail, so nothing crosses orgs at all.
+- **Scheduling switch**: the device gate (real calendar apps over CalDAV) does not apply to hosted,
+  which offers no CalDAV, so it is no reason to keep `KYCALENDAR_SCHEDULING=false` there (decided
+  30 Dec 2026). It stays for self-hosted. With scheduling off, nothing is delivered internally or
+  by mail, so nothing crosses orgs at all.
 
 ### Public and subscription links
 
@@ -945,20 +946,46 @@ This phase preserves the existing first-report grace rule and the in-flight admi
 expiring (within two minutes), or partial grants and changed demand, but skips recently
 reconciled orgs whose demand was met. A newer org revision marks a refresh. The five-second
 path for marked and ambiguous reports is unchanged. A stable, unmarked org is reconciled at
-four minutes of snapshot age, so changes not marked on the write path (such as releasing a
-completed scheduling message's bytes) reach the next snapshot within five minutes under normal
+ten minutes of snapshot age, so changes not marked on the write path (such as releasing a
+completed scheduling message's bytes) reach the next snapshot within eleven minutes under normal
 operation. This may delay releasing unneeded storage to other apps; it does not extend a grant,
 change charge calculation, or relax admission. The reporter selects only customers in the
 configured cells and defers reports while restore erasures are pending.
 
-**Still unbuilt/unchecked:** failed-write demand signalling beyond the base requested headroom,
-reservation fairness, renewal refusal latency, backlog/batch scale and real suite recovery.
-These remain explicit startup/acceptance prerequisites; neither scheduled reporting nor early
-renewal proves hosted readiness. No claim of completed 4h
-or hosted rollout follows from the scheduled reporting integration. The
-methods remain behind the existing multi startup gate until those phases and phase 6 acceptance
-are complete. `TestStorage*` covers the local contract on both databases and two independent
-PostgreSQL replicas. Snapshot/copy preserve the new columns through existing catalog-driven code.
+**Demand after a refused save.** The refusal itself records nothing. An org whose grant is used up
+was marked by the save that passed half of it, so the five-second pass asks for more than the
+64 MiB at rest. An org that got only part of what it asked for is due in every minute pass until
+KyIdentity grants the whole amount. Either way the same save passes once there is room
+(`TestARefusedSaveAsksForMoreRoom`). Two full orgs saving at the same moment ask in one pass, and
+each gets the room of its own pool (`TestTwoOrgsAskingAtOnceGetTheirOwnRoom`).
+
+**Measured (29 Dec 2026).** Apple M5, PostgreSQL 18 on the same machine with `fsync` on, a
+KyIdentity double that answers at once. `TestStorageBacklogMeasure` and `TestStorageRefusalMeasure`
+(`internal/api/storage_measure_internal_test.go`) repeat it; both are skipped unless asked for.
+
+- *Backlog.* KyIdentity was away for two hours and every org is due. One full pass, in batches of
+  200, renews them all while one person keeps saving:
+
+  | Round trip to the database | 2,000 orgs | 10,000 orgs | Slowest save meanwhile |
+  |---|---|---|---|
+  | local | 0.2 s | 0.9 s | 38 ms |
+  | 0.4 ms more | 0.8 s | 3.5 s | 42 ms |
+  | 2.7 ms more | 3.3 s | 17 s | 205 ms |
+
+  Up to a minute passes before the pass starts, and KyIdentity's own time for each batch comes on
+  top. No save was refused.
+- *Renewal refused.* KyIdentity answers with no room. The answer applies at once. What the org can
+  still store is the flight reservation, at most 16 MiB: ten orgs writing as fast as they could used
+  it up within 0.35 s, and every further save got `507`. A quiet org is asked for its renewal within
+  eleven minutes (`storageReconcileAge` and one pass), so a decision at KyIdentity takes that long
+  to arrive, unless it comes with a new revision of the org.
+- *No answer at all.* Saves go on for 24 hours after the last answered report and then get `503`, to
+  the second.
+- Reading went on in both cases: all of about 5,800 reads were answered.
+
+Not covered here: KyIdentity's own time under such a backlog, and a recovery of the whole suite.
+`TestStorage*` covers the local contract on both databases and two independent PostgreSQL replicas.
+Snapshot/copy preserve the new columns through existing catalog-driven code.
 
 ## Downstream contract (T "Tokens and suite contracts"), KyCalendar's half
 
