@@ -600,7 +600,7 @@ func TestStorageReportEligibility(t *testing.T) {
 			{"initial or revoked", "pool_ceiling=NULL", regular},
 			{"approaching expiry", "pool_expires_at=" + now + "+90", regular},
 			{"expired", "pool_expires_at=" + now + "-1", regular},
-			{"not yet reconciling", "pool_sent_at=" + now + "-599", idle},
+			{"not yet reconciling", "pool_sent_at=" + now + "-590", idle}, // the clock runs on until the query
 			{"reconciliation", "pool_sent_at=" + now + "-600", regular},
 			{"clock moved back", "pool_sent_at=" + now + "+60", regular},
 			{"partial grant", "pool_ceiling=pool_ceiling-1", regular},
