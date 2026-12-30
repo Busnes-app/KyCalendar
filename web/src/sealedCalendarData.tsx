@@ -490,6 +490,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         </div>
       );
     }
+    if (c.ownerMoved) return <div className="kc-sub"><span role="status">Can't be opened: its owner set up Calendar with an address that isn't theirs now.</span></div>;
     const changed = c.changedMembers ?? [];
     if (changed.length === 0) return <div className="kc-sub"><span role="status">Can't be opened here right now. Nothing in it was changed.</span></div>;
     return (

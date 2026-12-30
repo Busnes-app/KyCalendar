@@ -105,6 +105,7 @@ function server(role: string, { during = () => {}, name = 'AQ==' as string | und
     if (path === '/api/e2ee/v1/calendars') return Response.json({ calendars: [{ id: 'cal', role, kind: 'personal', components: ['VEVENT'], sealed_metadata: name }] });
     if (path.endsWith('/wraps')) return Response.json({ calendar_wraps: keys ? [{ calendar_id: 'cal', version: 1, wrap_record: 'AQ==', wrapped_seed: 'AQ==' }] : [] });
     if (path.startsWith('/api/e2ee/v1/accounts/lookup')) return Response.json({ user_id: 'usr_ann' });
+    if (path === '/api/auth/me') return Response.json({ user: { email: 'me@example.test' } });
     if (path.includes('/chains/grant')) { asked.grants++; during(); }
     return Response.json({ records: [{ seq: 1, record: 'AQ==', sealed: 'AQ==', account_key_version: 1 }] });
   }));
@@ -168,7 +169,7 @@ it('takes the new record as seen once it is stored, and none the server refused'
   server('owner');
   const grant = (path: string, sequence: number) => ({ path, body: '{}', proof: 'p', grant: { calendar: 'cal', sequence, hash: hash(String(sequence)) } });
   const answer = async () => ({ steps: [grant('/stored', 2), grant('/refused', 3)], safetyNumber: '1' });
-  const s = { lifetime: new AbortController(), guard: async () => {}, shareRequest: answer, accessRequest: answer } as unknown as CalendarSession;
+  const s = { identity: { email: 'me@example.test' }, lifetime: new AbortController(), guard: async () => {}, shareRequest: answer, accessRequest: answer } as unknown as CalendarSession;
   const calendar = { id: 'cal', name: 'Work', components: ['VEVENT' as const], readOnly: false,
     snapshot: { ID: 'cal', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} } };
   await expect(a.shareCalendar(s, calendar, 'ann@example.test', 'reader')).rejects.toThrow('stopped');

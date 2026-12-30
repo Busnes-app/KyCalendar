@@ -1176,6 +1176,17 @@ func TestHostedSharingSwitch(t *testing.T) {
 		t.Fatalf("a new group while closed: %d %s", boot.Code, boot.Body)
 	}
 	w.env.cfg.Tenancy.Sharing = true
+	address := func(to string) {
+		t.Helper()
+		if _, err := w.raw().ExecContext(w.ctx, "UPDATE users SET email = '"+to+"' WHERE id = '"+w.alice.user.ID+"'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	address("alicia@example.com")
+	if boot := bootstrap(); boot.Code != http.StatusForbidden || !strings.Contains(boot.Body.String(), "address_changed") {
+		t.Fatalf("a new group with keys for another address: %d %s", boot.Code, boot.Body)
+	}
+	address(w.alice.user.Email)
 	if boot := bootstrap(); boot.Code != http.StatusCreated {
 		t.Fatalf("a new group while open: %d %s", boot.Code, boot.Body)
 	}

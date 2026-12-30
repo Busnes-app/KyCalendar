@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Busnes-app/ky-primitives/xwing"
 	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -219,5 +221,63 @@ func TestNoKeysWithoutAnAddress(t *testing.T) {
 		if address == "" && !errors.Is(err, store.ErrNoAddress) || address != "" && err != nil {
 			t.Fatalf("address %q: %v", address, err)
 		}
+	}
+}
+
+// How keys can come to name another address than the account has: only by a change after they were made. A
+// person known by an outside address alone, or before their mailbox exists, has no address and makes no keys.
+func TestKeysNameTheMailboxUntilItChanges(t *testing.T) {
+	w := newExportWorld(t)
+	w.s.config.SSO.Enabled, w.s.config.SSO.KySignOnHMACSecret = true, directorySecret
+	at := time.Now().Add(-time.Minute)
+	feed := func(id, mailbox string) {
+		t.Helper()
+		at = at.Add(time.Second)
+		body := scimBody("alice", "org-a", true, "alice")
+		emails := []any{map[string]any{"type": "work", "value": "alice@private.test", "primary": true}}
+		if mailbox != "" {
+			emails = append(emails, map[string]any{"type": "mailbox", "value": mailbox, "primary": false})
+		}
+		body["emails"] = emails
+		if code := directoryEventAt(t.Context(), t, w.s, at, "user.updated", id, body); code != http.StatusNoContent {
+			t.Fatalf("%s: %d", id, code)
+		}
+	}
+	alice := func() *store.User {
+		t.Helper()
+		u, err := w.s.store.Users().GetUserBySSO(t.Context(), "kysignon", "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	enroll := func(landing *httptest.ResponseRecorder, handoff xwing.PrivateKey) error {
+		t.Helper()
+		_, u, batch, c := w.setup(landing, handoff)
+		return w.s.store.E2EE().EnrollWebAccount(t.Context(), "org-a", u.ID, crypto.SHA256Hex([]byte(ssoSession(landing).Value)), w.s.config.Security.SessionSecret, batch, c, 0)
+	}
+	w.noMailbox = true
+	for _, when := range []string{"before the mailbox exists", "the directory names an outside address"} {
+		landing, handoff := w.signIn("alice", false)
+		if when != "before the mailbox exists" {
+			feed("e1", "")
+		}
+		if err := enroll(landing, handoff); alice().Email != "" || !errors.Is(err, store.ErrNoAddress) {
+			t.Fatalf("%s: address %q, keys: %v", when, alice().Email, err)
+		}
+	}
+	landing, handoff := w.signIn("alice", false)
+	feed("e2", "alice@example.com")
+	if err := enroll(landing, handoff); err != nil {
+		t.Fatal(err)
+	}
+	u := alice()
+	feed("e3", "") // no address given takes none away
+	if u = alice(); u.Email != "alice@example.com" || w.s.addressHolds(t.Context(), u) != nil {
+		t.Fatalf("keys for %q: %v", u.Email, w.s.addressHolds(t.Context(), u))
+	}
+	feed("e4", "alicia@example.com")
+	if u = alice(); u.Email != "alicia@example.com" || !errors.Is(w.s.addressHolds(t.Context(), u), errAddressChanged) {
+		t.Fatalf("after the change: %q %v", u.Email, w.s.addressHolds(t.Context(), u))
 	}
 }

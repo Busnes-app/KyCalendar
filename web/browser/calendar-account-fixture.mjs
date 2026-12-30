@@ -154,7 +154,14 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
   const log = [];
   const inbox = [], states = new Map();
   town?.people.set(who.Email, { id: who.Account, bundle: batch.bundle, device: batch.device, inbox, collections, objects, log });
-  Object.assign(session, { inbox, states });
+  // The server knows this person by another address from now on; what they signed keeps the old one.
+  const move = to => {
+    const [was] = [...town.people].find(([, p]) => p.id === who.Account);
+    town.people.set(to, town.people.get(was));
+    town.people.delete(was);
+    responses.get('/api/auth/me').user.email = to;
+  };
+  Object.assign(session, { inbox, states, move });
   const account = '/api/e2ee/v1/accounts/me';
   const responses = new Map([
     ['/api/settings', { sso_required: true, keyring_issuer: issuer, ...(town?.invitations ? { invitations: true, ...(town.outside ? { invitations_outside: true } : {}) } : {}), ...(town?.sharing ? { sharing: true } : {}) }],

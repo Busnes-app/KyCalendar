@@ -72,6 +72,8 @@ export interface SealedInvite {
   /** Cancelled by mail, the whole event or these dates by occurrence key: the user can take the mark back. */
   undo?: true; undo_dates?: string[];
 }
+/** The account this browser opened. `email` is the address its own signed identity names. */
+export type AccountIdentity = { safetyNumber: string; defaultCalendarID: string; email: string };
 /** Somebody as their served identity says. `trust`: seen first, remembered, compared, or another one than remembered. */
 export interface GuestPerson { account: string; email: string; safetyNumber: string; head: string; trust: 'new' | 'known' | 'verified' | 'changed';
   /** Set when they were accepted under another address: that one. */
@@ -147,7 +149,7 @@ interface Exports extends GuestExports {
   contactStatus(contacts: Uint8Array): Result<ChangedMember[]>;
   newSharedOwner(snapshot: Uint8Array): Result<ChangedMember | null>;
   confirmContact(request: Uint8Array): Result<ConfirmResult>;
-  unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<{ safetyNumber: string; defaultCalendarID: string }>;
+  unlockAccount(snapshot: Uint8Array, payload: Uint8Array): Result<AccountIdentity>;
   wipeAccount(): Result<boolean>;
   generate(): Result<{ seed: Uint8Array; publicKey: Uint8Array }>;
   open(seed: Uint8Array, info: Uint8Array, aad: Uint8Array, packet: Uint8Array): Result<Uint8Array>;

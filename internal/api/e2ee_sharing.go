@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -304,19 +305,50 @@ func (s *Server) verifyCandidateGrantAppend(ctx context.Context, org store.OrgID
 // sharingClosed reports whether nobody may get more access to a personal calendar here (KYCALENDAR_SHARING).
 func (s *Server) sharingClosed() bool { return s.hosted() && !s.config.Tenancy.Sharing }
 
+// givesAccess reports whether grant would give anyone more access to a personal calendar. A revoke
+// doesn't, nor an account's lowered role, which alone carries cutoffs (contentkey.VerifyGrants refuses
+// them on a first grant and on a raised role).
+func givesAccess(cal *store.Calendar, grant contentkey.Record) bool {
+	if cal.OwnerKind != "user" || string(grant.Field("action")) == "revoke" {
+		return false
+	}
+	cutoffs, err := contentkey.DecodeCutoffs(grant.Field("cutoffs"))
+	return err != nil || len(cutoffs) == 0 || string(grant.Field("target kind")) != "account"
+}
+
 // refuseNewShare answers a hosted grant that would give anyone more access to a personal calendar
-// while the operator hasn't opened sharing (KYCALENDAR_SHARING), and reports whether it did. Taking
-// access away always works: a revoke, or an account's lowered role, which alone carries cutoffs
-// (contentkey.VerifyGrants refuses them on a first grant and on a raised role).
+// and mustn't, and reports whether it did: while the operator hasn't opened sharing
+// (KYCALENDAR_SHARING), and while its owner's keys name another address than their account has now:
+// whoever gets a calendar looks that address up and wouldn't open it. A manager may grant too, so the
+// owner isn't always the caller. Taking access away always works.
 func (s *Server) refuseNewShare(w http.ResponseWriter, r *http.Request, caller *store.User, cal *store.Calendar, grant contentkey.Record) bool {
-	if !s.sharingClosed() || cal.OwnerKind != "user" || string(grant.Field("action")) == "revoke" {
+	if !s.hosted() || !givesAccess(cal, grant) {
 		return false
 	}
-	if cutoffs, err := contentkey.DecodeCutoffs(grant.Field("cutoffs")); err == nil && len(cutoffs) > 0 && string(grant.Field("target kind")) == "account" {
-		return false
+	if s.sharingClosed() {
+		s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "sharing personal calendars is not open")
+		s.writeE2EEStoreError(w, store.ErrSharingClosed)
+		return true
 	}
-	s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "sharing personal calendars is not open")
-	s.writeE2EEStoreError(w, store.ErrSharingClosed)
+	owner, err := caller, error(nil)
+	if cal.OwnerID != caller.ID {
+		owner, err = s.store.Users().GetUserByID(r.Context(), cal.OwnerID)
+	}
+	if err == nil {
+		err = s.addressHolds(r.Context(), owner)
+	}
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errAddressChanged):
+		if owner != caller {
+			err = errOwnerAddressChanged
+		}
+		s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "the owner's keys name another address")
+		s.writeGuestError(w, err)
+	default:
+		s.writeUnavailable(w, err)
+	}
 	return true
 }
 

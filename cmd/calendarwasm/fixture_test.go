@@ -76,7 +76,7 @@ func TestWebFixtureOpens(t *testing.T) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		t.Fatal(err)
 	}
-	if out := invokeAccount(t, unlockAccount, mustJSON(t, f.Account), f.Payload); out["defaultCalendarID"] != "personal-alice" {
+	if out := invokeAccount(t, unlockAccount, mustJSON(t, f.Account), f.Payload); out["defaultCalendarID"] != "personal-alice" || out["email"] != "alice@example.test" {
 		t.Fatalf("unlock: %v", out)
 	}
 	if out := invokeAccount(t, readPersonalItem, mustJSON(t, f.Calendar), mustJSON(t, f.Event)); out["title"] != "Dentist" || out["notes"] != "bring the form" || out["editable"] != true {
