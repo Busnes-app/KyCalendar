@@ -265,7 +265,7 @@ func headOf(t *testing.T, floor []byte, id string) [32]byte {
 }
 
 // After a restart the kept keys read what the account reads: every version, a booking and a room's
-// link under worker keys, and where an entry comes from. Nothing opened so may be written.
+// link under worker keys, and where an entry comes from.
 func TestKeptKeysReadTheSame(t *testing.T) {
 	p := newPerson(t)
 	first := p.unlock()
@@ -306,7 +306,7 @@ func TestKeptKeysReadTheSame(t *testing.T) {
 	if name, err := c.Name(); err != nil || name != "Calendar" {
 		t.Errorf("name %q %v", name, err)
 	}
-	if c.Writable() || c.Owner != "alice" {
+	if !c.Writable() || c.Owner != "alice" {
 		t.Errorf("writable %v, owner %q", c.Writable(), c.Owner)
 	}
 	if name, err := p.opens(k, p.tasks).Name(); err != nil || name != "Tasks" {

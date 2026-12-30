@@ -689,7 +689,13 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 68, Name: "org_export_revision", SQLite: orgExportRevision, Postgres: orgExportRevision, PostgresLockTimeout: "5s"},
 	{Version: 69, Name: "guests_by_mail", SQLite: guestsByMail, Postgres: guestsByMail, PostgresLockTimeout: "5s"},
 	{Version: 70, Name: "signed_arrivals", SQLite: signedArrivals, Postgres: signedArrivals, PostgresLockTimeout: "5s"},
+	{Version: 71, Name: "chain_signers", SQLite: chainSigners, Postgres: chainSigners, PostgresLockTimeout: "5s"},
 }
+
+// signer is the account that signed a record, so that the database counts what one person wrote to a group
+// or calendar. Empty for a record stored before, or by an older server: sharedRoom fills it in.
+const chainSigners = `ALTER TABLE group_chain_records ADD COLUMN signer TEXT NOT NULL DEFAULT '';
+ALTER TABLE calendar_chain_records ADD COLUMN signer TEXT NOT NULL DEFAULT '';`
 
 // The revision whose answer admits export-only sign-ins of an org KyIdentity suspended
 // (suitedir.Org.Export), 0 for none. An older server that writes a newer answer leaves it behind, which
