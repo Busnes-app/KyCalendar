@@ -12,7 +12,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
-// The page gets proofs only for sealed object and metadata writes, each signed for the whole request and
+// The page gets proofs only for sealed object and metadata writes and for its inbox, each signed for the whole request and
 // the session binding.
 func TestWriteProof(t *testing.T) {
 	itemSetup(t)
@@ -39,6 +39,7 @@ func TestWriteProof(t *testing.T) {
 		{contentkey.DeviceRequest{Method: "DELETE", Path: calendar + "/objects/a.ics", Query: "expect_parts_version=3", IfMatch: `"e1"`}, ""},
 		{contentkey.DeviceRequest{Method: "PUT", Path: calendar + "/metadata"}, "{}"},
 		{contentkey.DeviceRequest{Method: "PUT", Path: calendar + "/objects/a.ics/guests", IfMatch: `"e1"`}, "{}"},
+		{contentkey.DeviceRequest{Method: "DELETE", Path: "/api/e2ee/v1/accounts/me/inbox/inb_1"}, ""},
 	} {
 		hdr, err := sign(c.r, c.body)
 		if err != nil {
@@ -66,6 +67,11 @@ func TestWriteProof(t *testing.T) {
 		{"DELETE", calendar + "/metadata"},
 		{"PUT", "/api/e2ee/v1/accounts/me/slots/keyring"},
 		{"POST", "/api/e2ee/v1/accounts/me/reset"},
+		{"POST", "/api/e2ee/v1/outbox"},
+		{"DELETE", "/api/e2ee/v1/accounts/me/inbox"},
+		{"DELETE", "/api/e2ee/v1/accounts/me/inbox/inb_1/x"},
+		{"PUT", "/api/e2ee/v1/accounts/me/inbox/inb_1"},
+		{"DELETE", "/api/e2ee/v1/accounts/me/inbox/inb_1", "expect_parts_version=3"},
 		{"PUT", calendar + "/objects/a/b.ics"},
 		{"DELETE", calendar + "/objects/a.ics/guests"},
 		{"PUT", calendar + "/objects/a.ics?x=1"},

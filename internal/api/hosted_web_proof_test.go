@@ -362,18 +362,15 @@ func TestHostedKeyWritesPerHour(t *testing.T) {
 	if w := post(alice, device, keys["alice"], record(alice, device, keys["alice"], "add", "d3", e2eeHybridKey(t))); w.Code != http.StatusTooManyRequests {
 		t.Errorf("another device past the limit: %d %s, want 429", w.Code, w.Body)
 	}
-	// A session alone has its own number too: a stolen cookie can't stop a device's writes.
+	// A session alone writes nothing and uses nothing up: a stolen cookie can't stop a device's writes.
 	carol := member("carol")
 	bare := func() int {
 		return e2eeReq(t, srv, carol, "POST", "/api/e2ee/v1/calendars", "[]", nil).Code
 	}
-	for i := range 300 {
-		if code := bare(); code == http.StatusTooManyRequests {
-			t.Fatalf("write %d of a session alone: %d", i+1, code)
+	for i := range 301 {
+		if code := bare(); code != http.StatusForbidden {
+			t.Fatalf("write %d of a session alone: %d, want 403", i+1, code)
 		}
-	}
-	if code := bare(); code != http.StatusTooManyRequests {
-		t.Errorf("a session alone past its limit: %d, want 429", code)
 	}
 	if code, limited := send(carol, routes[1]); limited {
 		t.Errorf("a device after them: %d", code)

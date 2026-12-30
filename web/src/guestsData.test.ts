@@ -234,7 +234,8 @@ it('files by itself what needs no decision and lists the rest', async () => {
   data.watch(seen);
   await data.refresh();
   expect(puts().map((c) => c.body)).toEqual(['FILED']);
-  expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/e2ee/v1/accounts/me/inbox/old']);
+  expect(calls.filter((c) => c.method === 'DELETE').map((c) => [c.path, c.headers?.['X-Ky-Device-Proof']]))
+    .toEqual([['/api/e2ee/v1/accounts/me/inbox/old', 'proof /api/e2ee/v1/accounts/me/inbox/old']]);
   expect(data.waiting().map((w) => [w.key, w.kind, w.trust, w.from?.account])).toEqual([
     ['inbox/new', 'invitation', 'new', undefined], ['inbox/broken', 'closed', undefined, undefined],
     ['inbox/mail', 'closed', undefined, undefined], // later, once the settings name the Krotri Mail cell

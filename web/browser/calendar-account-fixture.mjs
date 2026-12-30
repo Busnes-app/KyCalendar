@@ -323,6 +323,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     }
     if (path === account + '/inbox') return route.fulfill({ json: { items: inbox } });
     if (path.startsWith(account + '/inbox/')) {
+      if (!request.headers()['x-ky-device-proof']) return route.fulfill({ status: 403, json: { code: 'verified_device_required' } });
       const i = inbox.findIndex(m => m.id === decodeURIComponent(path.slice(account.length + '/inbox/'.length)));
       if (i >= 0) inbox.splice(i, 1);
       return route.fulfill(i < 0 ? { status: 404, json: {} } : { status: 204, body: '' });

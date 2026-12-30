@@ -220,9 +220,9 @@ export class CalendarSession {
     return calendarCrypto.guests(op, snapshot, item, { ...request, Binding: this.session.proofBinding, ...(this.mailCell ? { Cell: this.mailCell } : {}) });
   }
 
-  /** A device proof of one whole sealed object or metadata write: `path` decoded, as the server reads
+  /** A device proof of one whole write, of a sealed object, its calendar's name or an inbox message: `path` decoded, as the server reads
    * it, and the rest exactly as it is sent. */
-  async writeProof(method: 'PUT' | 'DELETE', path: string, { body = '', query = '', ifMatch = '', ifNoneMatch = '' }: SignedWrite) {
+  async writeProof(method: 'PUT' | 'DELETE', path: string, { body = '', query = '', ifMatch = '', ifNoneMatch = '' }: SignedWrite = {}) {
     await this.guard(true);
     if (!this.session) throw new Error('Calendar locked.');
     return calendarCrypto.writeProof({ Method: method, Path: path, Query: query, IfMatch: ifMatch, IfNoneMatch: ifNoneMatch,

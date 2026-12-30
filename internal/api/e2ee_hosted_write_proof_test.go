@@ -10,6 +10,59 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
 )
 
+// On a hosted server a session alone changes nothing: every sealed route with an unsafe method asks for the
+// proof, but for the four that say why not (hostedProofless). A new route is covered without being named.
+func TestEveryHostedWriteNeedsADeviceProof(t *testing.T) {
+	w := newP6World(t)
+	calID := api.CalendarIDForTest("every-write")
+	w.createFeedCalendar(w.alice, calID, "Mine", "")
+	proofless := map[string]bool{"POST /api/e2ee/v1/accounts/me/enroll": true, "POST /api/e2ee/v1/accounts/me/phone-writer": true,
+		"POST /api/e2ee/v1/outbox/states": true, "POST /api/e2ee/v1/mail/recipients": true}
+	fill := strings.NewReplacer("{slotId}", "slot-x", "{version}", "1", "{name}", "e1.ics", "{id}", calID)
+	writes := 0
+	for _, pattern := range api.RoutesForTest(w.srv) {
+		method, path, _ := strings.Cut(pattern, " ")
+		if !strings.HasPrefix(path, "/api/e2ee/v1/") || method == "GET" {
+			continue
+		}
+		path = fill.Replace(strings.ReplaceAll(path, "{kind}", "pins"))
+		rec := e2eeReq(t, w.srv, w.alice.sess, method, path, "{}", nil)
+		if refused := rec.Code == http.StatusForbidden && strings.Contains(rec.Body.String(), "verified_device_required"); refused == proofless[pattern] {
+			t.Errorf("%s without a proof: %d %s", pattern, rec.Code, rec.Body.String())
+		}
+		delete(proofless, pattern)
+		writes++
+	}
+	if len(proofless) != 0 || writes < 18 {
+		t.Errorf("%d writes were tried, not there: %v", writes, proofless)
+	}
+}
+
+// A message leaves the inbox only for the account's own device.
+func TestInboxDeleteNeedsADeviceProof(t *testing.T) {
+	w := newP5World(t)
+	if r := w.queue(w.alice, w.envelope(w.alice, "bob@example.com", w.bob, "REQUEST", "uid-kept", 0, p5MessageID(t), nil)); r.Code != http.StatusAccepted {
+		t.Fatalf("submit: %d %s", r.Code, r.Body.String())
+	}
+	w.deliver()
+	items := w.inbox(w.bob.user)
+	if len(items) != 1 {
+		t.Fatalf("bob has %d messages", len(items))
+	}
+	path := "/api/e2ee/v1/accounts/me/inbox/" + items[0].ID
+	former := sentRequest{method: "DELETE", path: path}
+	wantCode(t, "without a proof", e2eeReq(t, w.srv, w.bob.sess, "DELETE", path, nil, nil), http.StatusForbidden, "verified_device_required")
+	wantCode(t, "the former proof", former.send(w.bob, former.former(w.bob)), http.StatusUnauthorized, "reload_required")
+	wantCode(t, "a proof for another message", e2eeReq(t, w.srv, w.bob.sess, "DELETE", path, nil, w.bob.proof("DELETE", path+"x")), http.StatusUnauthorized, "bad_device_proof")
+	if n := len(w.inbox(w.bob.user)); n != 1 {
+		t.Fatalf("bob has %d messages, want the one", n)
+	}
+	wantCode(t, "with the proof", e2eeReq(t, w.srv, w.bob.sess, "DELETE", path, nil, w.bob.proof("DELETE", path)), http.StatusNoContent, "")
+	if n := len(w.inbox(w.bob.user)); n != 0 {
+		t.Errorf("bob still has %d messages", n)
+	}
+}
+
 // Hosted object and metadata writes are signed by a verified device; the session alone writes
 // nothing.
 func TestE2EEHostedWritesNeedADeviceProof(t *testing.T) {
