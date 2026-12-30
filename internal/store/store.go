@@ -55,6 +55,8 @@ var (
 	// ErrOwnerPaused: the calendar's owner is not active (paused, disabled or removed) or their org
 	// doesn't serve, so nothing is fetched or stored for them until they are back.
 	ErrOwnerPaused = errors.New("store: calendar owner is not active")
+	// ErrSubscriptionTooLarge: a hosted refresh would store more than MaxSealedSubscription.
+	ErrSubscriptionTooLarge = errors.New("store: subscribed calendar exceeds its size limit")
 	// ErrChainConflict: a chain record's sequence did not match the current head + 1 (Chain core item 2).
 	ErrChainConflict = errors.New("store: chain sequence conflict")
 	// ErrCutoffStale: a cutoff entry marked current=yes named a head that is no longer current (Chain core item 4).
@@ -616,7 +618,8 @@ type CalendarStore interface {
 	// ReplaceSealedSubscription is ReplaceSubscriptionObjects for a hosted refresh: every part
 	// is under worker, which replaces the calendar's other worker keys in the same transaction.
 	// ErrRotateRequired when worker's version is no longer the calendar's newest. mark is stored
-	// with them as the subscription's FeedMark.
+	// with them as the subscription's FeedMark. ErrSubscriptionTooLarge, and nothing changed, when
+	// objs count more than MaxSealedSubscription.
 	ReplaceSealedSubscription(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap, mark string) error
 	// WorkerWraps are calendarID's worker key wraps by ID, for the IDs that exist.
 	WorkerWraps(ctx context.Context, calendarID string, ids []string) (map[string]WorkerWrap, error)

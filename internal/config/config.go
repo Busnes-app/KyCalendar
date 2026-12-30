@@ -38,7 +38,7 @@ type Config struct {
 	Calendar     CalendarConfig  `json:"calendar"`
 	// Tenancy is KYCALENDAR_TENANCY and what multi-tenant mode adds (tenancy spec D1, D7, Cells).
 	Tenancy TenancyConfig `json:"-"`
-	// ObjectStorage is the S3 bucket a multi-tenant install keeps its backup copies in
+	// ObjectStorage is the S3 bucket a multi-tenant install keeps its restore marks in
 	// (tenancy spec D15). Empty Endpoint: none configured.
 	ObjectStorage ObjectStorageConfig `json:"-"`
 	// AuditRetention is KY_AUDIT_RETENTION_DAYS: how long audit records are kept.
@@ -145,7 +145,7 @@ func tenancy(postgres bool, objects ObjectStorageConfig) (TenancyConfig, error) 
 	case getEnv("KY_ENCRYPTION_KEY", "") == "":
 		return TenancyConfig{}, errors.New("KYCALENDAR_TENANCY=multi: KY_ENCRYPTION_KEY is required; no key file in KY_DATA_DIR is read or written")
 	case getEnv("KYCALENDAR_BACKUP_DIR", "") != "":
-		return TenancyConfig{}, errors.New("KYCALENDAR_TENANCY=multi: KYCALENDAR_BACKUP_DIR is refused; backup copies go to object storage (KYCALENDAR_S3_*)")
+		return TenancyConfig{}, errors.New("KYCALENDAR_TENANCY=multi: KYCALENDAR_BACKUP_DIR is refused; the hosting operator backs up the database and object storage")
 	case !objects.Configured():
 		return TenancyConfig{}, errors.New("KYCALENDAR_TENANCY=multi: object storage is required; set KYCALENDAR_S3_*")
 	case !orgIDLike.MatchString(staff) || strings.EqualFold(staff, "00000000-0000-0000-0000-000000000001"):

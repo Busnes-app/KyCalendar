@@ -56,8 +56,9 @@ key and capsules, and `make clean` removes only build output.
 
 `GET /healthz` is public and answers the suite's `ky.health/1` JSON for KyPulse: 200 while
 `ok` or `degraded`, 503 when `down`. It names two checks, `database` and `backup`, and never an
-error message; `backup` is `degraded` (`last_run_failed`) while the schedule is on and the last
-run failed. Results are cached for 5 seconds. Compose probes it every 30 seconds, so
+error message; on a single-tenant server `backup` is `degraded` (`last_run_failed`)
+while the schedule is on and the last run failed. A multi-tenant server has no such schedule.
+Results are cached for 5 seconds. Compose probes it every 30 seconds, so
 `docker compose ps` shows the container unhealthy while it answers 503.
 
 ## Network and container defaults
@@ -222,14 +223,20 @@ or throughput claim is made. The design follows ky_server_base pull request #121
 - Each connection attempt gives up after 5 seconds unless `KY_DB_DSN` sets a nonzero
   `connect_timeout`. Each pooled connection is replaced at its own time between 80% and 100% of
   the connection lifetime (`database.conn_max_lifetime`, 15 minutes by default).
-- `KY_CALENDAR_MAX_BYTES_TOTAL` defaults to 40 MiB on PostgreSQL as on SQLite, so one tenant
-  cannot outgrow every capsule. It caps calendar-object bytes only; it does not guarantee that
+- On a single-tenant server `KY_CALENDAR_MAX_BYTES_TOTAL` defaults to 40 MiB on PostgreSQL as on
+  SQLite, so nobody can outgrow every capsule. It caps calendar-object bytes only; it does not guarantee that
   the whole database fits in a capsule (the audit log, change history and indexes add to it). An
   existing PostgreSQL install already above 40 MiB must set a higher value, or new calendar
   writes are refused (507). The per-owner default follows it: a tenth, 4 MiB per user or group
   calendar (it was 16 MiB on PostgreSQL); set `KY_CALENDAR_MAX_BYTES_PER_USER` to keep more. See
   what the instance holds with `docker compose exec postgres psql -U postgres -d ky_server -c 'SELECT bytes FROM calendar_usage'`.
   A capsule still carries at most 256 MiB, and the log warns at 80%.
+- With `KYCALENDAR_TENANCY=multi` there is no cap for the whole install: leave
+  `KY_CALENDAR_MAX_BYTES_TOTAL` unset or `0`, any other value refuses the start.
+  `KY_CALENDAR_MAX_BYTES_PER_USER` is `0` (no such cap) by default too; each organization's storage
+  pool and its own `max_bytes_per_user`, both from KyIdentity, bound what it stores. Such a server
+  makes no capsules, so none can be outgrown: back up PostgreSQL and the object storage
+  ([RECOVERY.md](RECOVERY.md)).
 - Installer-managed deployments (`apply-setup`) are single-server SQLite; `apply-setup` is
   refused on PostgreSQL (`--check` still inspects).
 - A mixed-version rolling upgrade is not supported: stop every old replica first
@@ -369,12 +376,12 @@ of exempted requests; and each replica's own lookup of the KyPost and KyMessages
 ### Background work
 
 One replica at a time runs the scheduled jobs (deliveries, meetings, suite groups,
-subscriptions, pruning, the backup schedule), elected by a PostgreSQL session lock that is
+subscriptions, pruning, and on a single-tenant server the backup schedule), elected by a PostgreSQL session lock that is
 probed every second; a replica that loses its database connection stops them within about two
 seconds, and the next owner waits three seconds before it starts. This is single ownership,
 not exactly-once: the jobs are already idempotent (copies are written against their ETag, a
 KyPost send carries the outbox key as its event ID, a KyMessages PUT reconciles). Every backup
-run, scheduled, Back up now or CLI `deposit`/`export-capsule`, holds one `backup-run` lock: a
+run of a single-tenant server, scheduled, Back up now or CLI `deposit`/`export-capsule`, holds one `backup-run` lock: a
 second answers 409 `busy` (the CLI exits 1). The library's seal and local-copy write cannot be
 interrupted mid-call; that window is an upstream follow-up, so a run whose lock is lost while
 sealing finishes that step before it stops.
@@ -425,6 +432,10 @@ livenessProbe: {httpGet: {path: /livez, port: 8080}, periodSeconds: 10}
 ```
 
 ### Backups on replicas
+
+This part is for a single-tenant server. A multi-tenant one makes no capsules and pairs with no
+KyRecovery: back up its PostgreSQL database and its object storage instead
+([RECOVERY.md](RECOVERY.md)).
 
 On PostgreSQL a capsule carries a verified SQLite snapshot of the database as
 `data/kycalendar.db`, the same member, parts and drill as on SQLite. `KYCALENDAR_BACKUP_DIR` is

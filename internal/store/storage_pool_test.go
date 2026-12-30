@@ -1294,3 +1294,49 @@ func TestAdvanceAllStorageSequences(t *testing.T) {
 		}
 	})
 }
+
+// The largest subscribed calendar a hosted server takes fits in the room one renewal brings, with 15 MiB
+// to spare for what the org writes meanwhile. Above that it could be refused as full every time.
+func TestTheLargestSubscriptionFitsAfterARenewal(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		ctx := context.Background()
+		w := poolWorld(t, s)
+		poolGrant(t, s, 1000)
+		if err := w.put(s, "alice", "one", 1000); err != nil {
+			t.Fatal(err)
+		}
+		f := &Calendar{ID: "cal_feed", OwnerKind: "user", OwnerID: "usr_bob", Slug: "feed", Name: "F"}
+		if err := s.Calendars().CreateSubscribedCalendar(ctx, f, &Subscription{URLSealed: "x", URLHost: "example.net"}, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		refresh := func() error {
+			var objs []*CalendarObject
+			for i := range MaxSealedSubscription >> 20 {
+				objs = append(objs, object("", fmt.Sprint("f", i), 1<<20))
+			}
+			return s.Calendars().ReplaceSubscriptionObjects(ctx, f.OwnerID, f.ID, objs, OwnerLimits{}, nil)
+		}
+		if err := refresh(); !errors.Is(err, ErrQuotaExceeded) {
+			t.Fatalf("a full grant: %v, want it refused", err)
+		}
+		due, err := s.StorageReportOrgs(ctx, false)
+		if err != nil || len(due) != 1 {
+			t.Fatalf("due reports: %+v %v", due, err)
+		}
+		r, err := s.BeginStorageReport(ctx, due[0].Org, due[0].WantBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ApplyStorageGrant(ctx, due[0].Org, r.Seq, r.UsedBytes+r.WantBytes, StorageGrantTTL); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 15 {
+			if _, err := s.Calendars().PutObject(ctx, object(w.cal["alice"], fmt.Sprint("more", i), 1<<20-4096), "", false, OwnerLimits{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := refresh(); err != nil {
+			t.Fatalf("after the renewal: %v", err)
+		}
+	})
+}

@@ -76,6 +76,19 @@ func (s *Server) ownerPaused(w http.ResponseWriter, r *http.Request, err error) 
 	return true
 }
 
+// feedNotStored answers why the events of a loaded link were not stored.
+func (s *Server) feedNotStored(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case s.ownerPaused(w, r, err):
+	case errors.Is(err, store.ErrSubscriptionTooLarge):
+		s.writeError(w, http.StatusUnprocessableEntity, feed.Message(err))
+	case errors.Is(err, store.ErrQuotaExceeded):
+		s.writeAPIError(w, quotaAPIError(err))
+	default:
+		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+	}
+}
+
 // notTheirs reports whether err is store.ErrNotFound: the calendar is gone, or somebody else's since the
 // request began. It then answers 404 with msg.
 func (s *Server) notTheirs(w http.ResponseWriter, err error, msg string) bool {
@@ -171,14 +184,9 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 	}
 	if err := s.feed.Replace(ctx, user.ID, c.ID, objs); err != nil {
 		_ = s.store.Calendars().DetachSubscription(ctx, user.ID, c.ID)
-		if s.ownerPaused(w, r, err) || s.notTheirs(w, err, noCalendar) {
-			return
+		if !s.notTheirs(w, err, noCalendar) {
+			s.feedNotStored(w, r, err)
 		}
-		if errors.Is(err, store.ErrQuotaExceeded) {
-			s.writeAPIError(w, quotaAPIError(err))
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}
 	s.auditAction(ctx, r, "subscription.create", c.ID, "")
@@ -248,14 +256,7 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		return s.store.Calendars().ReplaceSubscriptionObjects(ctx, user.ID, c.ID, objs, s.objectLimits(), feed.ChangeKey(s.config.Security.EncryptionKey))
 	}); err != nil {
 		_ = s.store.Calendars().DeleteCalendar(ctx, c.ID)
-		if s.ownerPaused(w, r, err) {
-			return
-		}
-		if errors.Is(err, store.ErrQuotaExceeded) {
-			s.writeAPIError(w, quotaAPIError(err))
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		s.feedNotStored(w, r, err)
 		return
 	}
 	s.auditAction(ctx, r, "subscription.create", c.ID, "")
@@ -309,14 +310,9 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.feed.Replace(ctx, c.OwnerID, c.ID, objs); err != nil {
-		if s.ownerPaused(w, r, err) || s.notTheirs(w, err, noSubscription) {
-			return
+		if !s.notTheirs(w, err, noSubscription) {
+			s.feedNotStored(w, r, err)
 		}
-		if errors.Is(err, store.ErrQuotaExceeded) {
-			s.writeAPIError(w, quotaAPIError(err))
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
 		return
 	}
 	if err := s.store.Calendars().SetSubscriptionSource(ctx, c.OwnerID, c.ID, sealed, host); err != nil {

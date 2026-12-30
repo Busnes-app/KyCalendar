@@ -13,6 +13,11 @@ ceremony) can reconstruct. Nothing on this server, and nothing on KyRecovery, ca
 The mechanics are `github.com/Busnes-app/ky-primitives/recoveryclient`; this repository
 supplies what it seals and how it checks a drill.
 
+**A multi-tenant server makes none.** It does not pair with a KyRecovery, and deposits, exports,
+drills and the schedule are refused, also when a pairing or a schedule is already stored. Back up its
+PostgreSQL database and its object storage instead
+([RESTORE.md](RESTORE.md#a-multi-tenant-database-that-postgresqls-own-backup-brought-back)).
+
 **Both drivers make capsules.** On SQLite the snapshot is `VACUUM INTO` against the local
 database file. On `KY_DB_DRIVER=postgres` it is a verified SQLite copy of the database, made
 from one read-only PostgreSQL transaction and checked table by table, sealed as the same
@@ -63,7 +68,7 @@ The server refuses a non-empty `KY_BACKUP_DIR`, `KY_BACKUP_KEEP`, `KY_BACKUP_DEP
 | `KYCALENDAR_BACKUP_KEEP` | `7` | Local copies to retain; below 1 refuses startup. |
 | `KYCALENDAR_BACKUP_DEPOSIT_INTERVAL` | `24h` | Default schedule only. The admin screen's setting wins; `0` is off; 15 minutes to 366 days otherwise. |
 | `KYCALENDAR_BACKUP_ALLOW_PRIVATE_RECOVERY` | `false` | Admit a KyRecovery on an RFC1918 or CGNAT address behind your own TLS proxy. Loopback, link-local and other reserved ranges stay refused; HTTPS stays required. Logged at startup and on the pairing audit row. |
-| `KYCALENDAR_S3_ENDPOINT`, `_BUCKET`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY_FILE`, `_PREFIX` | unset (`_PREFIX`: `kycalendar`) | Multi-tenant installs only (tenancy spec D15): the S3-compatible bucket that takes the local copies instead of a directory, as `<prefix>/cells/<cell>/platform/backups/<unix-ns>-<copy name>`. `_PREFIX` is the app's first key segment, so suite apps can share one bucket: lowercase letters, digits, `.`, `_` or `-`, no slash or `..`; set but invalid or empty fails startup. The endpoint is `https://host[:port]`; the secret key is read from the file. Set all but the region together, or none. Pruning keeps `KYCALENDAR_BACKUP_KEEP` copies and erases every version of the older ones; other keys in the bucket are untouched. A single-tenant install ignores them. |
+| `KYCALENDAR_S3_ENDPOINT`, `_BUCKET`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY_FILE`, `_PREFIX` | unset (`_PREFIX`: `kycalendar`) | Multi-tenant installs only (tenancy spec D15): the S3-compatible bucket that keeps the restore marks, as `<prefix>/cells/<cell>/platform/restore/<database>/<mark>` ([RESTORE.md](RESTORE.md)). `_PREFIX` is the app's first key segment, so suite apps can share one bucket: lowercase letters, digits, `.`, `_` or `-`, no slash or `..`; set but invalid or empty fails startup. The endpoint is `https://host[:port]`; the secret key is read from the file. Set all but the region together, or none. Other keys in the bucket are untouched. A single-tenant install ignores them. |
 | `KYCALENDAR_DNS` | unset | Only in `docker-compose.lan-dns.yml`: the container's resolver, for names that exist only on your LAN. |
 
 Reach a KyRecovery that only your LAN's DNS knows:

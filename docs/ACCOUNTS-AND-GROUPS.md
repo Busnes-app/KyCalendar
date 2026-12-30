@@ -54,7 +54,7 @@ local administrator's password long and unique, and give everyday people KyIdent
 
 ## Administrators and group calendars
 
-KyCalendar administrators manage group calendars, access, backups and the audit log. They never see events and cannot use calendars on their devices. Give a dedicated KyIdentity login the admin role, and keep everyday logins for calendar use.
+KyCalendar administrators manage group calendars, access, backups (single-tenant servers only) and the audit log. They never see events and cannot use calendars on their devices. Give a dedicated KyIdentity login the admin role, and keep everyday logins for calendar use.
 
 In KyIdentity, on the KyCalendar app:
 
@@ -193,7 +193,8 @@ positive or startup fails.
 | `KYCALENDAR_KYPOST_SECRET_FILE` | empty | A file holding the secret KyCalendar and KyPost share, at least 32 bytes (`openssl rand -hex 32`), mode 600. In Compose, put it in `./data` and name it `/app/data/kypost.secret`. |
 | `KYCALENDAR_KYPOST_ALLOW_PRIVATE` | `false` | Let KyPost be on your own network (a private address). Loopback stays refused; `https://` is always required. |
 
-The instance cap exists because a capsule carries at most 256 MiB (the SQLite database travels in
+A multi-tenant server has no instance cap and makes no capsules; what follows is about a
+single-tenant one. The instance cap exists because a capsule carries at most 256 MiB (the SQLite database travels in
 64 MiB parts) and past that every backup fails for everyone; the log warns at 80%. The database
 is several times the stored event bytes (indexes, change history, the audit log), so the cap keeps
 one tenant from outgrowing every capsule; it does not prove the whole database fits. Raising it
