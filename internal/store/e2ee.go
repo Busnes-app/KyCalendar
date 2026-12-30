@@ -291,7 +291,7 @@ type E2EEStore interface {
 	ListOrgGroups(ctx context.Context, org OrgID) ([]*Group, error)
 	IsPersonalCalendar(ctx context.Context, org OrgID, calendarID string) (bool, error)
 
-	BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string, requireEmptyLocal bool) error
+	BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string, requireEmptyLocal bool, writer *WriterCheck) error
 	UserAccountGrants(ctx context.Context, org OrgID, userID string) ([]CalendarAccountGrant, error)
 	ListCalendarAccountGrants(ctx context.Context, org OrgID, calendarID string) ([]CalendarAccountGrant, error)
 	HasPersonalCalendarGrantForGroup(ctx context.Context, org OrgID, ownerID, groupID string) (bool, error)

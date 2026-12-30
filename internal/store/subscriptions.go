@@ -125,14 +125,29 @@ func (c *calendarStore) ownerPaused(ctx context.Context, q interface {
 	return paused, err
 }
 
-// holdOwner is ErrOwnerPaused unless calendarID's owner is served, and keeps them from being stopped
-// until tx ends. Take it after the advisory locks and before any calendar row, as an erasure does.
-// SQLite's single connection needs no lock.
-func (c *calendarStore) holdOwner(ctx context.Context, tx *sql.Tx, calendarID string) error {
+// ownedBy is ErrNotFound unless calendarID is ownerID's own, and keeps ownerID from being stopped or
+// erased until tx ends. An erasure deletes the account before it hands calendars over, so it comes wholly
+// before the caller's write or after it. Take it after the advisory locks and before any calendar row, as
+// an erasure does. SQLite's single connection needs no lock.
+func (c *calendarStore) ownedBy(ctx context.Context, tx *sql.Tx, ownerID, calendarID string) error {
 	if c.store.driver == "postgres" {
-		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM users WHERE id = (SELECT owner_id FROM calendars WHERE id = $1) FOR SHARE`, calendarID); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM users WHERE id = $1 FOR SHARE`, ownerID); err != nil {
 			return err
 		}
+	}
+	// A statement of its own: it sees what the lock waited for.
+	var owned bool
+	err := tx.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM calendars WHERE id = ? AND owner_kind = 'user' AND owner_id = ?)`), calendarID, ownerID).Scan(&owned)
+	if err == nil && !owned {
+		return ErrNotFound
+	}
+	return err
+}
+
+// holdOwner is ownedBy, and ErrOwnerPaused unless the owner is served.
+func (c *calendarStore) holdOwner(ctx context.Context, tx *sql.Tx, ownerID, calendarID string) error {
+	if err := c.ownedBy(ctx, tx, ownerID, calendarID); err != nil {
+		return err
 	}
 	paused, err := c.ownerPaused(ctx, tx, calendarID)
 	if err == nil && paused {
@@ -141,14 +156,14 @@ func (c *calendarStore) holdOwner(ctx context.Context, tx *sql.Tx, calendarID st
 	return err
 }
 
-// updateSubscription runs an update of calendarID's subscription while its owner is served.
-func (c *calendarStore) updateSubscription(ctx context.Context, calendarID, query string, args ...any) error {
+// updateSubscription runs an update of calendarID's subscription while ownerID owns it and is served.
+func (c *calendarStore) updateSubscription(ctx context.Context, ownerID, calendarID, query string, args ...any) error {
 	tx, err := c.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := c.holdOwner(ctx, tx, calendarID); err != nil {
+	if err := c.holdOwner(ctx, tx, ownerID, calendarID); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, c.q(query), args...)
@@ -161,8 +176,8 @@ func (c *calendarStore) updateSubscription(ctx context.Context, calendarID, quer
 	return tx.Commit()
 }
 
-func (c *calendarStore) SetSubscriptionSource(ctx context.Context, calendarID, urlSealed, urlHost string) error {
-	return c.updateSubscription(ctx, calendarID, `UPDATE calendar_subscriptions SET url_sealed = ?, url_host = ?,
+func (c *calendarStore) SetSubscriptionSource(ctx context.Context, ownerID, calendarID, urlSealed, urlHost string) error {
+	return c.updateSubscription(ctx, ownerID, calendarID, `UPDATE calendar_subscriptions SET url_sealed = ?, url_host = ?,
 etag = '', last_modified = '', failures = 0, error = '' WHERE calendar_id = ?`, urlSealed, urlHost, calendarID)
 }
 
@@ -177,7 +192,7 @@ WHERE calendar_id = ? AND (checked_at IS NULL OR checked_at <= ?)`), now.UTC(), 
 }
 
 func (c *calendarStore) RecordSubscriptionCheck(ctx context.Context, s *Subscription) error {
-	return c.updateSubscription(ctx, s.CalendarID, `UPDATE calendar_subscriptions SET etag = ?, last_modified = ?,
+	return c.updateSubscription(ctx, s.OwnerID, s.CalendarID, `UPDATE calendar_subscriptions SET etag = ?, last_modified = ?,
 refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHERE calendar_id = ?`,
 		s.ETag, s.LastModified, utcPtr(s.RefreshedAt), utcPtr(s.CheckedAt), s.NextCheckAt.UTC(), s.Failures, s.Error, s.CalendarID)
 }
@@ -188,12 +203,12 @@ refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ? WHE
 // of it for the org's other writes until the next try: a larger one could be refused as "full" for good.
 const MaxSealedSubscription = 48 << 20
 
-func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error {
-	return c.replaceSubscription(ctx, calendarID, objs, lim, nil, "")
+func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, feedKey []byte) error {
+	return c.replaceSubscription(ctx, ownerID, calendarID, objs, lim, nil, "")
 }
 
-func (c *calendarStore) ReplaceSealedSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap, mark string) error {
-	return c.replaceSubscription(ctx, calendarID, objs, lim, &worker, mark)
+func (c *calendarStore) ReplaceSealedSubscription(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap, mark string) error {
+	return c.replaceSubscription(ctx, ownerID, calendarID, objs, lim, &worker, mark)
 }
 
 // partsUnder reports whether sealed names worker key id at version in at least one part.
@@ -226,7 +241,7 @@ func underWorker(objs []*CalendarObject, worker *WorkerWrap) bool {
 	return true
 }
 
-func (c *calendarStore) replaceSubscription(ctx context.Context, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker *WorkerWrap, mark string) error {
+func (c *calendarStore) replaceSubscription(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker *WorkerWrap, mark string) error {
 	now := time.Now().UTC()
 	hosted := c.store.requireSealed.Load()
 	var newBytes int64
@@ -272,19 +287,10 @@ func (c *calendarStore) replaceSubscription(ctx context.Context, calendarID stri
 	if err := c.store.lockCalendarOrg(ctx, tx, lim.MaxTotalBytes > 0, calendarID); err != nil {
 		return err
 	}
-	var ownerKind, ownerID string
-	var subscribed int
-	err = tx.QueryRowContext(ctx, c.q(`SELECT c.owner_kind, c.owner_id, (SELECT COUNT(*) FROM calendar_subscriptions s WHERE s.calendar_id = c.id)
-FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subscribed)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && subscribed == 0) {
-		return ErrNotFound
-	} else if err != nil {
+	if err := c.lockOwner(ctx, tx, "user", ownerID); err != nil {
 		return err
 	}
-	if err := c.lockOwner(ctx, tx, ownerKind, ownerID); err != nil {
-		return err
-	}
-	if err := c.holdOwner(ctx, tx, calendarID); err != nil {
+	if err := c.holdOwner(ctx, tx, ownerID, calendarID); err != nil {
 		return err
 	}
 	if c.store.driver == "postgres" {
@@ -292,6 +298,13 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM calendars WHERE id = $1 FOR UPDATE`, calendarID); err != nil {
 			return err
 		}
+	}
+	var subscribed bool
+	if err := tx.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM calendar_subscriptions WHERE calendar_id = ?)`), calendarID).Scan(&subscribed); err != nil {
+		return err
+	}
+	if !subscribed {
+		return ErrNotFound
 	}
 	if worker != nil {
 		// A rotation since the seal: the caller seals again to the new version (EE9(5)).
@@ -320,7 +333,7 @@ FROM calendars c WHERE c.id = ?`), calendarID).Scan(&ownerKind, &ownerID, &subsc
 
 	if lim.MaxObjects > 0 || lim.MaxBytes > 0 {
 		// The owner's other calendars plus the new content; this calendar's current objects do not count.
-		n, used, err := c.ownerUsage(ctx, tx, ownerKind, ownerID, calendarID, "")
+		n, used, err := c.ownerUsage(ctx, tx, "user", ownerID, calendarID, "")
 		if err != nil {
 			return err
 		}
@@ -434,6 +447,9 @@ func (c *calendarStore) AttachSubscription(ctx context.Context, org OrgID, owner
 	if err := c.lockOwner(ctx, tx, "user", ownerID); err != nil {
 		return err
 	}
+	if err := c.ownedBy(ctx, tx, ownerID, calendarID); err != nil {
+		return err
+	}
 	// The caller's own personal calendar, client-created (sealed name, a key), empty, unsubscribed.
 	var ok bool
 	err = tx.QueryRowContext(ctx, c.q(`SELECT COUNT(*) = 1 FROM calendars c WHERE c.id = ? AND c.org_id = ? AND c.owner_kind = 'user' AND c.owner_id = ?
@@ -466,9 +482,19 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sub.CalendarID, sub.URLSealed, sub.URLH
 	return tx.Commit()
 }
 
-func (c *calendarStore) DetachSubscription(ctx context.Context, calendarID string) error {
-	_, err := c.store.db.ExecContext(ctx, c.q(`DELETE FROM calendar_subscriptions WHERE calendar_id = ?`), calendarID)
-	return err
+func (c *calendarStore) DetachSubscription(ctx context.Context, ownerID, calendarID string) error {
+	tx, err := c.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := c.ownedBy(ctx, tx, ownerID, calendarID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, c.q(`DELETE FROM calendar_subscriptions WHERE calendar_id = ?`), calendarID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (c *calendarStore) SubscriptionSealTarget(ctx context.Context, calendarID string) (OrgID, uint64, []byte, error) {

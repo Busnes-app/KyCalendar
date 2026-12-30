@@ -20,7 +20,7 @@ func (e *e2eeStore) PutGuestObject(ctx context.Context, org OrgID, o *CalendarOb
 	}
 	preValidateV2BestEffort(o)
 	uid := o.UID
-	opts := putOpts{forceV2: true, expectOrg: org, expectPartsVersion: expectPartsVersion, countMessages: true}
+	opts := putOpts{forceV2: true, expectOrg: org, expectPartsVersion: expectPartsVersion, countMessages: true, writer: o.Writer}
 	plan := func([]byte) ([]byte, []*OutboxMessage, error) { return nil, messages, nil }
 	created, err := retryObjectWrite(func(exclusiveOrg bool) (bool, error) {
 		o.UID = uid

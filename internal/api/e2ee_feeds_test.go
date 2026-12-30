@@ -740,8 +740,8 @@ type stopAfterEventsCalendars struct {
 	stop func()
 }
 
-func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context, id string, objs []*store.CalendarObject, lim store.OwnerLimits, worker store.WorkerWrap, mark string) error {
-	err := c.CalendarStore.ReplaceSealedSubscription(ctx, id, objs, lim, worker, mark)
+func (c stopAfterEventsCalendars) ReplaceSealedSubscription(ctx context.Context, owner, id string, objs []*store.CalendarObject, lim store.OwnerLimits, worker store.WorkerWrap, mark string) error {
+	err := c.CalendarStore.ReplaceSealedSubscription(ctx, owner, id, objs, lim, worker, mark)
 	c.stop()
 	return err
 }

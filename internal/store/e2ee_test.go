@@ -294,12 +294,12 @@ func TestHostedModeRefusesPlaintextAndBadSkeletons(t *testing.T) {
 	if err := st.Calendars().CreateSubscribedCalendar(ctx, subCal, sub, 50, 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, subCal.ID, []*store.CalendarObject{
+	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, u.ID, subCal.ID, []*store.CalendarObject{
 		{Name: "f1.ics", Component: "VEVENT", UID: "f-1", Data: v2Skel("f-1", "SUMMARY:Plain")},
 	}, store.OwnerLimits{}, []byte("feed-key")); !errors.Is(err, store.ErrPlaintextRefused) {
 		t.Fatalf("plaintext subscription replace: got %v, want ErrPlaintextRefused", err)
 	}
-	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, subCal.ID, []*store.CalendarObject{
+	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, u.ID, subCal.ID, []*store.CalendarObject{
 		{Name: "f1.ics", Component: "VEVENT", UID: "f-1", Data: v2Skel("f-1"), Sealed: mustKCP2(t, contentkey.PartV2{Kind: contentkey.PartBase, Seq: 1,
 			Ref: contentkey.RefWorker, KeyVersion: 1, WorkerKey: strings.Repeat("0a", 16), Provenance: "feed", Sealed: []byte("ct")})},
 	}, store.OwnerLimits{}, []byte("feed-key")); err != nil {
@@ -1521,7 +1521,7 @@ func TestHostedKeyLimits(t *testing.T) {
 				seq, prev, _ := next("grant", cal.ID)
 				_, raw := mustSignRec(t, contentkey.TypeGrant, string(store.DefaultOrg), signer, key,
 					[]byte(cal.ID), seq, prev, []byte("grant"), []byte("group"), []byte(g.ID), []byte("editor"), hash[:], emptyV2List(t), emptyV2List(t))
-				return st.E2EE().BootstrapGroupGrant(ctx, store.DefaultOrg, cal.ID, g.ID, roster, raw, actor, false)
+				return st.E2EE().BootstrapGroupGrant(ctx, store.DefaultOrg, cal.ID, g.ID, roster, raw, actor, false, nil)
 			},
 			unslot: func(id string) error {
 				t.Helper()

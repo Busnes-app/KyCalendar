@@ -67,7 +67,10 @@ func (s *Server) handleE2EEPutGuests(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
 		return
 	}
-	if cal.OwnerKind != "user" || cal.OwnerID != user.ID || !access.CanEditEvents(cal, role) {
+	organizes := func(c *store.Calendar, r access.Role) bool {
+		return c.OwnerKind == "user" && c.OwnerID == user.ID && access.CanEditEvents(c, r)
+	}
+	if !organizes(cal, role) {
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Guests belong to an event in your own calendar", "code": "not_organizer"})
 		return
 	}
@@ -85,6 +88,7 @@ func (s *Server) handleE2EEPutGuests(w http.ResponseWriter, r *http.Request) {
 	if obj == nil {
 		return
 	}
+	obj.Writer = writerCheck(user, cal, organizes)
 	self, _ := itip.ParseAddress("mailto:" + user.Email)
 	write := scheduling.GuestWrite{Self: self, Next: next, Unchanged: req.GuestsUnchanged}
 	msgs, err := guestRows(user, &req, &write, time.Now().UTC())
