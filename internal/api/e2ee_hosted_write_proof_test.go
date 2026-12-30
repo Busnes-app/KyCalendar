@@ -14,7 +14,8 @@ import (
 )
 
 // On a hosted server a session alone changes no calendar: every sealed route with an unsafe method asks for
-// the proof, but for the four that say why not (hostedProofless), and so do the routes of outside calendars.
+// the proof, but for the four that say why not (hostedProofless), and so do the routes of outside calendars
+// and of a member's booking pages.
 // A new route is covered without being named.
 func TestEveryHostedWriteNeedsADeviceProof(t *testing.T) {
 	w := newP6World(t)
@@ -26,7 +27,8 @@ func TestEveryHostedWriteNeedsADeviceProof(t *testing.T) {
 	writes := 0
 	for _, pattern := range api.RoutesForTest(w.srv) {
 		method, path, _ := strings.Cut(pattern, " ")
-		outside := strings.HasPrefix(path, "/api/subscriptions") || strings.HasPrefix(path, "/api/calendars/")
+		outside := strings.HasPrefix(path, "/api/subscriptions") || strings.HasPrefix(path, "/api/calendars/") ||
+			strings.HasPrefix(path, "/api/booking-types")
 		if method == "GET" || !outside && !strings.HasPrefix(path, "/api/e2ee/v1/") {
 			continue
 		}
@@ -38,7 +40,7 @@ func TestEveryHostedWriteNeedsADeviceProof(t *testing.T) {
 		delete(proofless, pattern)
 		writes++
 	}
-	if len(proofless) != 0 || writes < 22 {
+	if len(proofless) != 0 || writes < 26 {
 		t.Errorf("%d writes were tried, not there: %v", writes, proofless)
 	}
 }

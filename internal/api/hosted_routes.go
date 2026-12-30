@@ -118,18 +118,8 @@ var hostedRouteAllowlist = map[string]bool{
 // commit 27ae9e12 until P8 migrates the suite end-to-end harness to E2EE.
 func (s *Server) hosted() bool { return s.config.Tenancy.Multi }
 
-// Booking-page management uses the same enrollment boundary as sealed writes, after the
-// everyday-session check.
-func (s *Server) requireEnrolledEveryday(h http.HandlerFunc) http.HandlerFunc {
-	return s.requireEveryday(func(w http.ResponseWriter, r *http.Request) {
-		if s.checkHostedEnrollment(w, r, sessionUser(r.Context())) {
-			h(w, r)
-		}
-	})
-}
-
-// requireSignedEveryday is for the hosted writes outside the sealed API that change a member's calendars:
-// the device proof every sealed write needs, and no administrator.
+// requireSignedEveryday is for the hosted writes outside the sealed API that change a member's calendars
+// or booking pages: the device proof every sealed write needs, and no administrator.
 func (s *Server) requireSignedEveryday(h http.HandlerFunc) http.HandlerFunc {
 	return s.requireE2EE(false, func(w http.ResponseWriter, r *http.Request) {
 		if s.refuseAdmin(w, sessionUser(r.Context())) {
@@ -197,10 +187,10 @@ func (s *Server) hostedRoutes() {
 	s.handleHosted("GET /api/freebusy", s.requireEveryday(s.handleFreeBusy))
 
 	s.handleHosted("GET /api/booking-types", s.requireEveryday(s.handleListBookingTypes))
-	s.handleHosted("POST /api/booking-types", s.requireEnrolledEveryday(s.handleCreateBookingType))
-	s.handleHosted("PUT /api/booking-types/{id}", s.requireEnrolledEveryday(s.handleUpdateBookingType))
-	s.handleHosted("POST /api/booking-types/{id}/rotate", s.requireEnrolledEveryday(s.handleRotateBookingType))
-	s.handleHosted("DELETE /api/booking-types/{id}", s.requireEnrolledEveryday(s.handleDeleteBookingType))
+	s.handleHosted("POST /api/booking-types", s.requireSignedEveryday(s.handleCreateBookingType))
+	s.handleHosted("PUT /api/booking-types/{id}", s.requireSignedEveryday(s.handleUpdateBookingType))
+	s.handleHosted("POST /api/booking-types/{id}/rotate", s.requireSignedEveryday(s.handleRotateBookingType))
+	s.handleHosted("DELETE /api/booking-types/{id}", s.requireSignedEveryday(s.handleDeleteBookingType))
 	s.handleHosted("GET /api/book/{slug}", http.HandlerFunc(s.handleBookingPage))
 	s.handleHosted("POST /api/book/{slug}/hold", http.HandlerFunc(s.handleBookingHold))
 	s.handleHosted("POST /api/book/confirm/view", http.HandlerFunc(s.handleBookingConfirmView))

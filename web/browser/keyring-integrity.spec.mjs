@@ -1253,6 +1253,11 @@ test.describe('events with guests', () => {
       await expect(row(page, g)).toBeVisible();
     }
   }
+  /** The dialog is gone and the calendar has loaded what was saved. Opened sooner, an event is still the one from before. */
+  const closed = async ({ page, dialog }) => {
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText('Loading events…')).toHaveCount(0);
+  };
   /** Opens the event once the calendar shows what its inbox pass filed. */
   const openOnce = ({ page, dialog }, title, address, text) => expect(async () => {
     if (await dialog.count()) await page.keyboard.press('Escape');
@@ -1313,7 +1318,7 @@ test.describe('events with guests', () => {
     await anna.dialog.getByRole('button', { name: 'Save…' }).click();
     await anna.dialog.getByRole('checkbox', { name: 'cleo@example.test' }).uncheck();
     await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     await shown(anna.page, 'Private lunch').click();
     await expect(anna.dialog.getByRole('note')).toContainText('Not sent to these guests yet: cleo@example.test');
     await expect(row(anna.page, 'ben@example.test')).toContainText('Said Yes, before the time or place changed');
@@ -1339,7 +1344,7 @@ test.describe('events with guests', () => {
     await anna.dialog.getByRole('button', { name: 'Save…' }).click();
     await expect(row(anna.page, 'ben@example.test')).toContainText('no longer invited');
     await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     await shown(anna.page, 'Private lunch').click();
     await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
     await expect(anna.dialog.getByRole('heading', { name: 'Cancel this event and tell 1 person?' })).toBeVisible();
@@ -1484,7 +1489,7 @@ test.describe('events with guests', () => {
     await draft(anna, 'Private talk', 'ben@example.test');
     await anna.dialog.getByRole('button', { name: 'Save…' }).click();
     await anna.dialog.getByRole('button', { name: 'Save and send' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     town.expire = false;
     await shown(anna.page, 'Private talk').click();
     await expect(row(anna.page, 'ben@example.test')).toContainText("couldn't be delivered within a day");
@@ -1534,7 +1539,7 @@ test.describe('events with guests', () => {
     await save(second);
     await expect(other.dialog).toHaveCount(0);
     go();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     expect(posts).toBe(2);
     await second.close();
     town.expire = false;
@@ -1546,13 +1551,13 @@ test.describe('events with guests', () => {
     await expect(anna.dialog.getByRole('alert')).toContainText('Nobody in your organization uses cleo@example.test any more.');
     await shot(anna.page, 'left');
     await anna.dialog.getByRole('button', { name: 'Send again to ben@example.test' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     expect(ben.store.inbox).toHaveLength(1);
     await shown(anna.page, 'Private one').click();
     await anna.dialog.getByRole('button', { name: 'Cancel event…' }).click();
     for (const name of ['ben', 'cleo']) await anna.dialog.getByRole('checkbox', { name: name + '@example.test' }).uncheck();
     await anna.dialog.getByRole('button', { name: 'Cancel event' }).click();
-    await expect(anna.dialog).toHaveCount(0);
+    await closed(anna);
     await shown(anna.page, 'Cancelled: Private one').click();
     await anna.dialog.getByRole('button', { name: 'Send again to ben@example.test' }).click();
     await expect(anna.dialog).toHaveCount(0);
