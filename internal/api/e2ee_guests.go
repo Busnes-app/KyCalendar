@@ -181,7 +181,7 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 			return nil, err
 		}
 		if q.KyPost != nil {
-			if _, err := mailMessage(q, m, now); err != nil {
+			if _, err := mailMessage(q, m); err != nil {
 				return nil, err
 			}
 			m.EventUID = skeletonUID(write.Next)
@@ -213,12 +213,17 @@ func guestRows(user *store.User, req *e2eePutGuestsRequest, write *scheduling.Gu
 var errInvitationsOff = &scheduling.GuestRefusal{Code: "invitations_unavailable", Msg: "Inviting people isn't available yet"}
 
 // errAddressChanged: the account's keys name it by another address than it has now. Everything it signs
-// about a guest would go out under an address that isn't theirs any more, and be refused by who gets it.
+// about a guest or a shared calendar would go out under an address that isn't theirs any more, and be
+// refused by who gets it.
 var errAddressChanged = &scheduling.GuestRefusal{Code: "address_changed", Msg: "Your address isn't the one your calendar keys were made for"}
 
+// errOwnerAddressChanged says the same to a manager, of the calendar's owner.
+var errOwnerAddressChanged = &scheduling.GuestRefusal{Code: "owner_address_changed", Msg: "The owner's address isn't the one their calendar keys were made for"}
+
 // addressHolds refuses, with errAddressChanged, what goes out in user's name to an event's people: on saving an
-// event with guests, on an answer, and again when either is delivered (scheduling.Scheduler.AddressHolds). An
-// account without keys has signed nothing, and its server-made answers name the address it has.
+// event with guests, on an answer, and again when either is delivered (scheduling.Scheduler.AddressHolds); and
+// before anyone gets more access to a calendar of theirs (refuseNewShare). An account without keys has signed
+// nothing, and its server-made answers name the address it has.
 func (s *Server) addressHolds(ctx context.Context, user *store.User) error {
 	acct, err := s.verifiedAccountChains(ctx, store.OrgOf(user), user.ID)
 	if err != nil || acct == nil || acct.bundles == nil {
@@ -262,6 +267,11 @@ func (s *Server) checkGuests(ctx context.Context, org store.OrgID, user *store.U
 	}
 	for i := range req.Messages {
 		if rows[i].Kind == store.OutboxKyPost {
+			// Only here, not with the message's form: a change already stored is answered as it was,
+			// also when it comes again after its messages' time.
+			if err := mailInTime(rows[i], time.Now()); err != nil {
+				return err
+			}
 			to := write.Messages[i].To
 			var refused *e2eeOutboxError
 			if err := s.outsideOrg(ctx, org, to); errors.As(err, &refused) {
@@ -337,7 +347,7 @@ func (s *Server) writeGuestError(w http.ResponseWriter, err error) {
 		return
 	}
 	status := http.StatusUnprocessableEntity
-	if g.Code == "not_organizer" || g.Code == "invitations_unavailable" || g.Code == "address_changed" {
+	if g.Code == "not_organizer" || g.Code == "invitations_unavailable" || g.Code == "address_changed" || g.Code == "owner_address_changed" {
 		status = http.StatusForbidden
 	}
 	guests := make([]string, len(g.Guests))

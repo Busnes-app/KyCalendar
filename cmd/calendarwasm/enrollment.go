@@ -104,7 +104,9 @@ func unlockAccount(in [][]byte) (any, error) {
 		return nil, err
 	}
 	activeAccount = unlockedAccount{UnlockedAccount: *account, signerSeeds: bytes.Clone(in[1][65:129])}
-	return map[string]any{"safetyNumber": account.SafetyNumber, "defaultCalendarID": account.DefaultCalendarID}, nil
+	head, _ := account.Directory[account.Account].Bundles.Head()
+	return map[string]any{"safetyNumber": account.SafetyNumber, "defaultCalendarID": account.DefaultCalendarID,
+		"email": string(head.Field("email"))}, nil
 }
 
 func personalMetadata(in [][]byte) (any, error) {

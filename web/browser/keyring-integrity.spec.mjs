@@ -1185,6 +1185,53 @@ async function three(browser, more = {}) {
   return { town, anna: await open('anna'), ben: await open('ben'), cleo: await open('cleo') };
 }
 
+test('after a change of address nothing new is shared or accepted, both sides are told why, and access can still end', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const { anna, ben } = await three(browser, { sharing: true });
+  const phone = test.info().project.use.viewport.width <= 720;
+  const again = async (who) => { await who.again(); if (phone) await who.page.locator('.ky-sidebar summary', { hasText: 'Calendars' }).click(); };
+  const share = async (name) => {
+    await anna.dialog.getByLabel("Member's email").fill(name + '@example.test');
+    await anna.dialog.getByRole('button', { name: 'Share', exact: true }).click();
+  };
+  await again(anna);
+  await anna.page.getByRole('button', { name: 'Add a calendar' }).click();
+  await anna.page.getByRole('menuitem', { name: 'New calendar' }).click();
+  await anna.page.getByLabel('Name', { exact: true }).fill('Private choir');
+  await anna.page.getByRole('button', { name: 'Add calendar' }).click();
+  await anna.page.getByRole('button', { name: 'Share Private choir' }).click();
+  await share('ben');
+  await expect(anna.dialog.locator('.safety-number')).toHaveText(ben.store.safetyNumber);
+
+  // Ben hasn't accepted yet when the server knows Anna by another address: Ben is told why it stays closed.
+  anna.store.move('anna.new@example.test');
+  await again(ben);
+  await expect(ben.page.getByText("its owner set up Calendar with an address that isn't theirs now")).toBeVisible();
+  await expect(ben.page.getByRole('button', { name: 'Review and open' })).toHaveCount(0);
+  // Anna is told instead of "Shared", and nothing leaves her browser.
+  anna.store.writes.length = 0;
+  await share('cleo');
+  await expect(anna.dialog.getByRole('alert')).toContainText('Your address changed after your calendar was set up');
+  await expect(anna.dialog.getByLabel('Access for cleo@example.test')).toHaveCount(0);
+  expect(anna.store.writes).toEqual([]);
+
+  // With Ben's address changed instead, Ben can't accept, and the dialog says why.
+  anna.store.move('anna@example.test');
+  ben.store.move('ben.new@example.test');
+  await again(ben);
+  await ben.page.getByRole('button', { name: 'Review and open' }).click();
+  await ben.dialog.getByRole('button', { name: 'Open calendar' }).click();
+  await expect(ben.dialog.getByRole('alert')).toContainText('Your address changed after your calendar was set up');
+  expect(ben.store.writes).toEqual([]);
+
+  // Whatever changed, Anna can stop sharing.
+  anna.store.move('anna.new@example.test');
+  anna.page.on('dialog', d => d.accept());
+  await anna.dialog.getByRole('button', { name: 'Stop sharing with ben@example.test' }).click();
+  const choir = [...anna.store.collections.values()].at(-1);
+  await expect.poll(() => [choir.members.size, choir.rotate]).toEqual([0, false]);
+});
+
 test('a calendar is shared, edited by the other person and taken back; who stays keeps it', async ({ browser }) => {
   test.setTimeout(120_000);
   const { town, anna, ben, cleo } = await three(browser, { sharing: true });

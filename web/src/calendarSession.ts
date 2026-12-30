@@ -1,6 +1,6 @@
 import { liveCalendarSession } from './calendarHandoff';
 import { storeKeyAgain } from './calendarAccount';
-import { calendarCrypto, wipeCalendarAccount, type GuestOperation } from './calendarWasm';
+import { calendarCrypto, wipeCalendarAccount, type AccountIdentity, type GuestOperation } from './calendarWasm';
 import { keepGrantMarks } from './grantMarks';
 import { openKeyringStore, KeyringError, loadCachedKek, type CachedKek } from './ky-ui/keyring';
 
@@ -68,7 +68,7 @@ export type SignedWrite = { body?: string; query?: string; ifMatch?: string; ifN
 // A single document owns the Wasm instance. Aborting its lifetime also fences
 // pending fetches and late crypto results before another account can use them.
 export class CalendarSession {
-  identity?: { safetyNumber: string; defaultCalendarID: string };
+  identity?: AccountIdentity;
   readonly store = openKeyringStore('calendar');
   readonly lifetime = new AbortController();
   /** The Krotri Mail cell of the user's organization: mail to and from people outside is sealed for it. */

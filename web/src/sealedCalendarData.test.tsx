@@ -48,7 +48,7 @@ const item = (name: string, extra: Partial<PersonalItem> = {}): PersonalItem => 
 it('lists collections with this browser\'s colours and the right role', async () => {
   localStorage.setItem('kycalendar.calendarColors', JSON.stringify({ work: '#123456', tasks: 'red' }));
   vi.mocked(personalCalendars).mockResolvedValue([work, lists, closed]);
-  const s = Object.assign(session(), { identity: { safetyNumber: '', defaultCalendarID: 'tasks' } });
+  const s = Object.assign(session(), { identity: { safetyNumber: '', defaultCalendarID: 'tasks', email: '' } });
   const rows = await sealedCalendarData(s).listCalendars();
   // The default collection lists first.
   expect(rows.map((r) => [r.id, r.color, r.role, r.kind])).toEqual([
@@ -353,6 +353,16 @@ it('opens a calendar from someone new only once the user accepts the identity sh
   fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
   expect(vi.mocked(confirmMember).mock.calls.at(1)).toEqual([s, 'usr_ann', 'cd', { address: 'ann@example.test', shared: 'closed' }]);
+});
+
+it('says that the owner has another address now, and offers nothing', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([{ ...closed, name: 'Shared calendar', changedMembers: [], shared: { owner: '' }, ownerMoved: true }]);
+  const data = sealedCalendarData(session());
+  const [row] = await data.listCalendars();
+  const { RowNote } = data;
+  render(<>{RowNote && <RowNote calendar={row} onChanged={() => {}} />}</>);
+  expect(screen.getByRole('status').textContent).toContain("an address that isn't theirs now");
+  expect(screen.queryByRole('button')).toBeNull();
 });
 
 it('a changed owner key is confirmed as a change, never as someone new', async () => {

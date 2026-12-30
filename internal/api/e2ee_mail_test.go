@@ -115,6 +115,38 @@ func TestGuestsOutsideByMail(t *testing.T) {
 	}
 }
 
+// The page sends a save whose answer was lost again, as it was. That may be after its mail's time: the
+// save is answered as before, and only one that isn't stored is refused for it.
+func TestASaveComesAgainAfterItsMailsTime(t *testing.T) {
+	w := newGuestWorld(t, outside)
+	soon := func() (map[string]any, time.Time) {
+		m := w.mail(pat, "REQUEST")
+		at := time.Now().Truncate(time.Second).Add(3 * time.Second)
+		m["kypost"].(map[string]any)["expires"] = at.Unix()
+		return m, at
+	}
+	m, at := soon()
+	queued := func() (n int) {
+		t.Helper()
+		if err := w.db().QueryRow(`SELECT COUNT(*) FROM scheduling_outbox`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	body := w.save(w.event(0, []string{pat}), []map[string]any{m})
+	etag := w.ok(w.alice.putGuests(w.path(), "", body))
+	next, _ := soon()
+	change := w.save(w.event(1, []string{pat}, "T090000Z\r\nDTEND=>T093000Z\r\nDTEND"), []map[string]any{next})
+	time.Sleep(time.Until(at.Add(1100 * time.Millisecond)))
+	if again := w.ok(w.alice.putGuests(w.path(), "", body)); again != etag || queued() != 1 {
+		t.Fatalf("again: %s with %d messages, want %s and 1", again, queued(), etag)
+	}
+	w.refused("a change that isn't stored", w.alice.putGuests(w.path(), etag, change), 422, "bad_kypost", "")
+	if w.stored().ETag != etag || queued() != 1 {
+		t.Fatal("a refused change left something behind")
+	}
+}
+
 // A new event has nobody to call off, by mail or inside.
 func TestNewEventCancelsNobody(t *testing.T) {
 	for _, setting := range []string{config.InvitationsOutside, config.InvitationsPlan, config.InvitationsOff} {

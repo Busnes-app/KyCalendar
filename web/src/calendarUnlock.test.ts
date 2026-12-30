@@ -28,7 +28,7 @@ vi.mock('./calendarAccount', async importActual => ({
   isCalendarSetUp: () => server.setUp(),
   openCalendarAccount: async (_a: unknown, _k: unknown, _c: unknown, _s: unknown, check: () => Promise<void>) => {
     await check();
-    return { safetyNumber: '', defaultCalendarID: 'personal' };
+    return { safetyNumber: '', defaultCalendarID: 'personal', email: '' };
   },
 }));
 
