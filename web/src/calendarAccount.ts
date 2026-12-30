@@ -4,7 +4,7 @@ import { calendarCrypto, wipeCalendarAccount, type CalendarMember, type ChangedM
 import { shownText } from './calendarApi';
 import { sawGrant, seenGrant } from './grantMarks';
 import { inTime, sharedLoads, sharedMost, sharedOpenLimit, sideBySide, unless } from './sideBySide';
-import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
+import { encodeBytes, KeyringError, openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
 
 type Account = { accountID: string; orgID: string; email: string };
 type Allowance = { capability: Uint8Array; code: string; pk: string };
@@ -96,11 +96,78 @@ export class CalendarNoAddress extends Error {
 
 export async function isCalendarSetUp(signal: AbortSignal) { return await readSlot(signal) !== null; }
 
+/** The account's copy is there, and this key doesn't open it. */
+export class CalendarKeyMismatch extends Error {
+  constructor() { super('This key does not open your calendar.'); this.name = 'CalendarKeyMismatch'; }
+}
+
+const slotContext = (orgId: string, kek: CachedKek) =>
+  ({ app: 'kycalendar', orgId, userId: kek.scope[2], purpose: 'slot-seed', keyVersion: kek.key_version });
+
+/** The seeds in a copy; the caller wipes them. */
+async function openCopy(orgID: string, kek: CachedKek, wrapped: Uint8Array): Promise<Uint8Array> {
+  try { return await openEnvelope(kek.kek, slotContext(orgID, kek), wrapped); }
+  catch (error) { throw error instanceof KeyringError && error.code === 'decrypt_failed' ? new CalendarKeyMismatch() : error; }
+}
+
+async function opens(orgID: string, kek: CachedKek, wrapped: Uint8Array) {
+  try { (await openCopy(orgID, kek, wrapped)).fill(0); return true; }
+  catch (error) { if (error instanceof CalendarKeyMismatch) return false; throw error; }
+}
+
+/** Whether `kek` is the one to keep: it opens the account's copy, or there is none yet. It throws if that can't be read. */
+export async function keyFits(orgID: string, kek: CachedKek, signal: AbortSignal) {
+  const slot = await readSlot(signal);
+  return !slot || await opens(orgID, kek, slot.wrapped);
+}
+
+/** Stores the account's copy again under `fresh`, the key this sign-in delivered, in the place of the one that only
+ * `held`, the key this browser keeps, opens. The server takes it for exactly the copy read here. `fresh` takes the
+ * place of `held` only once the server's copy was read again and opens with it, whatever was answered: until then
+ * nothing here changes and it throws. 'sign-in': the server wants the sign-in confirmed first. */
+export async function storeKeyAgain(orgID: string, held: CachedKek, fresh: CachedKek, session: CalendarSession): Promise<'stored' | 'sign-in'> {
+  const signal = session.lifetime.signal;
+  await session.guard(true);
+  const slot = await readSlot(signal);
+  if (!slot) throw new Error('Calendar keyring slot unavailable.');
+  if (!await opens(orgID, fresh, slot.wrapped)) { // or another browser stored it meanwhile
+    const seeds = await openCopy(orgID, held, slot.wrapped);
+    let wrapped: Uint8Array;
+    try {
+      wrapped = await sealEnvelope(fresh.kek, slotContext(orgID, fresh), seeds);
+      const back = await openCopy(orgID, fresh, wrapped); // these seeds are nowhere else once it is sent
+      const same = back.length === seeds.length && back.every((byte, i) => byte === seeds[i]);
+      back.fill(0);
+      if (!same) throw new Error('Your key was not stored.');
+    } finally { seeds.fill(0); }
+    const replaces = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(slot.wrapped)));
+    const body = JSON.stringify({ replaces: standardBase64(replaces), wrapped: standardBase64(wrapped) });
+    const proof = await session.writeProof('PUT', api + '/keyring', { body });
+    try {
+      const response = await secureFetch(api + '/keyring', { method: 'PUT', body, signal, cache: 'no-store', mode: 'same-origin', redirect: 'error',
+        headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof } });
+      if (response.status === 403 && (await response.json().catch(() => null))?.code === 'reauth_required') return 'sign-in';
+    } catch (error) {
+      if (signal.aborted || error instanceof ReloadRequired) throw error;
+      // It may be stored all the same: the copy read next says.
+    }
+    const now = await readSlot(signal);
+    if (!now || !await opens(orgID, fresh, now.wrapped)) throw new Error('Your key was not stored.');
+  }
+  await session.handoffStore().putKek(fresh);
+  return 'stored';
+}
+
+const standardBase64 = (bytes: Uint8Array) => {
+  const text = encodeBytes(bytes).replaceAll('-', '+').replaceAll('_', '/');
+  return text.padEnd(Math.ceil(text.length / 4) * 4, '=');
+};
+
 /** Read enrollment state before any write. A dropped response and a conflict both
  * lead through the committed slot and signed chains; a failed read never restarts setup. */
 export async function openCalendarAccount(account: Account, kek: CachedKek, allowance: Allowance | undefined,
     signal: AbortSignal, guard: () => Promise<void>) {
-  const ctx = { app: 'kycalendar', orgId: account.orgID, userId: kek.scope[2], purpose: 'slot-seed', keyVersion: kek.key_version };
+  const ctx = slotContext(account.orgID, kek);
   const check = async () => { await guard(); signal.throwIfAborted(); };
   await check();
   let slot = await readSlot(signal);
@@ -148,7 +215,7 @@ export async function openCalendarAccount(account: Account, kek: CachedKek, allo
     readPins(signal),
   ]);
   await check();
-  const payload = await openEnvelope(kek.kek, ctx, slot.wrapped);
+  const payload = await openCopy(account.orgID, kek, slot.wrapped);
   try {
     await check();
     const identity = await calendarCrypto.unlockAccount({

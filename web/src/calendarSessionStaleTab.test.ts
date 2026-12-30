@@ -53,3 +53,19 @@ it('signing out from a tab that already locked itself still clears the shared ke
   expect(store.deleteKek).toHaveBeenCalledOnce();
   expect(store.purgeSeeds).toHaveBeenCalledOnce();
 });
+
+it.each([['keyring_version', { keyring_version: 'newer' }], ['key_version', { key_version: 2 }]])(
+  'a tab that finds another tab\'s newer key (%s) locks only itself', async (_name, change) => {
+    vi.mocked(loadCachedKek).mockResolvedValue({ ...key, ...change });
+    const before = localStorage.getItem(epochKey);
+    await expect(stale.guard()).rejects.toThrow('Calendar key changed.');
+    expect(locked).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(epochKey)).toBe(before);
+    expect(store.deleteKek).not.toHaveBeenCalled(); // it may be the only one that opens the calendar
+  });
+
+it('a tab whose key is gone still revokes', async () => {
+  vi.mocked(loadCachedKek).mockResolvedValue(null);
+  await expect(stale.guard()).rejects.toThrow('Calendar key changed.');
+  expect(store.deleteKek).toHaveBeenCalledOnce();
+});

@@ -1,4 +1,5 @@
 import { liveCalendarSession } from './calendarHandoff';
+import { storeKeyAgain } from './calendarAccount';
 import { calendarCrypto, wipeCalendarAccount, type GuestOperation } from './calendarWasm';
 import { keepGrantMarks } from './grantMarks';
 import { openKeyringStore, KeyringError, loadCachedKek, type CachedKek } from './ky-ui/keyring';
@@ -74,6 +75,8 @@ export class CalendarSession {
   mailCell?: string;
   /** The server takes new shares of the user's own calendars, as its settings say. */
   sharing = false;
+  /** The key this sign-in delivered, where only the one this browser keeps opens the account's copy (storeKeyAgain). */
+  fresh?: CachedKek;
   private readonly channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
   private readonly initialEpoch: number | null;
   private checkedAt = 0;
@@ -109,6 +112,7 @@ export class CalendarSession {
     clearInterval(this.timer);
     this.channel?.close();
     this.cached = undefined;
+    this.fresh = undefined;
     this.identity = undefined;
     this.session = undefined;
     wipeCalendarAccount();
@@ -167,6 +171,19 @@ export class CalendarSession {
 
   /** With kept false the key is in this page's memory only, and the browser's store says nothing about it. */
   use(kek: CachedKek, kept = true) { this.checkEpoch(); this.cached = kek; this.kept = kept; keepGrantMarks(kept); }
+
+  /** Stores the account's copy again under `fresh` and goes on with that key (storeKeyAgain). */
+  async storeAgain() {
+    this.checkEpoch();
+    if (!this.session || !this.cached || !this.fresh) throw new Error('Calendar locked.');
+    const fresh = this.fresh;
+    const outcome = await storeKeyAgain(this.session.orgID, this.cached, fresh, this);
+    if (outcome === 'stored') {
+      this.use(fresh);
+      this.fresh = undefined;
+    }
+    return outcome;
+  }
 
   private async refresh() {
     this.checkedAt = 0;
@@ -234,12 +251,18 @@ export class CalendarSession {
     this.checkEpoch();
     if (!this.session || !this.cached) throw new Error('Calendar locked.');
     if (this.kept) {
-      let stored;
+      const known = [this.cached, this.fresh]; // storeAgain may put the one in the other's place meanwhile
+      let stored: CachedKek | null | undefined;
       try { stored = await loadCachedKek(this.store, this.cached.scope); }
       catch { await this.revoke(); throw new Error('Calendar storage unavailable.'); }
       this.checkEpoch();
-      if (!stored || stored.keyring_version !== this.cached.keyring_version || stored.key_version !== this.cached.key_version) {
+      if (!stored) {
         await this.revoke();
+        throw new Error('Calendar key changed.');
+      }
+      // Another tab stored a newer key of the same account. It stays: a revoke here would wipe it.
+      if (!known.some(key => key && stored.keyring_version === key.keyring_version && stored.key_version === key.key_version)) {
+        this.lock();
         throw new Error('Calendar key changed.');
       }
     }

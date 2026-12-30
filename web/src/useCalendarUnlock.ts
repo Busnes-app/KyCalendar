@@ -3,7 +3,7 @@ import type { CalendarSession } from './calendarSession';
 import type { CalendarAccountUser } from './calendarUnlock';
 
 export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: string) {
-  const [state, setState] = useState<'checking' | 'locked' | 'open' | 'unused' | 'ended' | 'unaddressed'>('checking');
+  const [state, setState] = useState<'checking' | 'locked' | 'open' | 'unused' | 'ended' | 'unaddressed' | 'mismatch'>('checking');
   // 'ended': an export-only sign-in that was in use is over (its hour, a paid plan, another sign-in).
   const session = useRef<CalendarSession | null>(null);
   const id = user?.id;
@@ -37,7 +37,8 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
       } catch (error) {
         if (cancelled) return;
         used = error instanceof Error && error.name === 'CalendarNotSetUp';
-        setState(used ? 'unused' : error instanceof Error && error.name === 'CalendarNoAddress' ? 'unaddressed' : 'locked');
+        const name = error instanceof Error ? error.name : '';
+        setState(used ? 'unused' : name === 'CalendarNoAddress' ? 'unaddressed' : name === 'CalendarKeyMismatch' ? 'mismatch' : 'locked');
       }
     });
     return () => {

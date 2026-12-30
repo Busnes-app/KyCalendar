@@ -26,6 +26,7 @@ vi.mock('./calendarWasm', () => ({
 vi.mock('./calendarAccount', async importActual => ({
   ...await importActual<typeof import('./calendarAccount')>(),
   isCalendarSetUp: () => server.setUp(),
+  keyFits: async () => true,
   openCalendarAccount: async (_a: unknown, _k: unknown, _c: unknown, _s: unknown, check: () => Promise<void>) => {
     await check();
     return { safetyNumber: '', defaultCalendarID: 'personal' };
