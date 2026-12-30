@@ -376,3 +376,116 @@ func TestConfiguredDirectoryLeavesOtherBindingsAlone(t *testing.T) {
 		t.Fatalf("made an account: %+v", u)
 	}
 }
+
+// SCIM says no time, so its activation from before a removal, delivered after it, makes the account active
+// until SCIM's own removal arrives. It brings no sign-in back, and a new one is KyIdentity's to give.
+func TestALateSCIMActivationBringsNoSignInBack(t *testing.T) {
+	const password = "the password of the old phone"
+	for _, owner := range []string{"scim", "kysignon"} {
+		t.Run(owner, func(t *testing.T) {
+			h := newHandConfigured(t)
+			h.config.Captcha.Provider = "none"
+			db := rawSQL(t, h.Server)
+			activation := scimUser("ann", "ann")
+			activation["roles"] = []any{}
+			if owner == "scim" {
+				if w := scimCall(t, h.Server, "POST", "/scim/v2/Users", activation); w.Code != http.StatusCreated {
+					t.Fatalf("SCIM create: %d %s", w.Code, w.Body)
+				}
+			} else {
+				h.send("user.created", annBody(1, true, "Ann", ""))
+			}
+			u, err := h.store.Users().GetUserBySSO(t.Context(), owner, "ann")
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := h.signIn("ann")
+			if in == nil || !signedIn(h.Server, in) {
+				t.Fatal("could not sign in")
+			}
+			for _, q := range []string{
+				`INSERT INTO app_passwords (id, user_id, label, hash, created_at) VALUES ('a1', '` + u.ID + `', 'old phone', '` + crypto.SHA256Hex([]byte(password)) + `', CURRENT_TIMESTAMP)`,
+				`INSERT INTO device_pairings (secret, user_id, created_at, authenticated_at, expires_at) VALUES ('d1', '` + u.ID + `', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '2099-01-01 00:00:00')`,
+				`INSERT INTO mfa_challenges (token_hash, user_id, expires_at) VALUES ('m1', '` + u.ID + `', '2099-01-01 00:00:00')`,
+			} {
+				if _, err := db.Exec(q); err != nil {
+					t.Fatalf("%s: %v", q, err)
+				}
+			}
+			grants := func() (n int) {
+				t.Helper()
+				for _, table := range []string{"sessions", "mfa_challenges", "device_pairings", "app_passwords"} {
+					var rows int
+					if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE user_id = '` + u.ID + `'`).Scan(&rows); err != nil {
+						t.Fatal(err)
+					}
+					n += rows
+				}
+				return n
+			}
+			// closed wants no way in without KyIdentity: not what ann had, no password, nothing KyIdentity refuses.
+			closed := func(when, status string) {
+				t.Helper()
+				if got := issuerOf(t, h.Server, u.ID); got.Status != status || got.Role != "user" {
+					t.Fatalf("%s: %+v, want %s", when, got, status)
+				}
+				if n := grants(); n != 0 || signedIn(h.Server, in) {
+					t.Errorf("%s: %d grants, signed in %v", when, n, signedIn(h.Server, in))
+				}
+				// There is no CalDAV any more: the app password gets what everybody gets, the web page.
+				dav := func(password string) *httptest.ResponseRecorder {
+					r := httptest.NewRequest("PROPFIND", "/dav/", nil)
+					if password != "" {
+						r.SetBasicAuth("ann", password)
+					}
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, r)
+					return w
+				}
+				if got, want := dav(password), dav(""); got.Code == http.StatusMultiStatus || got.Code != want.Code || got.Body.String() != want.Body.String() || len(got.Result().Cookies()) != len(want.Result().Cookies()) {
+					t.Errorf("%s: CalDAV with the app password: %d %s", when, got.Code, got.Body)
+				}
+				r := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"ann","password":"`+password+`"}`))
+				w := httptest.NewRecorder()
+				if h.ServeHTTP(w, r); w.Code != http.StatusUnauthorized || ssoSession(w) != nil {
+					t.Errorf("%s: a password: %d %s", when, w.Code, w.Body)
+				}
+				h.idp.tokenError = "invalid_grant"
+				if h.signIn("ann") != nil {
+					t.Errorf("%s: signed in although KyIdentity refused", when)
+				}
+				h.idp.tokenError = ""
+			}
+			if n := grants(); n != 4 {
+				t.Fatalf("%d grants before the removal, want 4", n)
+			}
+			h.send("user.updated", annBody(2, false, "Ann", `,"ky_reason":"access_ended"`))
+			closed("removed", "inactive")
+			if h.signIn("ann") != nil {
+				t.Error("signed in after the removal")
+			}
+
+			if w := scimCall(t, h.Server, "PUT", "/scim/v2/Users/"+u.ID, activation); w.Code != http.StatusOK {
+				t.Fatalf("the late activation: %d %s", w.Code, w.Body)
+			}
+			closed("the late activation", "active")
+
+			// Had KyIdentity let them in meanwhile, SCIM's removal ends that too.
+			again := h.signIn("ann")
+			if again == nil || !signedIn(h.Server, again) {
+				t.Fatal("KyIdentity's sign-in was refused")
+			}
+			removal := map[string]any{
+				"schemas":    []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+				"Operations": []any{map[string]any{"op": "replace", "path": "active", "value": false}},
+			}
+			if w := scimCall(t, h.Server, "PATCH", "/scim/v2/Users/"+u.ID, removal); w.Code != http.StatusOK && w.Code != http.StatusNoContent {
+				t.Fatalf("SCIM's removal: %d %s", w.Code, w.Body)
+			}
+			closed("SCIM's removal", "inactive")
+			if signedIn(h.Server, again) || h.signIn("ann") != nil {
+				t.Error("signed in after SCIM's removal")
+			}
+		})
+	}
+}
