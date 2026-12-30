@@ -95,7 +95,6 @@ type Server struct {
 	e2eeChains       e2eeChainCache
 	e2eeMaxChainLoad int     // 0 uses default maxChainLoad (4096)
 	orgs             orgPoll // the single-flight /api/suite/orgs poll (org_mirror.go)
-	erasedRetry      erasedRetry
 	scim             *scim.Server
 	recovery         recoveryClient
 	mux              *http.ServeMux

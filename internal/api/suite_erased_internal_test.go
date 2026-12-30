@@ -28,6 +28,8 @@ type erasedWorld struct {
 	size  int      // of a page; 0: everything
 	down  bool     // KyIdentity answers 503
 	asked []string // the since of every read
+
+	during func() // what happens while KyIdentity is asked
 }
 
 func newErasedWorld(t *testing.T) *erasedWorld {
@@ -46,6 +48,9 @@ func newErasedWorld(t *testing.T) *erasedWorld {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.asked = append(w.asked, r.URL.Query().Get("since"))
+		if w.during != nil {
+			w.during()
+		}
 		if w.down {
 			rw.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -130,18 +135,45 @@ func (w *erasedWorld) run() string {
 	return strings.Join(w.asked, " ")
 }
 
-func (w *erasedWorld) position() (p erasedPosition) {
+// stored reads a setting into v; none leaves it as it is.
+func (w *erasedWorld) stored(key string, v any) {
 	w.Helper()
-	v, err := w.s.store.Settings().GetSettings(w.Context(), store.ErasedPositionSetting)
+	got, err := w.s.store.Settings().GetSettings(w.Context(), key)
 	if err != nil {
 		w.Fatal(err)
 	}
-	if raw := v[store.ErasedPositionSetting]; raw != "" {
-		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+	if raw := got[key]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), v); err != nil {
 			w.Fatal(err)
 		}
 	}
+}
+
+func (w *erasedWorld) position() (p erasedPosition) {
+	w.Helper()
+	w.stored(store.ErasedPositionSetting, &p)
 	return p
+}
+
+func (w *erasedWorld) retry() (r erasedRetry) {
+	w.Helper()
+	w.stored(store.ErasedRetrySetting, &r)
+	return r
+}
+
+func (w *erasedWorld) setRetry(r erasedRetry) {
+	w.Helper()
+	if err := w.s.saveErased(w.Context(), store.ErasedRetrySetting, r); err != nil {
+		w.Fatal(err)
+	}
+}
+
+// due ends the wait after a failure.
+func (w *erasedWorld) due() {
+	w.Helper()
+	r := w.retry()
+	r.At = 0
+	w.setRetry(r)
 }
 
 // setPosition stores the position with a change.
@@ -149,8 +181,7 @@ func (w *erasedWorld) setPosition(change func(*erasedPosition)) {
 	w.Helper()
 	p := w.position()
 	change(&p)
-	raw, _ := json.Marshal(p)
-	if err := w.s.store.Settings().SetSetting(w.Context(), store.ErasedPositionSetting, string(raw)); err != nil {
+	if err := w.s.saveErased(w.Context(), store.ErasedPositionSetting, p); err != nil {
 		w.Fatal(err)
 	}
 }
@@ -175,8 +206,9 @@ func (f failForUsers) DeleteUser(ctx context.Context, id string) error {
 	return f.UserStore.DeleteUser(ctx, id)
 }
 
-// A message that never came is made up for: the person goes, in their own organisation only, and a sign-in
-// under way brings nobody back. Everybody else stays.
+// A message that never came is made up for: the person goes, and a sign-in under way brings nobody back. An
+// account of another organisation than the entry's loses its access for good and keeps its data. Everybody else
+// stays.
 func TestALostErasureIsMadeUpFor(t *testing.T) {
 	w := newErasedWorld(t)
 	w.people("org-a/ann", "org-a/ben", "org-b/cleo", "org-b/dora")
@@ -188,7 +220,19 @@ func TestALostErasureIsMadeUpFor(t *testing.T) {
 	if got := w.run(); got != "2" {
 		t.Errorf("asked since %q, want 2: the entry of the position and what follows", got)
 	}
-	w.here("ann's message was lost", "ann ben cleo dora", "ben cleo dora")
+	w.here("ann's message was lost", "ann ben dora", "ben dora")
+	revoked := func(update int64) { // each is newer than the last
+		t.Helper()
+		users := w.s.store.Users()
+		// An update that arrives now doesn't activate it.
+		if err := users.ResumeSSOUser(t.Context(), "usr_cleo", store.DirectoryOrder{Revision: update, Signed: time.Now().Add(time.Duration(update) * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		if u, err := users.GetUserByID(t.Context(), "usr_cleo"); err != nil || u.Status != "inactive" || u.Username != "removed:usr_cleo" {
+			t.Fatalf("cleo, erased under another organisation: %+v %v, want the account without its access", u, err)
+		}
+	}
+	revoked(1)
 	for _, sub := range []string{"ann", "nobody"} {
 		err := w.s.store.Users().CreateUser(t.Context(), &store.User{ID: "usr_again", Username: "again", Role: "user", Status: "active",
 			SSOProvider: "kysignon", SSOSubject: sub, SSOIssuer: w.bound, OrgID: "org-b"})
@@ -199,6 +243,11 @@ func TestALostErasureIsMadeUpFor(t *testing.T) {
 	if got := w.run(); got != "6" || w.position().Revision != 7 {
 		t.Errorf("then asked since %q from position %d, want 6 and 7", got, w.position().Revision)
 	}
+	w.setPosition(func(p *erasedPosition) { p.Began = 1 })
+	if got := w.run(); got != "0" || w.position().Revision != 7 {
+		t.Errorf("the daily pass asked since %q, position %d", got, w.position().Revision)
+	}
+	revoked(5)
 }
 
 // The whole list is read, page by page, and the position is the last one that is done.
@@ -230,9 +279,13 @@ func TestAnErasureThatFailsHoldsThePosition(t *testing.T) {
 	}
 	var waits []time.Duration
 	for range 7 {
-		w.s.erasedRetry.at = time.Time{}
+		w.due()
 		w.run()
-		waits = append(waits, w.s.erasedRetry.wait)
+		r := w.retry()
+		waits = append(waits, time.Duration(r.Wait)*time.Second)
+		if ahead := time.Until(time.Unix(r.At, 0)); ahead <= 0 || ahead > erasedWaitMax {
+			t.Fatalf("the next run is %v ahead", ahead)
+		}
 		if got := w.run(); got != "" {
 			t.Fatalf("asked since %q again at once", got)
 		}
@@ -241,11 +294,11 @@ func TestAnErasureThatFailsHoldsThePosition(t *testing.T) {
 		t.Errorf("waits %v", waits)
 	}
 	w.s.store = real
-	w.s.erasedRetry.at = time.Time{}
+	w.due()
 	w.run()
 	w.here("ben can go", "ann ben cleo", "")
-	if got := w.position().Revision; got != 3 || w.s.erasedRetry != (erasedRetry{}) {
-		t.Errorf("position %d, retry %+v", got, w.s.erasedRetry)
+	if got := w.position().Revision; got != 3 || w.retry() != (erasedRetry{}) {
+		t.Errorf("position %d, retry %+v", got, w.retry())
 	}
 }
 
@@ -263,8 +316,32 @@ func TestErasedWaitsWhileKyIdentityIsDown(t *testing.T) {
 	if got := w.position().Revision; got != 1 {
 		t.Errorf("position %d after a failed read", got)
 	}
+	// Whichever server is elected next keeps to the same wait, and lengthens it.
+	mine := w.s
+	other := NewServer(mine.config, mine.store)
+	t.Cleanup(other.Close)
+	other.signin.Store(mine.signin.Load())
+	w.s = other
+	if got := w.run(); got != "" {
+		t.Errorf("the next elected server asked since %q at once", got)
+	}
+	w.due()
+	if got := w.run(); got != "0" || w.retry().Wait != 240 {
+		t.Errorf("when the wait is over it asked since %q, then waits %d s, want 0 and 240", got, w.retry().Wait)
+	}
+	// A run that ends with the election counts as failed too.
+	w.due()
+	over, cancel := context.WithCancel(t.Context())
+	w.during = cancel
+	w.s.SyncErased(over)
+	w.during = nil
+	w.s = mine
+	if got := w.run(); got != "" || w.retry().Wait != 480 {
+		t.Errorf("after a run cut short: asked since %q, waits %d s, want nothing and 480", got, w.retry().Wait)
+	}
+	// A time further ahead than any wait is from a clock that was wrong.
+	w.setRetry(erasedRetry{Wait: 120, At: time.Now().Add(erasedWaitMax + time.Hour).Unix()})
 	w.down = false
-	w.s.erasedRetry.at = time.Time{}
 	w.run()
 	w.here("KyIdentity is back", "ann", "")
 }
@@ -360,7 +437,7 @@ func TestServersReadTheErasedListTogether(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, s := range servers {
 		wg.Go(func() {
-			if _, err := s.syncErased(t.Context()); err != nil {
+			if err := s.syncErased(t.Context()); err != nil {
 				t.Errorf("one of the servers: %v", err)
 			}
 		})
