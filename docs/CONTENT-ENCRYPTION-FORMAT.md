@@ -145,15 +145,19 @@ member a competing branch added gets nothing through it. Routes and composite st
 key signs record #1 only under a version no two accepted bundles name with different keys; a
 version an accepted identity change ended keeps its record #1 only under Rule 2, because such a
 record has no place on the device chain to fall inside the ended version's kept part. Named
-authority heads only move forward and must be served; a share keeps the newest version, every
-other record adds one above the highest; a rotate, reset or resolve lists exactly the holders its
+authority heads only move forward and must be served. A calendar's record made before its first grant
+names none. Once there are grants, only record #1 and a personal owner's rotate, reset or resolve may name
+none: the owner signs it, is its only holder, and it follows no record that names one. A share keeps the
+newest version, every other record adds one above the highest; a rotate, reset or resolve lists exactly the holders its
 head covers; only a resolve merges. On a calendar a manager or editor shares and rotates, and with
 no holder left after the last group's revoke, a manager or editor member of that group signs the
 handover and the next grant (EE6). A personal calendar never hands over: its owner is always a
 holder; on a group any member at the named roster head. A record an ended or void-added authority made is
 kept readable under Rule 2: its version is `Untrusted`, and the chain is `Due` while its head's
-version is untrusted or its holders no longer match the authority's head. A member checks of the
-holders' own keys only the owner's, whose bundles they know.
+version is untrusted or its holders no longer match the authority's head. A chain is `Due` too
+when a grant or roster record took somebody out who was let in before, or a roster record gave a member another
+bundle, unless the record that made the newest version names that record or a later one; letting them in again
+doesn't change this. A member checks of the holders' own keys only the owner's, whose bundles they know.
 
 **Wraps** (EE4(2), EE9(1)): a calendar or group key wrap (`VerifyWrap`) is valid while an
 accepted key-chain record binds its ciphertext hash to the wrap's own version and target, and is
@@ -319,7 +323,9 @@ calendar's key chain lists its owner alone as holder, and a rename doesn't carry
 calendar's newest version (`409 rotate_required`), whoever sends it. A part the entry already holds may
 stay as it is, byte for byte. A calendar's sealed name must be under the newest version too. While
 `rotate_required` is set, both are refused under every version there is. A client that gets this answer reads the
-calendar and its keys again before it writes. Worker parts have rules of their own, below.
+calendar and its keys again before it writes. A part under a worker or an inbox key is taken from a client only if
+the entry holds it already, byte for byte (else `400 invalid_parts`); a client may drop one. How the server writes
+its worker parts is below.
 
 A part under a superseded version counts as the holder's only if the client saw it before, or before it knew
 the newer version (Part trust). `clientcore.LateParts` decides that from two readings of an entry, by its

@@ -174,6 +174,11 @@ type EventEdit struct {
 // NewEvent builds a new event object from a client's fields (validated by the same rules as the
 // REST API) under a fresh UID, and returns its iCalendar bytes. The caller splits and seals it.
 func NewEvent(fields []byte, now time.Time) ([]byte, error) {
+	return NewEventAs(uuid.NewString(), fields, now)
+}
+
+// NewEventAs is NewEvent under the caller's uid.
+func NewEventAs(uid string, fields []byte, now time.Time) ([]byte, error) {
 	var f calendar.EventFields
 	if err := strictJSON(fields, &f); err != nil {
 		return nil, err
@@ -182,7 +187,7 @@ func NewEvent(fields []byte, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return encode(calendar.NewEvent(uuid.NewString(), in, now))
+	return encode(calendar.NewEvent(uid, in, now))
 }
 
 // EditEvent applies a client's edit to an event object (the holder's plaintext iCalendar) and
@@ -248,10 +253,12 @@ func strictJSON(b []byte, v any) error {
 func encode(cal *ical.Calendar) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := ical.NewEncoder(&buf).Encode(cal); err != nil {
+		clear(buf.Bytes())
 		return nil, err
 	}
 	if buf.Len() > calendar.MaxObjectSize {
-		return nil, errors.New("clientcore: object too large")
+		clear(buf.Bytes())
+		return nil, RefusedTooLarge
 	}
 	return buf.Bytes(), nil
 }
@@ -260,6 +267,10 @@ func encode(cal *ical.Calendar) ([]byte, error) {
 // REST API's own rule) under a fresh UID, and returns its iCalendar bytes. A parent is checked
 // against the task list by the server, which holds it.
 func NewTask(fields []byte, now time.Time) ([]byte, error) {
+	return newTaskAs(uuid.NewString(), fields, now)
+}
+
+func newTaskAs(uid string, fields []byte, now time.Time) ([]byte, error) {
 	var f tasks.Fields
 	if err := strictJSON(fields, &f); err != nil {
 		return nil, err
@@ -268,7 +279,7 @@ func NewTask(fields []byte, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	cal, err := tasks.New(uuid.NewString(), p, "", "", now)
+	cal, err := tasks.New(uid, p, "", "", now)
 	if err != nil {
 		return nil, err
 	}
