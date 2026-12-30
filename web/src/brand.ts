@@ -25,4 +25,4 @@ export const brandLine = (operated: boolean) => operated ? brand.strings.operato
 export const TRUST_TEXT = [brand.strings.browserTrustLine, brand.strings.phoneAppsLine, brand.strings.phoneSignInLine].filter(Boolean).join(' ');
 
 /** What a shared calendar doesn't prove, said beside the safety number (docs/CONTENT-ENCRYPTION-FORMAT.md). */
-export const WRITER_TEXT = "In a calendar you share, or that is shared with you, the app can't prove who wrote an entry: everybody who can edit it holds the same key, and the server decides whose changes it takes.";
+export const WRITER_TEXT = "In a calendar you share, or that is shared with you, the app can't prove who wrote an entry: everybody who can open it holds the same key, also those who may only read, and the server decides whose changes it takes.";

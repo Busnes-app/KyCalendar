@@ -9,7 +9,8 @@ vi.mock('./calendarWasm', () => ({
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear(); });
 
 const hash = (c: string) => c.repeat(43) + '=';
-const key = 'ky-calendar-grant:cal';
+const at = (sequence: number, calendar = 'cal') => `ky-calendar-grant:${calendar}:${sequence}`;
+const kept = () => Object.entries(localStorage).sort().map(([k, v]) => [k, v]);
 // Every page starts with an empty memory.
 async function page() {
   vi.resetModules();
@@ -28,15 +29,43 @@ it('keeps the newest grant record of a calendar, across pages', async () => {
   b.sawGrant('cal', { sequence: 3, hash: hash('C') });
   expect(a.seenGrant('cal')).toBe(hash('C')); // another tab saw more
   a.sawGrant('cal', { sequence: 2, hash: hash('B') });
-  expect(localStorage.getItem(key)).toBe('3:' + hash('C'));
+  expect(kept()).toEqual([[at(3), hash('C')]]);
 });
 
-it.each([[true, '1:' + hash('A')], [false, null]])('a session that keeps its key here: %s', async (kept, item) => {
+it('never loses a newer record to another tab that writes an older one at the same moment', async () => {
+  const a = await page(), b = await page();
+  a.sawGrant('cal', { sequence: 1, hash: hash('A') });
+  b.sawGrant('cal', { sequence: 1, hash: hash('A') });
+  // a compared while 1 was the newest, and stores 2 only after b has stored 3.
+  const write = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(function (this: Storage, k, v) {
+    b.sawGrant('cal', { sequence: 3, hash: hash('C') });
+    write.call(this, k, v);
+  });
+  a.sawGrant('cal', { sequence: 2, hash: hash('B') });
+  expect([a.seenGrant('cal'), (await page()).seenGrant('cal')]).toEqual([hash('C'), hash('C')]);
+  a.sawGrant('cal', { sequence: 10, hash: hash('D') }); // what is older goes
+  expect(kept()).toEqual([[at(10), hash('D')]]);
+  localStorage.setItem(at(9), hash('E')); // a tab that was late once more: by number, not by text
+  expect((await page()).seenGrant('cal')).toBe(hash('D'));
+});
+
+it('keeps each calendar apart, also when one ID begins with another', async () => {
+  const a = await page();
+  a.sawGrant('cal:1', { sequence: 5, hash: hash('B') });
+  a.sawGrant('cal2', { sequence: 5, hash: hash('C') });
+  expect(a.seenGrant('cal')).toBe('');
+  a.sawGrant('cal', { sequence: 9, hash: hash('A') });
+  const b = await page();
+  expect(['cal', 'cal:1', 'cal2'].map(b.seenGrant)).toEqual([hash('A'), hash('B'), hash('C')]);
+});
+
+it.each([[true, hash('A')], [false, null]])('a session that keeps its key here: %s', async (keeps, item) => {
   const a = await page();
   const session = new (await import('./calendarSession')).CalendarSession(vi.fn());
-  session.use({} as Parameters<CalendarSession['use']>[0], kept);
+  session.use({} as Parameters<CalendarSession['use']>[0], keeps);
   a.sawGrant('cal', { sequence: 1, hash: hash('A') });
-  expect(localStorage.getItem(key)).toBe(item);
+  expect(localStorage.getItem(at(1))).toBe(item);
   session.close();
 });
 
@@ -46,14 +75,18 @@ it('writes nothing in a browser that keeps no key, and still remembers', async (
   a.keepGrantMarks(false);
   expect(a.seenGrant('cal')).toBe(hash('A'));
   a.sawGrant('cal', { sequence: 2, hash: hash('B') });
-  expect([a.seenGrant('cal'), localStorage.getItem(key)]).toEqual([hash('B'), '1:' + hash('A')]);
+  expect([a.seenGrant('cal'), kept()]).toEqual([hash('B'), [[at(1), hash('A')]]]);
 });
 
 it('works without a store, and takes nothing damaged from it', async () => {
-  for (const damaged of ['', '1', '1:', 'x:' + hash('A'), '-1:' + hash('A'), '1:' + hash('A') + 'A', '1:short']) {
-    localStorage.setItem(key, damaged);
+  for (const [name, value] of [['1', ''], ['1', 'short'], ['1', hash('A') + 'A'], ['x', hash('A')], ['-1', hash('A')], ['', hash('A')], ['1'.repeat(16), hash('A')]]) {
+    localStorage.clear();
+    localStorage.setItem('ky-calendar-grant:cal:' + name, value);
     expect((await page()).seenGrant('cal')).toBe('');
   }
+  localStorage.setItem(at(1), hash('A')); // beside a damaged one
+  localStorage.setItem(at(2), 'short');
+  expect((await page()).seenGrant('cal')).toBe(hash('A'));
   for (const does of ['getItem', 'setItem'] as const) vi.spyOn(Storage.prototype, does).mockImplementation(() => { throw new Error('blocked'); });
   const a = await page();
   a.sawGrant('cal', { sequence: 1, hash: hash('A') });
@@ -94,14 +127,14 @@ it.each(sides)('asks once more as its %s when a newer record was seen while the 
   const a = await page();
   a.sawGrant('cal', { sequence: 1, hash: hash('A') });
   let n = 1;
-  const asked = server(role, { during: () => { if (n === 1) localStorage.setItem(key, `${++n}:` + hash('B')); } });
+  const asked = server(role, { during: () => { if (n === 1) localStorage.setItem(at(++n), hash('B')); } });
   vi.mocked(a.crypto[open]).mockRejectedValueOnce(refused).mockResolvedValueOnce(opened(2, 'B'));
   expect((await load(a)).map((r) => [r.unreadable, r.mark])).toEqual([[undefined, hash('B')]]);
   expect(asked.grants).toBe(2);
   // Only once: a server that keeps answering with older ones leaves it closed.
-  const again = server(role, { during: () => localStorage.setItem(key, `${++n}:` + hash(String.fromCharCode(65 + n))) });
+  const again = server(role, { during: () => localStorage.setItem(at(++n), hash(String.fromCharCode(65 + n))) });
   vi.mocked(a.crypto[open]).mockRejectedValue(refused);
-  localStorage.setItem(key, `${++n}:` + hash('C'));
+  localStorage.setItem(at(++n), hash('C'));
   expect((await load(a)).map((r) => r.unreadable)).toEqual([true]);
   expect(again.grants).toBe(2);
   // Nor when nothing newer was seen meanwhile.
