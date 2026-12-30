@@ -571,6 +571,28 @@ test('a page that was open during an update saves nothing, keeps what was typed 
   expect(items.size).toBe(1);
 });
 
+test('an entry whose save was answered by a proxy error is there once after the next try', async ({ page, context }) => {
+  const store = await enrolledBrowserAccount(context, page);
+  const items = store.objects.get('personal');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New event' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Title', { exact: true }).fill('Dentist');
+  store.unsure = true;
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog.getByText(/^Calendar could not confirm the save\./)).toBeVisible();
+  const kept = [...items].map(([name, o]) => [name, o.sealed]);
+  expect(kept).toHaveLength(1);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  // The second try sealed the entry again, under the same name, and what the first one stored is it.
+  expect([...items].map(([name, o]) => [name, o.sealed])).toEqual(kept);
+  const [first, second] = store.writes;
+  expect(second.path).toBe(first.path);
+  expect(JSON.parse(second.body).sealed).not.toBe(JSON.parse(first.body).sealed);
+  expect(store.writes).toHaveLength(2);
+});
+
 test('a hosted member creates and renames a sealed calendar; its colour stays in the browser', async ({ page, context }, testInfo) => {
   const store = await enrolledBrowserAccount(context, page);
   await page.goto('/');

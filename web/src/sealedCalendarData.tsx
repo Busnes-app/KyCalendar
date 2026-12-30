@@ -603,36 +603,43 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     if (open.length > 0) readAgain();
   }
 
-  // A create whose answer was lost is sent again under the same UID, so a retry never adds the
-  // event twice. "Exists" means the save landed only once that object opens here as this event.
-  let pendingCreate: { key: string; uid: string } | undefined;
-  async function landed(c: PersonalCalendar, uid: string, title: string) {
+  // A create whose answer was lost, or was a server or proxy error (5xx), may have been stored. The same entry
+  // is then sent again under the same UID, so a retry never adds it twice. "Exists" means it was saved only when
+  // the object there opens and is, byte for byte, one of those sent: every field the person entered is in them.
+  type Sent = { skeleton: string; sealed: string };
+  let pendingCreate: { key: string; uid: string; sent: Sent[] } | undefined;
+  async function landed(c: PersonalCalendar, uid: string, sent: Sent[]) {
     const item = (await sync(c)).items.get(uid + '.ics');
-    return !!item && !item.unreadable && item.wire.uid === uid && item.title === title;
+    return !!item && !item.unreadable && item.wire.uid === uid
+      && sent.some((s) => s.skeleton === item.wire.skeleton && s.sealed === item.wire.sealed);
   }
 
-  // Creates an object under a fresh UID, or the retried one after a lost answer.
-  async function create(c: PersonalCalendar, kind: Component, fields: object, title: string, seal: (uid: string) => Promise<SealedWrite>) {
+  // Creates an object under a fresh UID, or under the one of an earlier try that may have been stored.
+  async function create(c: PersonalCalendar, kind: Component, fields: object, seal: (uid: string) => Promise<SealedWrite>) {
     const key = JSON.stringify([c.id, kind, fields]);
-    const retry = pendingCreate?.key === key;
-    const uid = retry ? pendingCreate!.uid : crypto.randomUUID();
+    const earlier = pendingCreate?.key === key ? pendingCreate : undefined;
+    const uid = earlier?.uid ?? crypto.randomUUID();
     await session.guard(true);
     const out = await seal(uid);
+    if (out.delete) throw new Error('Calendar operation failed');
+    const pending = { key, uid, sent: [...earlier?.sent ?? [], { skeleton: out.skeleton, sealed: encodeBase64(out.sealed) }] };
     pendingCreate = undefined;
     try {
       await write(c, uid + '.ics', out);
     } catch (error) {
       if (signal.aborted) throw error; // nothing of it is kept past the lock
-      if (retry && error instanceof ApiError && error.status === 412) {
+      const status = error instanceof ApiError || error instanceof ItemWriteFailed ? error.status : 0;
+      if (earlier && status === 412) {
         // Checking can fail too; until it answers, the next try still names this object.
-        pendingCreate = { key, uid };
-        const there = await landed(c, uid, title);
+        pendingCreate = pending;
+        const there = await landed(c, uid, pending.sent);
         signal.throwIfAborted();
         pendingCreate = undefined;
         if (there) return uid;
+      } else if (earlier || status === 0 || status >= 500) {
+        // A refusal says that this try wasn't stored, and nothing about an earlier one.
+        pendingCreate = pending;
       }
-      // Only a lost answer may have landed: a retry of the same item names the same object.
-      if (!(error instanceof ApiError || error instanceof ItemWriteFailed)) pendingCreate = { key, uid };
       throw error;
     }
     return uid;
@@ -876,7 +883,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     async createEvent(calendarID, body) {
       const c = await writable(calendarID, 'VEVENT');
       const fields = eventFields(body);
-      const uid = await create(c, 'VEVENT', fields, fields.title, (uid) => calendarCrypto.newPersonalEvent(c.snapshot, { uid, component: 'VEVENT' }, fields));
+      const uid = await create(c, 'VEVENT', fields, (uid) => calendarCrypto.newPersonalEvent(c.snapshot, { uid, component: 'VEVENT' }, fields));
       return { uid, etag: '' };
     },
     async updateEvent(ev, body) {
@@ -1041,7 +1048,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     async createTask(calendarID, b) {
       const c = await writable(calendarID, 'VTODO');
       const body = taskBody(b);
-      return create(c, 'VTODO', body, body.title ?? '', (uid) => calendarCrypto.newPersonalTask(c.snapshot, { uid, component: 'VTODO' }, { zone: browserZone(), ...body }));
+      return create(c, 'VTODO', body, (uid) => calendarCrypto.newPersonalTask(c.snapshot, { uid, component: 'VTODO' }, { zone: browserZone(), ...body }));
     },
     async patchTask(t, b) {
       const { c, item } = await itemOf(t);

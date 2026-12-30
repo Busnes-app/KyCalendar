@@ -14,7 +14,7 @@ import { CalendarSidebar } from './components/CalendarSidebar';
 vi.mock('./calendarAccount', () => ({ personalCalendars: vi.fn(), listedCalendars: vi.fn(), otherCalendars: vi.fn(), confirmMember: vi.fn(), shareCalendar: vi.fn(), createCollection: vi.fn(), finishAccess: vi.fn(async () => {}), changeAccess: vi.fn(), calendarMembers: vi.fn(async () => []),
   closedName: (shared: boolean) => (shared ? 'Closed, shared' : 'Closed') }));
 vi.mock('./personalItems', () => ({
-  syncPersonalItems: vi.fn(), putPersonalObject: vi.fn(), deletePersonalObject: vi.fn(), encodeBase64: () => 'TUVUQQ==',
+  syncPersonalItems: vi.fn(), putPersonalObject: vi.fn(), deletePersonalObject: vi.fn(), encodeBase64: (b: Uint8Array) => btoa(String.fromCharCode(...b)),
   keyChanged: 'rotate_required', keyChangedText: 'The key changed.', errorCode: async (r: Response) => ((await r.json().catch(() => ({}))) as { code?: string }).code ?? '',
   ItemConflict: class ItemConflict extends Error {},
   ItemWriteFailed: class ItemWriteFailed extends Error { constructor(readonly status: number, readonly code = '') { super('failed'); } },
@@ -745,13 +745,14 @@ it('creates under a fresh UID, and a retry of a lost answer under the same one',
   // The next event is a new one.
   vi.mocked(putPersonalObject).mockResolvedValue(undefined);
   expect((await data.createEvent!('work', body)).uid).not.toBe(uid);
-  // "Exists" is not success when the object there does not open, or is another event; that
-  // refusal also ends the retry, so the next try is a new event.
-  for (const extra of [{ unreadable: true as const }, { title: 'other' }]) {
+  // "Exists" is not success when the object there does not open, or is another event, even one of the same
+  // title; that refusal also ends the retry, so the next try is a new event.
+  const wire = (uid: string, sent: object) => ({ wire: { uid, component: 'VEVENT' as const, skeleton: 'S', sealed: 'AQ==', ...sent } });
+  for (const other of [() => ({ unreadable: true as const }), (uid: string) => wire(uid, { sealed: 'Ag==' }), (uid: string) => wire(uid, { skeleton: 'S2' }), () => wire('another', {})]) {
     lost();
     await expect(data.createEvent!('work', body)).rejects.toThrow('network');
     const pending = uidOf(vi.mocked(calendarCrypto.newPersonalEvent).mock.calls.length - 1);
-    there(pending, extra);
+    there(pending, other(pending));
     exists();
     await expect(data.createEvent!('work', body)).rejects.toMatchObject({ status: 412 });
     vi.mocked(putPersonalObject).mockResolvedValueOnce(undefined);
@@ -777,6 +778,55 @@ it('creates under a fresh UID, and a retry of a lost answer under the same one',
   await expect(data.createEvent!('closed', body)).rejects.toMatchObject({ status: 403 });
 });
 
+it('a create answered with a server error is tried again as the same entry, and saved once', async () => {
+  vi.mocked(personalCalendars).mockResolvedValue([work, lists]);
+  const data = sealedCalendarData(session());
+  await data.listCalendars();
+  // The server's store: a create only where nothing is, and what it holds is served as it came.
+  const stored = new Map<string, PersonalItem>();
+  let answers: (number | 'network' | 'ok')[] = [], stores: boolean[] = [], sealing = 0;
+  vi.mocked(putPersonalObject).mockImplementation(async (c, _session, _signal, name, out) => {
+    const answer = answers.shift() ?? 'ok', store = stores.shift() ?? answer === 'ok';
+    if (answer === 'ok' && stored.has(name)) throw new ItemConflict();
+    if (store && !stored.has(name)) {
+      stored.set(name, item(name, { title: 'T', wire: { uid: name.slice(0, -4), component: c.components[0], skeleton: out.skeleton, sealed: btoa(String.fromCharCode(...out.sealed)) } }));
+    }
+    if (answer === 'network') throw new TypeError('network');
+    if (answer !== 'ok') throw new ItemWriteFailed(answer, answer === 409 ? 'rotate_required' : '');
+  });
+  vi.mocked(syncPersonalItems).mockImplementation(async () => ({ token: 't', items: new Map(stored) }));
+  // Each sealing of the same fields gives other bytes.
+  const seal = async () => ({ skeleton: 'S' + ++sealing, sealed: new Uint8Array([sealing]) });
+  vi.mocked(calendarCrypto.newPersonalEvent).mockImplementation(seal);
+  vi.mocked(calendarCrypto.newPersonalTask).mockImplementation(seal);
+
+  for (const save of [async () => (await data.createEvent!('work', body)).uid, () => data.tasks.createTask('tasks', { title: 'T' })]) {
+    // [answers, what of it was stored]: the last answer is the one that says it was saved.
+    for (const [given, kept] of [
+      [[502], [true]], [[502], [false]], [[500, 503], [false, true]], [['network', 502], [true]],
+      // A refusal of a later try says nothing about the first.
+      [[502, 409], [true]], [[504, 403], [true]], [['network', 429], [true]], [[502, 429], [false]],
+    ] as [typeof answers, boolean[]][]) {
+      stored.clear();
+      answers = [...given];
+      stores = [...kept];
+      for (const _ of given) await expect(save()).rejects.toThrow();
+      const uid = await save();
+      expect([given, [...stored.keys()]]).toEqual([given, [uid + '.ics']]);
+      // Saved: the same fields again are another entry.
+      expect(await save()).not.toBe(uid);
+    }
+    // A refused first try stored nothing, so the next one is new.
+    for (const refused of [403, 409, 413, 422, 429]) {
+      answers = [refused];
+      await expect(save()).rejects.toThrow();
+      const calls = vi.mocked(putPersonalObject).mock.calls;
+      const first = calls[calls.length - 1][3];
+      expect(await save() + '.ics').not.toBe(first);
+    }
+  }
+});
+
 it('creates a calendar sealed for one kind and keeps its colour in this browser', async () => {
   const { data } = await writableData();
   const created = await data.createCalendar!({ name: 'Errands', color: '#abcdef', components: ['VTODO'] });
@@ -795,7 +845,7 @@ it('renames with a sealed name and never sends the colour', async () => {
   expect(s.guard).toHaveBeenCalledWith(true);
   expect(vi.mocked(calendarCrypto.sealPersonalMetadata).mock.calls[0][1]).toBe('Job');
   const [url, init] = vi.mocked(secureFetch).mock.calls[0];
-  expect([url, init?.method, init?.body]).toEqual(['/api/e2ee/v1/calendars/work/metadata', 'PUT', JSON.stringify({ sealed_metadata: 'TUVUQQ==' })]);
+  expect([url, init?.method, init?.body]).toEqual(['/api/e2ee/v1/calendars/work/metadata', 'PUT', JSON.stringify({ sealed_metadata: 'AQ==' })]);
   expect((init?.headers as Record<string, string>)['X-Ky-Device-Proof']).toBe('proof PUT /api/e2ee/v1/calendars/work/metadata');
   expect(s.writeProof).toHaveBeenLastCalledWith('PUT', url, { body: init?.body });
   // A colour alone touches only this browser.
