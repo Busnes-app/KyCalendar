@@ -87,6 +87,7 @@ func (p *phone) send(method, path, body string, headers map[string]string) *http
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	signDraft(p.w.t, req)
 	rec := httptest.NewRecorder()
 	p.w.srv.ServeHTTP(rec, req)
 	return rec

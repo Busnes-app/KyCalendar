@@ -275,7 +275,7 @@ export function guestsData(session: CalendarSession, host: GuestHost, pause = 10
   async function send(s: Sending) {
     const path = `/api/e2ee/v1/calendars/${s.c.id}/objects/${s.name}/guests`;
     for (let left = 2; ; left--) {
-      const proof = await session.writeProof('PUT', path);
+      const proof = await session.writeProof('PUT', path, { body: s.body, ...(s.etag ? { ifMatch: s.etag } : { ifNoneMatch: '*' }) });
       const response = await request(`/api/e2ee/v1/calendars/${segment(s.c.id)}/objects/${segment(s.name)}/guests`, {
         method: 'PUT', body: s.body,
         headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof, ...(s.etag ? { 'If-Match': s.etag } : { 'If-None-Match': '*' }) },

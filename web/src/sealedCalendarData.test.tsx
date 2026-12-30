@@ -797,6 +797,7 @@ it('renames with a sealed name and never sends the colour', async () => {
   const [url, init] = vi.mocked(secureFetch).mock.calls[0];
   expect([url, init?.method, init?.body]).toEqual(['/api/e2ee/v1/calendars/work/metadata', 'PUT', JSON.stringify({ sealed_metadata: 'TUVUQQ==' })]);
   expect((init?.headers as Record<string, string>)['X-Ky-Device-Proof']).toBe('proof PUT /api/e2ee/v1/calendars/work/metadata');
+  expect(s.writeProof).toHaveBeenLastCalledWith('PUT', url, { body: init?.body });
   // A colour alone touches only this browser.
   await data.patchCalendar!('work', { name: 'Work', color: '#111111' });
   expect(secureFetch).toHaveBeenCalledOnce();

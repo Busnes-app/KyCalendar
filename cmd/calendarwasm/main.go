@@ -131,7 +131,7 @@ func exports() map[string]any {
 		"shareCalendar":            accountOperation(1, shareCalendar),
 		"changeAccess":             accountOperation(1, changeAccess),
 		"calendarMembers":          accountOperation(1, calendarMembers),
-		"writeProof":               accountOperation(1, writeProof),
+		"writeProof":               accountOperation(2, writeProof),
 		"sharedMetadata":           accountOperation(1, sharedMetadata),
 		"chainOwner":               accountOperation(1, chainOwner),
 		"grantHead":                accountOperation(1, grantHead),

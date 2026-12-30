@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -173,9 +174,13 @@ func TestShareCalendarWithMember(t *testing.T) {
 			Sig   []byte
 		}
 		json.Unmarshal(raw, &p)
-		if pub.Verify(contentkey.DeviceProofLabel, contentkey.DeviceProofMessage("org-a", "alice", webDeviceID, "POST", step.Path, binding, p.TS, p.Nonce), p.Sig) != nil ||
-			pub.Verify(contentkey.DeviceProofLabel, contentkey.DeviceProofMessage("org-a", "alice", webDeviceID, "POST", want[(i+1)%3], binding, p.TS, p.Nonce), p.Sig) == nil {
-			t.Fatalf("step %d proof does not bind its path", i)
+		signed := contentkey.DeviceRequest{Org: "org-a", Account: "alice", Device: webDeviceID, Binding: binding, Method: "POST", Path: step.Path,
+			Body: sha256.Sum256([]byte(step.Body)), TS: p.TS, Nonce: p.Nonce}
+		otherPath, otherBody := signed, signed
+		otherPath.Path, otherBody.Body = want[(i+1)%3], sha256.Sum256([]byte("{}"))
+		if pub.Verify(contentkey.DeviceProofLabel, signed.Message(), p.Sig) != nil || pub.Verify(contentkey.DeviceProofLabel, otherPath.Message(), p.Sig) == nil ||
+			pub.Verify(contentkey.DeviceProofLabel, otherBody.Message(), p.Sig) == nil {
+			t.Fatalf("step %d proof does not bind its path and body", i)
 		}
 		var body map[string]json.RawMessage
 		json.Unmarshal([]byte(step.Body), &body)

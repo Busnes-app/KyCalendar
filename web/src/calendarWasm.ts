@@ -141,7 +141,7 @@ interface Exports extends GuestExports {
   shareCalendar(request: Uint8Array): Result<ShareResult>;
   changeAccess(request: Uint8Array): Result<{ steps: ShareStep[] }>;
   calendarMembers(request: Uint8Array): Result<CalendarMember[]>;
-  writeProof(request: Uint8Array): Result<string>;
+  writeProof(request: Uint8Array, body: Uint8Array): Result<string>;
   grantTargets(grants: Uint8Array, chain: Uint8Array): Result<string>;
   loadPins(pins: Uint8Array): Result<boolean>;
   contactStatus(contacts: Uint8Array): Result<ChangedMember[]>;
@@ -284,7 +284,7 @@ export const calendarCrypto = {
   shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(jsonWith(request, 'Calendar'))),
   changeAccess: (request: object) => invoke(wasm => wasm.changeAccess(jsonWith(request, 'Calendar'))),
   calendarMembers: (request: object) => invoke(wasm => wasm.calendarMembers(jsonWith(request, 'Calendar'))),
-  writeProof: (request: object) => invoke(wasm => wasm.writeProof(json(request))),
+  writeProof: (request: object, body: string) => invoke(wasm => wasm.writeProof(json(request), utf8.encode(body))),
   loadPins: (pins: object[]) => invoke(wasm => wasm.loadPins(json(pins))),
   contactStatus: (contacts: object) => invoke(wasm => wasm.contactStatus(json(contacts))),
   newSharedOwner: (snapshot: object) => invoke(wasm => wasm.newSharedOwner(jsonOf(snapshot))),

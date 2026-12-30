@@ -912,10 +912,11 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
         if (fixed(c)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
         await session.guard(true);
         const meta = await calendarCrypto.sealPersonalMetadata(c.snapshot, b.name);
-        const proof = await session.writeProof('PUT', '/api/e2ee/v1/calendars/' + id + '/metadata');
+        const body = JSON.stringify({ sealed_metadata: encodeBase64(meta) });
+        const proof = await session.writeProof('PUT', '/api/e2ee/v1/calendars/' + id + '/metadata', { body });
         const response = await secureFetch('/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/metadata', {
           method: 'PUT', signal, mode: 'same-origin', redirect: 'error', cache: 'no-store',
-          headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body: JSON.stringify({ sealed_metadata: encodeBase64(meta) }),
+          headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof }, body,
         });
         if (!response.ok && await errorCode(response) === keyChanged) {
           readAgain();

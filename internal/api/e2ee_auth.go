@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -33,7 +35,6 @@ const (
 	// device's hybridsig key (EE13).
 	HeaderDeviceProof = "X-Ky-Device-Proof"
 
-	dpopLabel     = contentkey.DeviceProofLabel
 	dpopSkew      = 60 * time.Second
 	dpopMaxHeader = 16 << 10 // hybridsig ML-DSA-65 + Ed25519 signature is ~3.4 KiB raw, ~5 KiB base64
 	e2eeMaxBody   = 2 << 20  // 2 MiB JSON cap (1 MiB sealed object base64-encoded fits cleanly)
@@ -63,10 +64,18 @@ type DeviceProof struct {
 	Sig      []byte `json:"sig"`
 }
 
-// DeviceProofMessage is the canonical bytes signed by a verified device's hybridsig key under
-// label "kycalendar/e2ee/v2/dpop" for X-Ky-Device-Proof (EE13).
-func DeviceProofMessage(orgID, userID, deviceID, method, path, sessionBinding string, ts int64, nonce string) []byte {
-	return contentkey.DeviceProofMessage(orgID, userID, deviceID, method, path, sessionBinding, ts, nonce)
+// signedBody reads the body a proof covers and puts the same bytes back for the handler. A status other
+// than 0 is the refusal to answer.
+func signedBody(r *http.Request) (body []byte, status int, code, msg string) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, e2eeMaxBody+1))
+	if len(body) > e2eeMaxBody || errors.As(err, new(*http.MaxBytesError)) {
+		return nil, http.StatusRequestEntityTooLarge, "too_large", "Object exceeds maximum size bound"
+	}
+	if err != nil {
+		return nil, http.StatusBadRequest, "bad_body", "The body didn't arrive whole"
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return body, 0, "", ""
 }
 
 // webProofBinding uses the authenticated session row's primary key, which is the
@@ -234,7 +243,7 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This session has no device yet", "code": "device_binding_required"})
 			return
 		}
-		device, status, code, msg := s.verifyDeviceProofWithState(r.Context(), org, user.ID, sess.TokenHash, sess.Native, r.Method, r.URL.Path, hdr, &authState)
+		device, status, code, msg := s.verifyDeviceProof(r, org, user.ID, sess, hdr, authState)
 		if status != 0 {
 			s.writeJSON(w, status, map[string]string{"error": msg, "code": code})
 			return
@@ -269,7 +278,10 @@ func (s *Server) forbidWebSigner(w http.ResponseWriter) {
 	s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This action requires a verified client", "code": "web_keyring_forbidden"})
 }
 
-func (s *Server) verifyDeviceProofWithState(ctx context.Context, org store.OrgID, userID, sessHash string, native bool, method, path, hdr string, prefetched *store.AccountAuthState) (device verifiedProofDevice, status int, code, msg string) {
+// verifyDeviceProof checks hdr against the whole request. st is the account's state with the proof's device as
+// the one looked up.
+func (s *Server) verifyDeviceProof(r *http.Request, org store.OrgID, userID string, sess *store.Session, hdr string, st store.AccountAuthState) (device verifiedProofDevice, status int, code, msg string) {
+	ctx := r.Context()
 	if len(hdr) > dpopMaxHeader {
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Device proof too large"
 	}
@@ -281,31 +293,23 @@ func (s *Server) verifyDeviceProofWithState(ctx context.Context, org store.OrgID
 	if err := json.Unmarshal(raw, &proof); err != nil || proof.DeviceID == "" || len(proof.Nonce) < 16 || len(proof.Nonce) > 128 || len(proof.Sig) == 0 {
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Malformed device proof"
 	}
+	// The proof has room for one value of each, and a handler reads only the first.
+	if len(r.Header.Values("If-Match")) > 1 || len(r.Header.Values("If-None-Match")) > 1 {
+		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "More than one precondition of a kind"
+	}
 	now := time.Now().UTC()
 	ts := time.Unix(proof.TS, 0).UTC()
 	if math.Abs(now.Sub(ts).Seconds()) > dpopSkew.Seconds() {
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Expired device proof"
 	}
 	// EE9(1): check pre-commit revoked_devices BEFORE verifying or committing anything else.
-	var acct *cachedAcctChains
-	if prefetched != nil {
-		if !prefetched.OrgActive || !prefetched.UserInOrg {
-			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
-		}
-		if prefetched.DeviceRevoked {
-			return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
-		}
-		acct, err = s.verifiedAccountChainsWithHeads(ctx, org, userID, prefetched.BundleSeq, prefetched.BundleHash, prefetched.DeviceSeq, prefetched.DeviceHash)
-	} else {
-		revoked, rerr := s.store.E2EE().IsDeviceRevoked(ctx, org, userID, proof.DeviceID)
-		if rerr != nil {
-			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
-		}
-		if revoked {
-			return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
-		}
-		acct, err = s.verifiedAccountChains(ctx, org, userID)
+	if !st.OrgActive || !st.UserInOrg {
+		return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 	}
+	if st.DeviceRevoked {
+		return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
+	}
+	acct, err := s.verifiedAccountChainsWithHeads(ctx, org, userID, st.BundleSeq, st.BundleHash, st.DeviceSeq, st.DeviceHash)
 	if err != nil {
 		return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 	}
@@ -315,19 +319,27 @@ func (s *Server) verifyDeviceProofWithState(ctx context.Context, org store.OrgID
 	// A web-keyring device and any device on a native session sign over the derived binding
 	// that the session or the native exchange handed out (webProofBinding); other sessions sign
 	// over the raw session hash.
-	binding := sessHash
+	binding := sess.TokenHash
 	webKeyring := acct.devices.Devices[proof.DeviceID].Kind == contentkey.ClientWebKeyring
 	if webKeyring && (!s.hosted() || string(org) == s.config.Tenancy.StaffOrg) {
 		return verifiedProofDevice{}, http.StatusForbidden, "web_keyring_forbidden", "Calendar keyring unavailable"
 	}
-	if webKeyring || native {
-		binding, err = s.webProofBinding(sessHash)
+	if webKeyring || sess.Native {
+		binding, err = s.webProofBinding(sess.TokenHash)
 		if err != nil {
 			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 		}
 	}
-	msgBytes := DeviceProofMessage(string(org), userID, proof.DeviceID, method, path, binding, proof.TS, proof.Nonce)
-	if err := acct.pubKeys[proof.DeviceID].Verify(dpopLabel, msgBytes, proof.Sig); err != nil {
+	body, status, code, msg := signedBody(r)
+	if status != 0 {
+		return verifiedProofDevice{}, status, code, msg
+	}
+	signed := contentkey.DeviceRequest{
+		Org: string(org), Account: userID, Device: proof.DeviceID, Binding: binding, Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+		IfMatch: r.Header.Get("If-Match"), IfNoneMatch: r.Header.Get("If-None-Match"),
+		Body: sha256.Sum256(body), TS: proof.TS, Nonce: proof.Nonce,
+	}
+	if err := acct.pubKeys[proof.DeviceID].Verify(contentkey.DeviceProofLabel, signed.Message(), proof.Sig); err != nil {
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Invalid device proof signature"
 	}
 	// Replay guard on (userID, deviceID, nonce) after signature check so invalid junk cannot

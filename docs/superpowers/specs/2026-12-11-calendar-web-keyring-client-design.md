@@ -344,8 +344,8 @@ Calendar authenticates the current request and derives the binding again for eac
 `web-keyring` proof. The signed device record selects the proof format. Other devices continue
 to sign the existing EE13 transcript with the session token hash. A new login or session rotation
 produces a different binding. Sign-out, back-channel logout, idle expiry and hard expiry invalidate
-proofs through the normal session check. The signature still covers the account, organization,
-device, method, path, timestamp and one-use nonce. The existing signer capability limits apply.
+proofs through the normal session check. The signature covers the account, organization,
+device, method, path, query, `If-Match`, `If-None-Match`, body, timestamp and one-use nonce. The existing signer capability limits apply.
 
 Verification covers two sessions for the same account and signer, replay after logout, attempted
 authentication with only the binding, and the existing native-device proof format.

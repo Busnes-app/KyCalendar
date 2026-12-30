@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -296,14 +297,16 @@ func (w *exportWorld) binding(landing *httptest.ResponseRecorder) string {
 	return live.Binding
 }
 
-func (w *exportWorld) proof(u *store.User, payload []byte, binding, method, path string) string {
+func (w *exportWorld) proof(u *store.User, payload []byte, binding, method, path, body string) string {
 	w.t.Helper()
 	_, _, signer, err := clientcore.BrowserKeys(payload)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	p := DeviceProof{DeviceID: clientcore.WebDeviceID, TS: time.Now().Unix(), Nonce: base64.RawURLEncoding.EncodeToString(random(w.t, 16))}
-	if p.Sig, err = signer.Sign(dpopLabel, DeviceProofMessage("org-a", u.ID, p.DeviceID, method, path, binding, p.TS, p.Nonce)); err != nil {
+	signed := contentkey.DeviceRequest{Org: "org-a", Account: u.ID, Device: p.DeviceID, Binding: binding, Method: method, Path: path,
+		Body: sha256.Sum256([]byte(body)), TS: p.TS, Nonce: p.Nonce}
+	if p.Sig, err = signer.Sign(contentkey.DeviceProofLabel, signed.Message()); err != nil {
 		w.t.Fatal(err)
 	}
 	raw, _ := json.Marshal(p)
@@ -346,7 +349,7 @@ func TestExportOnlySignInReadsEverythingAndWritesNothing(t *testing.T) {
 	}
 	object := "/api/e2ee/v1/calendars/" + calID + "/objects/e1.ics"
 	put, _ := json.Marshal(map[string]any{"skeleton": string(skel), "sealed": wire})
-	if got := w.as(first, "PUT", object, string(put), HeaderDeviceProof, w.proof(u, payload, w.binding(first), "PUT", object)); got.Code != 201 {
+	if got := w.as(first, "PUT", object, string(put), HeaderDeviceProof, w.proof(u, payload, w.binding(first), "PUT", object, string(put))); got.Code != 201 {
 		t.Fatalf("write: %d %s", got.Code, got.Body)
 	}
 
@@ -574,7 +577,7 @@ func (w *exportWorld) walk(out *httptest.ResponseRecorder, pattern string, u *st
 		return
 	}
 	// With the proof of the member's own device, which an ordinary session writes with.
-	got := w.as(out, method, path, "{}", HeaderDeviceProof, w.proof(u, payload, binding, method, path))
+	got := w.as(out, method, path, "{}", HeaderDeviceProof, w.proof(u, payload, binding, method, path, "{}"))
 	refused := got.Code == 403 && strings.Contains(got.Body.String(), `"export_only"`) ||
 		strings.Contains(got.Body.String(), `"sign_in_fixed"`) || got.Code == 404 && pattern == "POST /api/itip/respond" // closed to everybody here
 	switch {
