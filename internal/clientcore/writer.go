@@ -17,10 +17,14 @@ import (
 // made here in two steps: the bytes to sign, then what goes to the server with the signature.
 
 // PhoneRefusal is why a phone's own key can't write in this calendar, nil when it can: only the
-// account's own calendars that nobody else ever held, and no subscription. The server has the last word.
+// account's own calendars that nobody else ever held, and no subscription. The mark of one is sealed in the metadata, so
+// metadata that doesn't open refuses too. The server has the last word.
 func (c *Collection) PhoneRefusal() error {
 	if c.Role != "owner" || c.granted || !c.Chain.OnlyEver(c.Owner) {
 		return RefusedShared
+	}
+	if _, _, err := c.Metadata(); err != nil {
+		return RefusedFailed
 	}
 	if c.Feed() {
 		return RefusedReadOnly

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/clientcore"
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/google/uuid"
 )
 
@@ -73,9 +74,19 @@ func WriteToSign(request, body []byte, nowMillis int64) (*ToSign, error) {
 func NewUID() string { return uuid.NewString() }
 
 // LateParts is clientcore.LateParts: JSON in, a JSON list out, which goes into the item's "late". When it
-// fails the entry must not be edited.
+// fails the entry must not be edited. It also fails for a Before that is there but damaged: what was late then
+// is not known any more.
 func LateParts(raw []byte) ([]byte, error) {
 	return runWithin(clientcore.MaxObjectInput, [][]byte{raw}, func() ([]byte, error) {
+		var in struct{ Before []byte }
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, err
+		}
+		if len(in.Before) > 0 {
+			if _, err := contentkey.DecodePartsV2(in.Before); err != nil {
+				return nil, err
+			}
+		}
 		late, err := clientcore.LateParts(raw)
 		if err != nil {
 			return nil, err

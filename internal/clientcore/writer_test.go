@@ -3,6 +3,8 @@ package clientcore
 import (
 	"strings"
 	"testing"
+
+	"github.com/Busnes-app/kycalendar/internal/contentkey"
 )
 
 // A phone's own key writes only where the account is the one holder there ever was, and in no subscription.
@@ -27,6 +29,11 @@ func TestPhoneRefusal(t *testing.T) {
 		"a subscription": {own(func(c *Collection) {
 			c.metadata = must(c.Key.SealCalendarMeta(c.Org, "x", FeedMarker))(t)
 		}), RefusedReadOnly},
+		"unreadable metadata": {own(func(c *Collection) { c.metadata = []byte("x") }), RefusedFailed},
+		"doubted metadata": {own(func(c *Collection) {
+			v, _ := contentkey.CalendarMetaVersion(c.metadata)
+			c.doubted = map[uint64]bool{v: true}
+		}), RefusedFailed},
 		"due": {own(func(c *Collection) { c.Due = true }), RefusedDue},
 	} {
 		if err := c.c.PhoneRefusal(); err != c.want {

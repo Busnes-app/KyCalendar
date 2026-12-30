@@ -64,7 +64,7 @@ rules. `internal/clientcore` and the Go client packages own the operations.
   - The sealing calls need the person's own calendar that nobody else ever held and that is no subscription
     (`Collection.PhoneRefusal`, asked in every call). They answer a `SealedEntry`, or none and no error when the last occurrence went.
   - An edit takes the entry as served just before, with `late` from `LateParts`, an empty list too: without `late` the call fails.
-    When `LateParts` fails, the entry isn't edited.
+    When `LateParts` fails, as it does for a damaged `Before`, the entry isn't edited.
   - The app makes the name of a new entry with `NewUID` and stores it with the draft before it seals.
   - `WriteToSign(request, body, nowMillis)` covers the request exactly as sent, and every sending needs a new one.
   - `internal/api` `TestAndroidLibraryWrites` runs all of it against the server, with the browser reading and writing the same entries.

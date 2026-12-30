@@ -283,6 +283,15 @@ func TestSealedEntries(t *testing.T) {
 	if late, err := LateParts([]byte(`{"Sealed":"AAAA"}`)); err != errFailed || late != nil {
 		t.Errorf("a check that can't be made: %s %v", late, err)
 	}
+	first["Late"] = []int{0}
+	first["Before"] = e.Sealed()
+	if late, err := LateParts(asJSON(t, first)); err != nil || string(late) != "[0]" {
+		t.Errorf("late before, unchanged: %s %v", late, err)
+	}
+	first["Before"] = e.Sealed()[:len(e.Sealed())-1]
+	if late, err := LateParts(asJSON(t, first)); err != errFailed || late != nil {
+		t.Errorf("a damaged earlier reading: %s %v", late, err)
+	}
 }
 
 // checked is item as an app hands it over at its first reading: with what LateParts says.
