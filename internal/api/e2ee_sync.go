@@ -441,7 +441,7 @@ func (s *Server) handleE2EEUpdateCalendarMetadata(w http.ResponseWriter, r *http
 		s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Sealed metadata is required", "code": "plaintext_refused"})
 		return
 	}
-	if err := s.store.E2EE().UpdateSealedCalendarMetadata(r.Context(), org, cal.ID, req.SealedMetadata, writerCheck(user, cal, role, access.CanSealName)); err != nil {
+	if err := s.store.E2EE().UpdateSealedCalendarMetadata(r.Context(), org, cal.ID, req.SealedMetadata, writerCheck(user, cal, access.CanSealName)); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}
@@ -713,7 +713,7 @@ func (s *Server) handleE2EEPutObject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	obj.RefuseGuests = s.hosted()
-	obj.Writer = writerCheck(user, cal, role, access.CanEditEvents)
+	obj.Writer = writerCheck(user, cal, access.CanEditEvents)
 	if req.Meeting != nil {
 		if obj.Component != ical.CompEvent {
 			s.writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "Only an event takes a video meeting", "code": "meetings_off"})
@@ -808,7 +808,7 @@ func (s *Server) handleE2EEDeleteObject(w http.ResponseWriter, r *http.Request) 
 		}
 		expectVer = &v
 	}
-	writer := writerCheck(user, cal, role, access.CanEditEvents)
+	writer := writerCheck(user, cal, access.CanEditEvents)
 	if phone {
 		base, exact := phoneBase(r, expectVer)
 		if !exact {

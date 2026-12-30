@@ -203,11 +203,22 @@ func (c *calendarStore) GetCalendarByID(ctx context.Context, id string) (*Calend
 }
 
 func (c *calendarStore) DeleteCalendar(ctx context.Context, id string) error {
+	return c.deleteCalendar(ctx, id, func(*sql.Tx) error { return nil })
+}
+
+func (c *calendarStore) DeleteOwnedCalendar(ctx context.Context, ownerID, id string) error {
+	return c.deleteCalendar(ctx, id, func(tx *sql.Tx) error { return c.ownedBy(ctx, tx, ownerID, id) })
+}
+
+func (c *calendarStore) deleteCalendar(ctx context.Context, id string, allow func(*sql.Tx) error) error {
 	tx, err := c.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := allow(tx); err != nil {
+		return err
+	}
 	if err := c.touchPresence(ctx, tx, id); err != nil {
 		return err
 	}
@@ -247,19 +258,27 @@ func (c *calendarStore) ListGrants(ctx context.Context, calendarID string) ([]Ca
 	return c.queryGrants(ctx, c.store.db, `WHERE g.calendar_id = ? ORDER BY gr.display_name, g.group_id`, calendarID)
 }
 
-// WriterCheck decides inside a write's own transaction whether UserID may still write: under the
-// org's lock, which every signed change of a grant or a roster takes alone. What the caller decided
-// before the write may be out of date by then. nil is a write that no grant decides: the server's
-// own, or one by a personal calendar's owner.
+// WriterCheck decides inside a write's own transaction whether UserID may still write to CalendarID:
+// under the org's lock, which every signed change of a grant or a roster takes alone, and an erasure
+// that hands a calendar over. What the caller decided before the write may be out of date by then, of
+// an owner too. nil is a write that no role decides, such as the server's own.
 type WriterCheck struct {
-	UserID string
-	Allow  func(grants []CalendarGrant, accounts []CalendarAccountGrant) error // over UserID's own grants
+	UserID, CalendarID string
+	// Allow gets the calendar's owner and UserID's own grants, as stored now.
+	Allow func(ownerKind, ownerID string, grants []CalendarGrant, accounts []CalendarAccountGrant) error
 }
 
 // ask runs the check in tx, which holds org's lock.
 func (w *WriterCheck) ask(ctx context.Context, s *SQLStore, tx *sql.Tx, org OrgID) error {
 	if w == nil {
 		return nil
+	}
+	var ownerKind, ownerID string
+	err := tx.QueryRowContext(ctx, s.rebind(`SELECT owner_kind, owner_id FROM calendars WHERE id = ?`), w.CalendarID).Scan(&ownerKind, &ownerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
 	}
 	grants, err := s.calendars.userGrants(ctx, tx, w.UserID)
 	if err != nil {
@@ -269,7 +288,7 @@ func (w *WriterCheck) ask(ctx context.Context, s *SQLStore, tx *sql.Tx, org OrgI
 	if err != nil {
 		return err
 	}
-	return w.Allow(grants, accounts)
+	return w.Allow(ownerKind, ownerID, grants, accounts)
 }
 
 func (c *calendarStore) UserGrants(ctx context.Context, userID string) ([]CalendarGrant, error) {

@@ -1028,7 +1028,7 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 	}
 	req := buildAppendRequest(kind, cal.ID, caller.ID, devID, body)
 	if role.CanWrite() { // else a former holder or an administrator, whom no grant decides
-		req.Writer = writerCheck(caller, cal, role, func(c *store.Calendar, r access.Role) bool {
+		req.Writer = writerCheck(caller, cal, func(c *store.Calendar, r access.Role) bool {
 			return r.CanWrite() && (len(body.SealedMetadata) == 0 || access.CanSealName(c, r))
 		})
 	}
