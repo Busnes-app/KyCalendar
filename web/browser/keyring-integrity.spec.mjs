@@ -307,6 +307,8 @@ for (const reason of ['sign-out', 'revoked session']) {
     }
     await other.route('**/api/**', route => route.abort());
     if (reason === 'sign-out') {
+      // The sign-in page leaves for KyIdentity by itself. Signed in again there, this tab would store a new key.
+      await context.route('https://id.calendar.test/authorize?*', route => route.fulfill({ contentType: 'text/html', body: '<title>Sign in</title>' }));
       await page.getByRole('button', { name: 'Sign out' }).filter({ visible: true }).click();
     } else {
       session.revoked = true;
@@ -1012,13 +1014,115 @@ for (const [who, answer] of Object.entries({
   });
 }
 
-test('a kept key that cannot be deleted leaves the page unavailable, not at the sign-in', async ({ page, context }) => {
+// While refuses is set, this browser deletes no key.
+const refuseDeletes = () => {
+  const real = IDBObjectStore.prototype.delete;
+  window.refuses = true;
+  IDBObjectStore.prototype.delete = function (key) {
+    if (window.refuses) throw new DOMException('Full', 'QuotaExceededError');
+    return real.call(this, key);
+  };
+};
+const keyLeft = page => page.getByRole('heading', { name: 'Your calendar key may still be here' });
+
+test('a kept key that cannot be deleted is said before any sign-in starts, and is gone once a retry works', async ({ page, context }) => {
   await enrolledBrowserAccount(context, page);
-  await page.addInitScript(() => { IDBObjectStore.prototype.delete = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
+  await page.addInitScript(refuseDeletes);
   const keys = await opensAfterItsSignInEnded(page, signedOut);
-  await expect(page.getByText('temporarily unavailable')).toBeVisible();
-  expect(keys()).toEqual({ asked: 1, left: undefined });
+  await expect(keyLeft(page)).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('clear this site’s data');
+  await page.getByRole('button', { name: 'Try to delete it again' }).click();
+  await expect(page.getByRole('button', { name: 'Try to delete it again' })).toBeEnabled();
+  await expect(keyLeft(page)).toBeVisible();
+  expect(keys()).toEqual({ asked: 1, left: undefined }); // no sign-in was started
   expect(await keptKeys(page)).toBe(1);
+  await page.evaluate(() => { window.refuses = false; });
+  await page.getByRole('button', { name: 'Try to delete it again' }).click();
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  await expect(page.getByText('clear this site’s data')).toHaveCount(0);
+  expect(keys().left).toBe(0);
+});
+
+for (const [who, signedIn, stays] of [
+  ['the same person signed in again in another tab', undefined, false],
+  ['an administrator signed in and the key is still here', 'admin', true],
+  ['an administrator signed in and the key is gone', 'admin', false],
+]) {
+  test(`the notice about a key that stayed ${stays ? 'stays' : 'goes'} when ${who}`, async ({ page, context }) => {
+    await enrolledBrowserAccount(context, page);
+    await page.addInitScript(refuseDeletes);
+    await opensAfterItsSignInEnded(page, signedOut);
+    await expect(keyLeft(page)).toBeVisible();
+    if (signedIn) await page.route('**/api/auth/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'admin', username: 'admin', role: 'admin' } } }));
+    else {
+      await page.unroute('**/api/auth/me');
+      await keptKeys(page, true);
+    }
+    if (signedIn && !stays) await page.evaluate(() => new Promise(resolve => {
+      const req = indexedDB.open('ky-calendar-keyring');
+      req.onsuccess = () => {
+        const tx = req.result.transaction('kek', 'readwrite');
+        tx.objectStore('kek').clear();
+        tx.oncomplete = () => { req.result.close(); resolve(); };
+      };
+    }));
+    await page.getByRole('button', { name: 'Try to delete it again' }).click();
+    if (signedIn) await expect(page.getByRole('button', { name: 'Sign out' }).filter({ visible: true })).toBeVisible();
+    else await expect(shown(page).first()).toBeAttached();
+    await expect(page.getByText('clear this site’s data')).toHaveCount(stays ? 1 : 0);
+    expect(await keptKeys(page)).toBe(signedIn && !stays ? 0 : 1);
+  });
+}
+
+test('a record of a shared calendar that could not be stored is said on the locked page too', async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  await page.goto('/');
+  await expect(shown(page).first()).toBeAttached();
+  await page.evaluate(() => { window.dispatchEvent(new CustomEvent('ky-calendar-grant-unsaved', { detail: true })); });
+  const notice = page.getByRole('alert').filter({ hasText: 'newest security record' });
+  await expect(notice).toBeVisible();
+  await page.evaluate(() => { new BroadcastChannel('ky-calendar-session').postMessage({ type: 'wipe' }); });
+  await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
+  await expect(notice).toBeVisible();
+});
+
+test('a sign-out that cannot delete the key says so afterwards, and signs in again only on request', async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  await page.addInitScript(refuseDeletes);
+  await page.goto('/');
+  await expect(shown(page).first()).toBeAttached();
+  await page.route('**/api/auth/logout', route => route.fulfill({ json: {} }));
+  let started = 0;
+  await page.route('**/api/sso/kysignon/login*', async route => {
+    started++;
+    await route.fulfill({ status: 503, json: {} });
+  });
+  await page.getByRole('button', { name: 'Sign out' }).filter({ visible: true }).click();
+  await expect(keyLeft(page)).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('clear this site’s data');
+  expect([started, await keptKeys(page)]).toEqual([0, 1]);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('clear this site’s data'); // it stays true
+  expect(started).toBe(1);
+});
+
+test("an administrator's sign-out deletes the key a member left in this browser", async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  await page.goto('/');
+  await expect(shown(page).first()).toBeAttached();
+  let ended = false;
+  await page.route('**/api/auth/me', route => route.fulfill({ json: ended ? { authenticated: false }
+    : { authenticated: true, user: { id: 'admin', username: 'admin', role: 'admin' } } }));
+  await page.route('**/api/auth/logout', route => { ended = true; return route.fulfill({ json: {} }); });
+  await page.route('**/api/sso/kysignon/login*', route => route.fulfill({ status: 503, json: {} }));
+  await page.reload();
+  const signOut = page.getByRole('button', { name: 'Sign out' }).filter({ visible: true });
+  await expect(signOut).toBeVisible();
+  expect(await keptKeys(page)).toBe(1);
+  await signOut.click();
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  expect(await keptKeys(page)).toBe(0);
 });
 
 for (const again of [false, true]) {
@@ -1027,6 +1131,14 @@ for (const again of [false, true]) {
     await page.goto('/');
     await expect(shown(page).first()).toBeAttached();
     const late = await context.newPage();
+    // The other tabs hear of it before the key goes: a sign-in that stores its key right after must not be locked.
+    await late.addInitScript(() => {
+      const real = IDBObjectStore.prototype.delete;
+      IDBObjectStore.prototype.delete = function (key) {
+        if (this.name === 'kek') window.epochAtDelete = localStorage.getItem('ky-calendar-revocation-epoch');
+        return real.call(this, key);
+      };
+    });
     const [asked, answer] = [Promise.withResolvers(), Promise.withResolvers()];
     await late.route('**/api/auth/me', async route => {
       asked.resolve();
@@ -1041,6 +1153,7 @@ for (const again of [false, true]) {
     await expect(late.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
     expect(await keptKeys(late)).toBe(again ? 1 : 0);
     expect(await epochOf(late)).toBe(again ? 0 : 1);
+    expect(await late.evaluate(() => window.epochAtDelete)).toBe(again ? undefined : '1');
     if (again) {
       await page.locator('.fc-next-button').click(); // its next read checks the epoch and the kept key
       await expect(shown(page).first()).toBeAttached();

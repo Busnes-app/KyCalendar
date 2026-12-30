@@ -354,17 +354,19 @@ older one; it stays there after a sign-out. Served grants that don't contain tha
 older ones, from before somebody's access was lowered or ended: the calendar stays closed, and nothing is signed or
 sealed for it. The record counts, too, when the calendar doesn't open, for example because it ends this account's own
 access (`clientcore.ServedHead`; only people whose identity the account confirmed count as its signers). A calendar
-opened before the record was seen is read again before anything more is sealed in it. A browser that never saw the newer record, or whose storage was cleared, can't tell. An export-only
+opened before the record was seen is read again before anything more is sealed in it. A browser that never saw the newer record, or whose storage was cleared, can't tell. If the browser doesn't
+store the record (its storage is full or blocked), the page says so and tries again when it next reads the calendar. An export-only
 sign-in keeps the mark in the page's memory only.
 
 **Who wrote an entry isn't proven.** Everybody a calendar is shared with holds its key, readers too, and an entry carries no
 signature of its writer. The server takes changes only from those who may edit, and decides that in the transaction of the write; the client
 can't check that it did. The settings page of the web client says so beside the safety number.
 
-**Worker parts from the server (EE15, P6):** a hosted feed refresh seals each fetched version
+**Worker parts from the server (EE15, P6):** a hosted feed refresh seals the entries that changed
 under one fresh worker key per run, wrapped to the newest calendar key version: one base per
-object with provenance `feed` and the object's UID. The wrap replaces the calendar's other worker
-keys in the same transaction (`worker_keys`), and `GET /api/e2ee/v1/calendars/{id}/objects/{name}`
+object with provenance `feed` and the object's UID. Entries that didn't change keep their part and
+its worker key; a new calendar key version seals them all again. Worker keys no entry is under any
+more go in the same transaction (`worker_keys`), and `GET /api/e2ee/v1/calendars/{id}/objects/{name}`
 returns the wraps its parts name as `worker_keys` (`id`, `key_version`, `wrapped`).
 
 **Meeting room links (EE15, P6):** when a sealed event's KyMessages room has a link, the server

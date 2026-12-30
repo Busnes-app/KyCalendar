@@ -189,6 +189,23 @@ func TestPurgeLeavesNothingOfTheOrg(t *testing.T) {
 		if got := audit(); got != "[platform.org_purge_started platform.org_deleted]" {
 			t.Errorf("a second run audited again: %s", got)
 		}
+		// KyIdentity goes on listing a deleted org, for which the default org can't stand: no listing names it.
+		if _, err := s.db.ExecContext(ctx, `UPDATE orgs SET status = 'deleted' WHERE id = 'org-a'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.purgeOrg(ctx, "org-a"); err != nil {
+			t.Fatal(err)
+		}
+		left := fmt.Sprint(refs(t, s, kept))
+		if err := s.ApplyOrgs(ctx, "org-staff", []MirroredOrg{{ID: "org-a", Status: "deleted", Revision: 9, Quotas: "{}"}, {ID: "org-new", Status: "active", Revision: 10, Quotas: "{}"}}, 10); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprint(refs(t, s, kept)); got != left || left != "map[]" {
+			t.Errorf("rows of the purged org after a listing: %s, before it: %s", got, left)
+		}
+		if got := refs(t, s, []string{"org-new"}); got["org_usage_buckets"] != 1 {
+			t.Errorf("a new org of the same listing has %v", got)
+		}
 	})
 }
 

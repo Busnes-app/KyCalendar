@@ -429,13 +429,6 @@ const idlePoll = time.Minute
 // the same answer again, KyPost dedupes on the outbox key as its event ID), a KyMessages PUT
 // reconciles and closing a closed room succeeds, and suite groups write only differences.
 func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client recoveryclient.Depositor, backupTick time.Duration) []worker.Job {
-	refreshSubscriptions := srv.RefreshDueSubscriptions
-	if !cfg.Tenancy.Multi {
-		refreshSubscriptions = func(ctx context.Context) {
-			srv.RefreshDueSubscriptions(ctx)
-			srv.PruneBookings(ctx)
-		}
-	}
 	// A configuration nobody loaded keeps the default, never nothing.
 	auditKept := cmp.Or(cfg.AuditRetention, config.DefaultAuditRetentionDays*24*time.Hour)
 	jobs := []worker.Job{
@@ -446,7 +439,8 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 			}
 		}},
 		{Name: "prune", Every: 24 * time.Hour, AtStart: true, Run: func(ctx context.Context) { prune(ctx, st) }},
-		{Name: "subscriptions", Every: time.Minute, Run: refreshSubscriptions},
+		{Name: "subscriptions", Every: time.Minute, Run: srv.RefreshDueSubscriptions},
+		{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings},
 		// EE10: a sealed outbox payload is gone at its expiry (24 hours at most), even while its
 		// org is suspended or its delivery paused; one UPDATE a minute.
 		{Name: "outbox-expiry", Every: time.Minute, Run: func(ctx context.Context) {
@@ -477,8 +471,7 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 		}},
 	}
 	if cfg.Tenancy.Multi {
-		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings},
-			worker.Job{Name: "erased", Every: api.OrgsInterval, AtStart: true, Run: srv.SyncErased},
+		jobs = append(jobs, worker.Job{Name: "erased", Every: api.OrgsInterval, AtStart: true, Run: srv.SyncErased},
 			worker.Job{Name: "restore-mark", Every: store.RestoreMarkInterval, Run: func(ctx context.Context) {
 				if err := st.RaiseRestoreMark(ctx); err != nil {
 					log.Printf("the restore mark was not raised: %s", store.LogText(err))

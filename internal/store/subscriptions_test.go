@@ -186,11 +186,30 @@ func TestSubscriptionCheckAndCascade(t *testing.T) {
 	if err != nil || got.ETag != `"v2"` || got.RefreshedAt == nil || !got.RefreshedAt.Equal(now) {
 		t.Fatalf("read back %+v %v", got, err)
 	}
-	if err := cs.SetSubscriptionSource(ctx, "usr_a", c.ID, "sealed2", "calendar.google.com"); err != nil {
+
+	// A new link and its content are one write: refused, nothing of either is stored.
+	link := *got
+	link.URLSealed, link.URLHost, link.ETag, link.LastModified, link.Failures = "sealed2", "calendar.google.com", "", "then", 1
+	replace := func(lim store.OwnerLimits) error {
+		return cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "n.ics", "n", "NEW", 1, i64(2)), obj("", "o.ics", "o", "NEW", 1, i64(2))}, lim, &link)
+	}
+	if ok, err := cs.ClaimSubscription(ctx, c.ID, now); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if err := replace(store.OwnerLimits{MaxObjects: 1}); !errors.Is(err, store.ErrQuotaExceeded) {
+		t.Fatalf("over the limit: %v", err)
+	}
+	if after, err := cs.GetSubscription(ctx, c.ID); err != nil || !reflect.DeepEqual(after, got) || len(names(t, cs, c.ID)) != 0 {
+		t.Fatalf("a refused link stored %+v %v, had %+v", after, err, got)
+	}
+	if err := replace(store.OwnerLimits{}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := cs.GetSubscription(ctx, c.ID); got.ETag != "" || got.URLHost != "calendar.google.com" || got.URLSealed != "sealed2" {
-		t.Fatalf("new source kept the old validators: %+v", got)
+	if after, err := cs.GetSubscription(ctx, c.ID); err != nil || !reflect.DeepEqual(after, &link) || len(names(t, cs, c.ID)) != 2 {
+		t.Fatalf("the new link: %+v %v, want %+v", after, err, link)
+	}
+	if ok, err := cs.ClaimSubscription(ctx, c.ID, now); err != nil || !ok {
+		t.Fatalf("the claim outlived the new link: %v %v", ok, err)
 	}
 	if err := cs.DeleteCalendar(ctx, c.ID); err != nil {
 		t.Fatal(err)
@@ -277,7 +296,9 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 			return cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "NEW", 1, i64(2))}, store.OwnerLimits{}, nil)
 		}},
 		"link": {`SELECT 1 FROM calendar_subscriptions WHERE calendar_id = 'cal_stop' FOR UPDATE`, func() error {
-			return cs.SetSubscriptionSource(ctx, "usr_a", c.ID, "sealed-new", "new.example")
+			_, sub := stored()
+			sub.URLSealed, sub.URLHost = "sealed-new", "new.example"
+			return cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "LINKED", 1, i64(2))}, store.OwnerLimits{}, &sub)
 		}},
 		"check": {`SELECT 1 FROM calendar_subscriptions WHERE calendar_id = 'cal_stop' FOR UPDATE`, func() error {
 			_, sub := stored()
@@ -401,7 +422,7 @@ func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
 		for what, err := range map[string]error{
 			"replace": replace(k.name),
 			"check":   cs.RecordSubscriptionCheck(ctx, &changed),
-			"link":    cs.SetSubscriptionSource(ctx, "usr_a", c.ID, "sealed-new", "new.example"),
+			"link":    cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, nil, store.OwnerLimits{}, &changed),
 		} {
 			if !errors.Is(err, store.ErrOwnerPaused) {
 				t.Errorf("%s: %s: %v, want ErrOwnerPaused", k.name, what, err)
@@ -422,4 +443,64 @@ func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
 		}
 		last = k.name
 	}
+}
+
+// One server checks a link at a time. The claim keeps the loop of every server and the refresh by hand away,
+// ends with the check's outcome or a release, and by itself if its server stopped.
+func TestASubscriptionIsClaimed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cs, _ := calStore(t)
+	c := subscribed(t, cs, "cal_sub")
+	now := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	claim := func(what string, at time.Time, want bool) {
+		t.Helper()
+		due, err := cs.DueSubscriptions(ctx, at, 10)
+		if err != nil || (len(due) == 1) != want {
+			t.Errorf("%s: %d due %v, want it listed: %v", what, len(due), err, want)
+		}
+		if ok, err := cs.ClaimDueSubscription(ctx, c.ID, at); err != nil || ok != want {
+			t.Errorf("%s: claimed %v %v, want %v", what, ok, err, want)
+		}
+	}
+	byHand := func(what string, at time.Time, want bool) {
+		t.Helper()
+		if ok, err := cs.ClaimSubscriptionCheck(ctx, c.ID, at, at.Add(-time.Minute)); err != nil || ok != want {
+			t.Errorf("%s: claimed by hand %v %v, want %v", what, ok, err, want)
+		}
+	}
+	claim("free", now, true)
+	claim("claimed", now.Add(time.Minute), false)
+	byHand("claimed", now.Add(time.Minute), false)
+	claim("its server stopped", now.Add(store.SubscriptionClaim), true)
+	if err := cs.ReleaseSubscription(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	byHand("released", now, true)
+	claim("claimed by hand", now.Add(time.Minute), false)
+	sub, err := cs.GetSubscription(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.RecordSubscriptionCheck(ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	claim("recorded and due again", now, true)
+	link := func(what string, at time.Time, want bool) {
+		t.Helper()
+		if ok, err := cs.ClaimSubscription(ctx, c.ID, at); err != nil || ok != want {
+			t.Errorf("%s: claimed for a new link %v %v, want %v", what, ok, err, want)
+		}
+	}
+	link("a check runs", now.Add(time.Minute), false)
+	if err := cs.ReleaseSubscription(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	link("free, not due", now.Add(-24*time.Hour), true)
+	if err := cs.ReleaseSubscription(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	link("free", now, true)
+	claim("a new link is loading", now.Add(time.Minute), false)
+	byHand("a new link is loading", now.Add(time.Minute), false)
 }

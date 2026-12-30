@@ -1,8 +1,10 @@
 import { names } from '../brand';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { LegalFooter } from '../components/LegalFooter';
 
-export function CalendarKeyScreen({ issuer, signOut, checking, exporting = false, ended = false, unaddressed = false, mismatch = false }: {
+export function CalendarKeyScreen({ notice, issuer, signOut, checking, exporting = false, ended = false, unaddressed = false, mismatch = false }: {
+  /** Something to know before leaving this page. */
+  notice?: ReactNode;
   issuer?: string; signOut: () => Promise<void>; checking: boolean;
   /** An export-only sign-in, which can't open the keyring settings. */
   exporting?: boolean;
@@ -41,6 +43,7 @@ export function CalendarKeyScreen({ issuer, signOut, checking, exporting = false
     <main className="ky-auth auth-page">
       <div className="ky-auth-body">
         <div className="ky-auth-card">
+          {notice}
           <h1>{ended ? 'Your session ended' : unaddressed ? 'Your address isn’t ready yet' : mismatch ? 'Your calendar can’t be opened here' : 'Unlock Calendar'}</h1>
           <p role="status">{unaddressed ? `Calendar needs your ${names.mail} address before it can be set up. Ask your administrator to add it, then sign in again.` : ended ? 'Sign in again to go on.' : mismatch ? 'Your encryption key was replaced, and it doesn’t open your calendar yet. Nothing in your calendar was changed. If it still opens in another browser, don’t sign out there. Go to Settings, then Account, in that browser and choose Get my new key. After that, sign in here again.' : checking ? 'Opening your Calendar key…' : `Sign in with your encryption key to ${exporting ? 'export your calendars' : 'open your calendar'}.`}</p>
           {!checking && !ended && !unaddressed && !mismatch && <p>If you lose your Emergency Kit and access to every trusted browser, you’ll permanently lose access to your encrypted calendar.</p>}

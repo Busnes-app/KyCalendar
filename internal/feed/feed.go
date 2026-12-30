@@ -60,6 +60,9 @@ var (
 	errStorage     = userError("calendar storage is full")
 	errGrowth      = userError("calendar storage cannot grow right now; it will be tried again")
 	errUnreachable = userError("could not reach the link")
+	errSlow        = userError("the link took too long to answer")
+	// ErrBusy: no place was free for the link in time. It says nothing about the link and is never recorded.
+	ErrBusy = userError("other calendars are being loaded right now; try again in a minute")
 )
 
 // Message is the text the user sees for err.

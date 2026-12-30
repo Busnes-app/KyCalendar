@@ -691,6 +691,15 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 70, Name: "signed_arrivals", SQLite: signedArrivals, Postgres: signedArrivals, PostgresLockTimeout: "5s"},
 	{Version: 71, Name: "chain_signers", SQLite: chainSigners, Postgres: chainSigners, PostgresLockTimeout: "5s"},
 	{Version: 72, Name: "native_phone_writers", SQLite: nativePhoneWriters, Postgres: nativePhoneWriters, PostgresLockTimeout: "5s"},
+	{Version: 73, Name: "subscription_claims", SQLite: subscriptionClaims("DATETIME"), Postgres: subscriptionClaims("TIMESTAMPTZ"), PostgresLockTimeout: "5s"},
+}
+
+// claimed_until keeps a subscription for the server that checks it now, until then at the latest.
+// calendar_objects.feed_mark says what a hosted refresh stored in the entry, so that the next one writes
+// only the entries that changed. Entries from before have none and are written once more.
+func subscriptionClaims(timestamp string) string {
+	return `ALTER TABLE calendar_subscriptions ADD COLUMN claimed_until ` + timestamp + `;
+ALTER TABLE calendar_objects ADD COLUMN feed_mark TEXT NOT NULL DEFAULT '';`
 }
 
 // signer is the account that signed a record, so that the database counts what one person wrote to a group

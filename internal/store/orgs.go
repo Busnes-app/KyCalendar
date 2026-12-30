@@ -368,11 +368,9 @@ func (s *SQLStore) writeOrgs(ctx context.Context, tx *sql.Tx, orgs []MirroredOrg
 		return nil
 	}
 	ids := make([]any, len(orgs))
-	usage := make([]any, 0, len(orgs))
 	row := make([]any, 0, 7*len(orgs))
 	for i, o := range orgs {
 		ids[i] = o.ID
-		usage = append(usage, o.ID)
 		var export int64 // the revision that allows it, so an answer an older server writes takes it back
 		if o.Export {
 			export = o.Revision
@@ -409,8 +407,9 @@ ON CONFLICT (id) DO UPDATE SET status = excluded.status, revision = excluded.rev
 WHERE orgs.revision <= excluded.revision AND orgs.status <> 'deleted'`), row...); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes) VALUES `+
-		strings.Repeat(`, (?, 0, 0)`, len(orgs))[2:]+` ON CONFLICT (org_id, bucket) DO NOTHING`), usage...); err != nil {
+	// A deleted org gets none: its purge takes the row, and no listing brings it back.
+	if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO org_usage_buckets (org_id, bucket, bytes)
+SELECT id, 0, 0 FROM orgs WHERE id IN `+list+` AND status <> 'deleted' ON CONFLICT (org_id, bucket) DO NOTHING`), ids...); err != nil {
 		return err
 	}
 	after, err := which(s.active())

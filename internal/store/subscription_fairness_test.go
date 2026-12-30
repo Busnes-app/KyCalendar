@@ -8,7 +8,8 @@ import (
 	"time"
 )
 
-func TestHostedDueSubscriptionsRotateThroughOrgs(t *testing.T) {
+// Due links take turns between people, and on cells between organisations.
+func TestDueSubscriptionsTakeTurns(t *testing.T) {
 	t.Parallel()
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
 		ctx := context.Background()
@@ -50,7 +51,7 @@ func TestHostedDueSubscriptionsRotateThroughOrgs(t *testing.T) {
 				t.Fatalf("due order = %v, want %v", ids, want)
 			}
 		}
-		check("feed-0", "feed-1", "feed-2", "feed-3")
+		check("feed-0", "feed-1", "feed-4", "feed-2", "feed-5", "feed-3")
 		if err := s.ServeCells([]string{"us-east-2"}); err != nil {
 			t.Fatal(err)
 		}

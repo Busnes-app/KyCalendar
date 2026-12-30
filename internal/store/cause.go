@@ -36,6 +36,12 @@ func Cause(err error) string {
 	return fmt.Sprintf("unexpected %T", err)
 }
 
+// LockTimeout reports whether err is a write that waited too long for another one and stored nothing.
+func LockTimeout(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "55P03"
+}
+
 // LogText is for a step that talks to more than the store: Cause when a database driver's error is
 // inside, or a network error, which names the address and can come from an open database connection;
 // else the error's own text.

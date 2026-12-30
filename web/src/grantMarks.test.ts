@@ -87,10 +87,45 @@ it('works without a store, and takes nothing damaged from it', async () => {
   localStorage.setItem(at(1), hash('A')); // beside a damaged one
   localStorage.setItem(at(2), 'short');
   expect((await page()).seenGrant('cal')).toBe(hash('A'));
-  for (const does of ['getItem', 'setItem'] as const) vi.spyOn(Storage.prototype, does).mockImplementation(() => { throw new Error('blocked'); });
+  for (const does of ['getItem', 'setItem', 'removeItem'] as const) vi.spyOn(Storage.prototype, does).mockImplementation(() => { throw new Error('blocked'); });
   const a = await page();
   a.sawGrant('cal', { sequence: 1, hash: hash('A') });
   expect(a.seenGrant('cal')).toBe(hash('A'));
+});
+
+it('counts a record as stored also when an older one cannot be removed', async () => {
+  localStorage.setItem(at(1), hash('A'));
+  const a = await page();
+  const said = vi.fn();
+  window.addEventListener('ky-calendar-grant-unsaved', said);
+  vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked'); });
+  a.sawGrant('cal', { sequence: 2, hash: hash('B') });
+  expect([a.seenGrant('cal'), (await page()).seenGrant('cal'), said.mock.calls]).toEqual([hash('B'), hash('B'), []]);
+  window.removeEventListener('ky-calendar-grant-unsaved', said);
+});
+
+it('says when a record could not be stored, and stores it once the calendar is read again', async () => {
+  const a = await page();
+  const said: boolean[] = [];
+  const hear = (e: Event) => said.push((e as CustomEvent<boolean>).detail);
+  window.addEventListener('ky-calendar-grant-unsaved', hear);
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError'); });
+  a.sawGrant('cal', { sequence: 2, hash: hash('B') });
+  a.sawGrant('other', { sequence: 1, hash: hash('A') });
+  a.sawGrant('cal', { sequence: 2, hash: hash('B') });
+  expect([a.seenGrant('cal'), kept(), said]).toEqual([hash('B'), [], [true]]);
+  full.mockRestore();
+  a.sawGrant('cal', { sequence: 1, hash: hash('X') }); // an older answer stores the newest, not itself
+  expect([kept(), said]).toEqual([[[at(2), hash('B')]], [true]]);
+  localStorage.setItem(at(3, 'other'), hash('C')); // another tab had more luck, with a newer one
+  a.sawGrant('other', { sequence: 1, hash: hash('A') });
+  expect([kept(), said]).toEqual([[[at(2), hash('B')], [at(3, 'other'), hash('C')]], [true, false]]);
+  // An export stores nothing on purpose.
+  a.keepGrantMarks(false);
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+  a.sawGrant('cal', { sequence: 5, hash: hash('E') });
+  expect(said).toEqual([true, false]);
+  window.removeEventListener('ky-calendar-grant-unsaved', hear);
 });
 
 type Meta = { name: string; owner: string; writable: boolean; due: boolean; unfinished: boolean; version: number; grant?: { sequence: number; hash: string } };
