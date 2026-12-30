@@ -292,8 +292,8 @@ What a server of an older version does wrongly beside or after the new one, on e
 - **Backups (66, 72).** The ones it takes fail.
 - **Signed requests.** It refuses what a page or client of this version signs, and takes the signature used before,
   which doesn't cover the content of a request. This has no migration, so stop the old servers here too. Then reload
-  every open Calendar page: one from before the update can't save any more. The server tells it to reload, and what
-  was typed stays in its form until then.
+  every open Calendar page: a tab opened before the update still shows its old message ("Calendar could not confirm
+  the save"), keeps the text that was typed, and stores nothing until it is reloaded. Copy the text before you reload.
 
 On a multi-tenant server also:
 
