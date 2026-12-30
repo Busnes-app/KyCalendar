@@ -25,9 +25,10 @@ import (
 const drive = "https://drive.e2e.test"
 
 // startDrive adds KyDrive to the running suite, for the orgs given: its image, its keys and its
-// witness, its client and directory connection at KyIdentity, and the app for those orgs. It is
-// not one of targets: only S5 needs it, and it brings its own memory (profile drive).
-func (s *suite) startDrive(t *testing.T, admin *person, billing platform, orgs ...*org) {
+// witness, its client and directory connection at KyIdentity, and the app for those orgs and for
+// their people. It is not one of targets: only S5 needs it, and it brings its own memory
+// (profile drive).
+func (s *suite) startDrive(t *testing.T, admin *person, billing platform, people map[string]*person, orgs ...*org) {
 	t.Helper()
 	staff, pin := admin.browser, s.pins["kydrive"]
 	image, witness := "kye2e/kydrive:"+pin.sha, "kye2e/vault-witness:"+pin.sha
@@ -55,9 +56,15 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, orgs .
 		"E2E_PUBLISHER_PUBLIC="+newKey("publisher"), "E2E_WITNESS_PUBLIC="+newKey("witness"), "E2E_WITNESS_PIN="+s.spki)
 	client, system, hmac := lateApp(t, admin, "kydrive", drive+"/api/sso/kysignon/backchannel-logout", drive+"/api/sso/kysignon/callback", drive+"/api/sso/kysignon/sync")
 	s.setenv("E2E_KYDRIVE_CLIENT_SECRET="+client, "E2E_KYDRIVE_HMAC="+hmac)
+	kydrive := s.appAddress(t, admin, "kydrive")
 	for _, o := range orgs {
 		o.revision++
 		billing.must(200, "PATCH", "/orgs/"+o.id, map[string]any{"revision": o.revision, "apps": appsOn(append(suiteApps, "portal", "kydrive")...)})
+		for _, p := range people {
+			if p.org == o.name {
+				s.assign(t, admin, "PUT", kydrive, o.id, p.userID)
+			}
+		}
 	}
 	if out, err := s.compose("--profile", "drive", "up", "-d", "--wait", "--wait-timeout", "120", "vault-witness", "kydrive"); err != nil {
 		t.Fatalf("KyDrive did not start in multi mode: %v\n%s", err, out)
@@ -84,9 +91,10 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, orgs .
 	s.driveUp = true
 }
 
-// lateApp registers an app whose client KyIdentity gives refresh tokens from the start (KyDrive and KyVault)
-// and opens it to everybody whose org has it. KyIdentity links such a client to a directory connection
-// only while their settings are the same: the tokens are off before the link, and on again after it.
+// lateApp registers an app whose client KyIdentity gives refresh tokens from the start (KyDrive and KyVault).
+// KyIdentity links such a client to a directory connection only while their settings are the same: the
+// tokens are off before the link, and on again after it. People who exist already get the app from
+// nobody but an administrator (assign); an org made with it gives it to its people by itself.
 func lateApp(t *testing.T, admin *person, id, logout, callback, sync string) (client, system, hmac string) {
 	t.Helper()
 	staff := admin.browser
@@ -118,8 +126,6 @@ func lateApp(t *testing.T, admin *person, id, logout, callback, sync string) (cl
 	set("authentication-policy", map[string]any{"policy": off})
 	system, hmac = registerSystem(staff, admin.password, id, sync)
 	set("authentication-policy", map[string]any{"policy": hosted})
-	// The orgs' people exist already, and KyIdentity gives an app added later to nobody by itself.
-	set("access-policy", map[string]any{"mode": "all_active_users", "enabled": true})
 	return client, system, hmac
 }
 
@@ -164,7 +170,7 @@ func (s *suite) staffPerson(t *testing.T, sink mailSink, by *person, name, role 
 func (s *suite) driveFiles(t *testing.T, billing platform, sink mailSink, orgs map[string]*org, people map[string]*person) *person {
 	s.buildBrowser(t)
 	admin := s.secondAdmin(t, sink)
-	s.startDrive(t, admin, billing, orgs["A"], orgs["B"])
+	s.startDrive(t, admin, billing, people, orgs["A"], orgs["B"])
 	a1, a2, b1 := people["a1"], people["a2"], people["b1"]
 	title, text := "S5 "+random(8)+".txt", "words "+random(8)
 	s.visit(t, a1, drive, visitStep{Do: "upload", Title: title, Text: text}, visitStep{Do: "fetch", Title: title, Text: text},

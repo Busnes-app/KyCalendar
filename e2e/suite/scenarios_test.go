@@ -80,7 +80,7 @@ func TestScenarios(t *testing.T) {
 		p.browser = b
 	}
 	// KyIdentity gives the holder the apps the org is created with, and each new member too: the
-	// driver assigns nobody anything. A holder adds a member while signed in to the billing portal.
+	// driver assigns only KyDrive, which comes later. A holder adds a member while signed in to the billing portal.
 	activate(people["a1"])
 	portal.holder = s.portalToken(people["a1"].browser)
 	a2 := people["a2"]
@@ -324,8 +324,11 @@ func TestScenarios(t *testing.T) {
 		if !s.driveUp {
 			t.Fatal("S5 did not start KyDrive")
 		}
+		if admin3 == nil {
+			t.Fatal("there is no third staff administrator")
+		}
 		defer s.delivered(t)
-		orgD, d1 = s.newOrgWhileRunning(t, billing, portal, sink)
+		orgD, d1 = s.newOrgWhileRunning(t, admin3, billing, portal, sink)
 	})
 
 	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, sealed link and device.
