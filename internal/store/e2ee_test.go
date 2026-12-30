@@ -1351,8 +1351,11 @@ func TestHostedKeyLimits(t *testing.T) {
 		slot       func(id string, size int) error
 		prev       func(version uint64) error
 		rotate     func(actor string) error // the calendar's key
-		grant      func(actor, action, role string) error
-		reset      func() error
+		// wrap gives a group the calendar's newest key, a new one when reason is "rotate", sealed to the
+		// group's key of version groupKey. It is alice's.
+		wrap  func(reason, group string, groupKey int) error
+		grant func(actor, action, role string) error
+		reset func() error
 		// resetWith is a reset with slots, a previous key and device records. revoke takes a device away and
 		// brings them along.
 		resetWith func(slots []string, version uint64, devices ...[]byte) error
@@ -1466,6 +1469,29 @@ func TestHostedKeyLimits(t *testing.T) {
 					bindList(bindFields(seq, []byte("account"), []byte(actor), hash)), nil, nil)
 				return st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, store.AppendChainRequest{ChainKind: "calendar", ScopeID: cal.ID, Record: raw, ActorUserID: actor,
 					CalendarKey: &store.E2EEKeyVersion{ScopeID: cal.ID, Version: version, PublicKey: pub}})
+			},
+			wrap: func(reason, group string, groupKey int) error {
+				t.Helper()
+				seq, prev, _ := next("calendar", cal.ID)
+				db, q := store.DBForTest(st)
+				var version uint64
+				var pub []byte
+				if err := db.QueryRowContext(ctx, q(`SELECT version, public_key FROM calendar_keys WHERE calendar_id = ? ORDER BY version DESC LIMIT 1`), cal.ID).Scan(&version, &pub); err != nil {
+					t.Fatal(err)
+				}
+				req := store.AppendChainRequest{ChainKind: "calendar", ScopeID: cal.ID, ActorUserID: u.ID}
+				if reason == "rotate" {
+					version, pub = version+1, mustKemPub(t, 3)
+					req.CalendarKey = &store.E2EEKeyVersion{ScopeID: cal.ID, Version: version, PublicKey: pub}
+				}
+				ver, seed, hash := []byte(strconv.FormatUint(version, 10)), bytes.Repeat([]byte{0x33}, 64), sum32([]byte("x"))
+				_, wrap := mustSignRec(t, contentkey.TypeWrap, string(store.DefaultOrg), as(u.ID), key,
+					[]byte("calendar"), []byte(cal.ID), ver, []byte("group"), []byte(group), []byte(strconv.Itoa(groupKey)), hash, sum32(seed))
+				_, req.Record = mustSignRec(t, contentkey.TypeChain, string(store.DefaultOrg), as(u.ID), key,
+					[]byte("calendar"), []byte(cal.ID), seq, ver, prev, []byte(reason), pub, bindList(bindFields([]byte("group"), []byte(group), hash, []byte("no"))),
+					bindList(bindFields(ver, []byte("group"), []byte(group), sum32(seed))), nil, nil)
+				req.CalendarGroupWraps = []store.E2EECalendarGroupWrap{{CalendarID: cal.ID, Version: version, GroupID: group, WrappedSeed: seed, WrapperID: u.ID, WrapperDevice: "d", WrapRecord: wrap}}
+				return st.E2EE().AppendChainRecord(ctx, store.DefaultOrg, req)
 			},
 			grant: func(actor, action, role string) error {
 				t.Helper()
@@ -1722,6 +1748,177 @@ func TestHostedKeyLimits(t *testing.T) {
 		ok(t, "revoke", w.grant("u_alice", "revoke", ""))
 		ok(t, "the key after bob", w.rotate("u_alice"))
 		full(t, "another key", w.rotate("u_alice"))
+	})
+	exec := func(t *testing.T, w world, query string, args ...any) {
+		t.Helper()
+		db, q := store.DBForTest(w.st)
+		if _, err := db.ExecContext(ctx, q(query), args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// noKeyLeft lets the calendar's chain grow only by the next key after a removal.
+	noKeyLeft := func(t *testing.T, w world) {
+		t.Helper()
+		n, err := store.RowCountForTest(w.st, "calendar_chain_records", "calendar_id = 'cal_alice' AND chain = 'calendar'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.SetKeyLimitsForTest(w.st, int64(n)-1, int64(n)+1, roomy, roomy, 9, 9)
+	}
+	// shared is a calendar whose newest key the group has. bob is a member, and has the group's key if holds.
+	const grp = "grp_u_alice"
+	shared := func(t *testing.T, holds bool) world {
+		t.Helper()
+		w := setup(t)
+		for range 4 { // so that noKeyLeft leaves room in the chains of the group
+			ok(t, "a key", w.rotate("u_alice"))
+		}
+		ok(t, "share with a group", w.group("u_alice"))
+		exec(t, w, `INSERT INTO group_keys (group_id, version, public_key) VALUES (?, 1, ?)`, grp, []byte("pub"))
+		if holds {
+			exec(t, w, `INSERT INTO group_key_holders (group_id, version, user_id, wrapped_seed, wrapper_id, wrapper_device, wrap_record) VALUES (?, 1, 'u_bob', ?, 'u_alice', 'd', ?)`, grp, []byte("seed"), []byte("record"))
+		}
+		ok(t, "the group's calendar key", w.wrap("rotate", grp, 1))
+		return w
+	}
+	// A member who leaves a group may have opened its calendars' newest keys, on whichever way they left.
+	leave := map[string]func(t *testing.T, w world) error{
+		"the members' list": func(t *testing.T, w world) error { return w.member("u_alice", grp, "remove") },
+		"an administrator":  func(t *testing.T, w world) error { return w.st.Groups().RemoveGroupMember(ctx, grp, "u_bob") },
+		"SCIM": func(t *testing.T, w world) error {
+			exec(t, w, `UPDATE users SET sso_provider = 'scim', sso_subject = 'sub-bob', sso_issuer = ? WHERE id = 'u_bob'`, suiteBinding)
+			exec(t, w, `UPDATE groups SET source = 'scim' WHERE id = ?`, grp)
+			_, err := w.st.Groups().UpdateSCIMGroup(ctx, suiteScope, grp, func(g *store.Group) error {
+				if !slices.Equal(g.Members, []string{"u_bob"}) {
+					t.Errorf("members %v", g.Members)
+				}
+				g.Members = nil
+				return nil
+			})
+			return err
+		},
+		"KyIdentity": func(t *testing.T, w world) error {
+			exec(t, w, `UPDATE groups SET source = 'suite', external_id = 's1' WHERE id = ?`, grp)
+			ch, err := w.st.Org(store.DefaultOrg).ReconcileSuiteGroup(ctx, suiteScope, store.SuiteGroup{ID: "s1"})
+			if err == nil && ch.Removed != 1 {
+				t.Errorf("%d removed", ch.Removed)
+			}
+			return err
+		},
+	}
+	for how, out := range leave {
+		t.Run("a calendar's key after a member left its group: "+how, func(t *testing.T) {
+			w := shared(t, true)
+			noKeyLeft(t, w)
+			full(t, "another key", w.rotate("u_alice"))
+			ok(t, "bob leaves", out(t, w))
+			for _, due := range []struct{ table, id string }{{"groups", grp}, {"calendars", "cal_alice"}} {
+				if n, err := store.RowCountForTest(w.st, due.table, "rotate_required = TRUE AND id = '"+due.id+"'"); err != nil || n != 1 {
+					t.Errorf("%s: %d due for a new key, %v", due.table, n, err)
+				}
+			}
+			ok(t, "the key after bob", w.rotate("u_alice"))
+			noKeyLeft(t, w)
+			full(t, "another key", w.rotate("u_alice"))
+		})
+		t.Run("no key was with who left: "+how, func(t *testing.T) {
+			w := shared(t, false)
+			ok(t, "bob leaves", out(t, w))
+			noKeyLeft(t, w)
+			full(t, "another key", w.rotate("u_alice"))
+		})
+	}
+	t.Run("a removal counts once", func(t *testing.T) {
+		w := shared(t, true)
+		ok(t, "bob leaves", w.member("u_alice", grp, "remove"))
+		ok(t, "the group's next key", w.rekey("u_alice", grp))
+		ok(t, "the calendar's, for the group", w.wrap("rotate", grp, 2))
+		ok(t, "bob is removed again", w.member("u_alice", grp, "remove"))
+		noKeyLeft(t, w)
+		full(t, "another key", w.rotate("u_alice"))
+	})
+	t.Run("the same key shared again after a removal", func(t *testing.T) {
+		w := shared(t, true)
+		exec(t, w, `INSERT INTO calendar_key_holders (calendar_id, version, user_id, wrapped_seed) VALUES ('cal_alice', 6, 'u_alice', ?)`, []byte("seed"))
+		ok(t, "bob leaves", w.member("u_alice", grp, "remove"))
+		ok(t, "the group's next key", w.rekey("u_alice", grp))
+		ok(t, "the calendar's key again", w.wrap("share", grp, 2))
+		noKeyLeft(t, w)
+		ok(t, "the key after bob", w.rotate("u_alice"))
+	})
+	t.Run("a new key sealed to a group key that who left has", func(t *testing.T) {
+		w := shared(t, true)
+		ok(t, "bob leaves", w.member("u_alice", grp, "remove"))
+		ok(t, "a new key, with the group's old one", w.wrap("rotate", grp, 1))
+		noKeyLeft(t, w)
+		ok(t, "the key after that", w.rotate("u_alice"))
+	})
+	// A calendar that belongs to a group has the same limits as the group's own keys.
+	t.Run("a group's calendar", func(t *testing.T) {
+		w := setup(t)
+		store.SetKeyLimitsForTest(w.st, 4, 8, roomy, 1, 9, 9)
+		exec(t, w, `UPDATE calendars SET owner_kind = 'group', owner_id = id WHERE id = 'cal_alice'`)
+		full(t, "past the bytes", w.rotate("u_alice"))
+		signers := func() string {
+			t.Helper()
+			db, q := store.DBForTest(w.st)
+			rows, err := db.QueryContext(ctx, q(`SELECT signer FROM calendar_chain_records WHERE calendar_id = 'cal_alice' AND chain = 'calendar' ORDER BY seq`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var all []string
+			for rows.Next() {
+				var s string
+				if err := rows.Scan(&s); err != nil {
+					t.Fatal(err)
+				}
+				all = append(all, s)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			return strings.Join(all, " ")
+		}
+		store.SetKeyLimitsForTest(w.st, 4, 8, roomy, roomy, 9, 9) // key changes: 6, one person 3, removals 8
+		ok(t, "bob's key", w.rotate("u_bob"))
+		if got := signers(); got != "u_alice u_bob" { // stored with the record, before anything is counted
+			t.Fatalf("signers %q", got)
+		}
+		for range 2 {
+			ok(t, "bob's key", w.rotate("u_bob"))
+		}
+		full(t, "bob's 4th key", w.rotate("u_bob"))
+		if got := signers(); got != "u_alice u_bob u_bob u_bob" {
+			t.Fatalf("signers %q", got)
+		}
+		// Records of an earlier version have no signer. They count all the same.
+		exec(t, w, `UPDATE calendar_chain_records SET signer = '' WHERE seq < 4`)
+		full(t, "bob's 4th key", w.rotate("u_bob"))
+		for range 2 {
+			ok(t, "alice's key", w.rotate("u_alice"))
+		}
+		if got := signers(); got != "u_alice u_bob u_bob u_bob u_alice u_alice" {
+			t.Fatalf("signers %q", got)
+		}
+		full(t, "a 7th key", w.rotate("u_carol"))
+		exec(t, w, `INSERT INTO calendar_key_holders (calendar_id, version, user_id, wrapped_seed, former) VALUES ('cal_alice', 6, 'u_bob', ?, TRUE)`, []byte("seed"))
+		ok(t, "the key after bob", w.rotate("u_alice"))
+
+		// In bytes one person has half as well, wraps included.
+		store.SetKeyLimitsForTest(w.st, 99, 99, 160_000, 240_000, 9, 9)
+		exec(t, w, `UPDATE calendar_key_holders SET wrapper_id = 'u_bob', wrapped_seed = ?`, make([]byte, 20_000)) // of two versions
+		for w.rotate("u_bob") == nil {
+		}
+		db, q := store.DBForTest(w.st)
+		var n int64
+		if err := db.QueryRowContext(ctx, q(`SELECT SUM(LENGTH(record)) FROM calendar_chain_records WHERE signer = 'u_bob'`)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 40_000 || n < 30_000 {
+			t.Fatalf("bob wrote %d bytes, want just under 40,000", n)
+		}
+		ok(t, "alice's key", w.rotate("u_alice"))
 	})
 	t.Run("the last records only take access away", func(t *testing.T) {
 		w := setup(t)

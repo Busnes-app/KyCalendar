@@ -28,7 +28,7 @@ const maxRemoval, maxResetBundle, maxCutoff = 8 << 10, 16 << 10, 256
 type keyLimits struct {
 	Records, HardRecords int64 // in an account's pins or slot chain; one share adds a record to the pins
 	Chain, HardChain     int64 // in any other chain; one share adds a record to the calendar's grants
-	Bytes, HardBytes     int64 // in an account's own chains, slots and previous keys, and its calendars' chains and wraps; in a group's chains and wraps
+	Bytes, HardBytes     int64 // in an account's own chains, slots and previous keys, and its calendars' chains and wraps; in the chains and wraps of a group, or of one calendar a group owns
 	Reserve              int64 // bytes past HardBytes for usesLess
 	Slots, PreviousKeys  int64 // of one account; neither is ever removed
 }
@@ -102,16 +102,19 @@ func (e *e2eeStore) byOther(ctx context.Context, tx *sql.Tx, kind, scopeID, acto
 }
 
 // afterRemoval reports whether req brings the next key of a calendar or group whose newest key somebody
-// removed still holds. The server marked them when the removal was stored; no client's flag counts.
+// removed still holds, from the calendar or from a group that has it (calendar_keys.exposed: that a member
+// has shared the same key with the group again since changes nothing). The server marked it when the removal
+// was stored; no client's flag counts.
 func (e *e2eeStore) afterRemoval(ctx context.Context, tx *sql.Tx, req AppendChainRequest) (due bool, err error) {
 	switch {
 	case req.ChainKind == "group" && req.GroupKey != nil:
 		err = tx.QueryRowContext(ctx, e.q(`SELECT EXISTS (SELECT 1 FROM group_key_holders h WHERE h.group_id = ? AND h.former = TRUE AND h.version = k.newest) AND k.newest < ?
 FROM (SELECT COALESCE(MAX(version), 0) AS newest FROM group_keys WHERE group_id = ?) k`), req.ScopeID, req.GroupKey.Version, req.ScopeID).Scan(&due)
 	case req.ChainKind == "calendar" && req.CalendarKey != nil:
-		err = tx.QueryRowContext(ctx, e.q(`SELECT (EXISTS (SELECT 1 FROM calendar_key_holders h WHERE h.calendar_id = ? AND h.former = TRUE AND h.version = k.newest)
+		err = tx.QueryRowContext(ctx, e.q(`SELECT (EXISTS (SELECT 1 FROM calendar_keys x WHERE x.calendar_id = ? AND x.exposed = TRUE AND x.version = k.newest)
+ OR EXISTS (SELECT 1 FROM calendar_key_holders h WHERE h.calendar_id = ? AND h.former = TRUE AND h.version = k.newest)
  OR EXISTS (SELECT 1 FROM calendar_group_key_holders g WHERE g.calendar_id = ? AND g.former = TRUE AND g.version = k.newest)) AND k.newest < ?
-FROM (SELECT COALESCE(MAX(version), 0) AS newest FROM calendar_keys WHERE calendar_id = ?) k`), req.ScopeID, req.ScopeID, req.CalendarKey.Version, req.ScopeID).Scan(&due)
+FROM (SELECT COALESCE(MAX(version), 0) AS newest FROM calendar_keys WHERE calendar_id = ?) k`), req.ScopeID, req.ScopeID, req.ScopeID, req.CalendarKey.Version, req.ScopeID).Scan(&due)
 	}
 	return due, err
 }
@@ -180,9 +183,8 @@ func (e *e2eeStore) chainRoom(typ string, use keyUse, seq uint64) error {
 }
 
 // keyRoom is checked after a write to scopeID's chain of kind, in its transaction and under the
-// organization's lock: what the account it belongs to, or the group, now keeps. added are the slots and
-// previous keys the write added: only then their number counts. A group belongs to nobody, so actor may
-// use half of its room: one person alone never keeps the others from changing its key or its members.
+// organization's lock: what the account it belongs to, or the group, or a group's calendar, now keeps. added
+// are the slots and previous keys the write added: only then their number counts.
 func (e *e2eeStore) keyRoom(ctx context.Context, tx *sql.Tx, kind, scopeID, actor string, use keyUse, added keyRows) error {
 	if !e.store.requireSealed.Load() {
 		return nil
@@ -196,21 +198,13 @@ func (e *e2eeStore) keyRoom(ctx context.Context, tx *sql.Tx, kind, scopeID, acto
 	case "calendar", "grant":
 		err := tx.QueryRowContext(ctx, e.q(`SELECT owner_id FROM calendars WHERE id = ? AND owner_kind = 'user'`), scopeID).Scan(&user)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			return e.sharedRoom(ctx, tx, calendarKeyTables, kind, scopeID, actor, use)
 		}
 		if err != nil {
 			return err
 		}
 	case "group", "roster":
-		err := tx.QueryRowContext(ctx, e.q(`SELECT COALESCE((SELECT SUM(LENGTH(record)) FROM group_chain_records WHERE group_id = ?), 0)
- + COALESCE((SELECT SUM(LENGTH(wrapped_seed) + COALESCE(LENGTH(wrap_record), 0)) FROM group_key_holders WHERE group_id = ?), 0)`), scopeID, scopeID).Scan(&bytes)
-		if err != nil {
-			return err
-		}
-		if bytes > limit {
-			return full()
-		}
-		return e.groupShare(ctx, tx, kind, scopeID, actor, use, bytes)
+		return e.sharedRoom(ctx, tx, groupKeyTables, kind, scopeID, actor, use)
 	case "org-root": // no wraps, and administrators only
 		return nil
 	}
@@ -238,57 +232,108 @@ FROM users u WHERE u.id = ?`), user).Scan(&bytes, &slots, &previous)
 	return nil
 }
 
-// groupShare refuses actor's record in groupID's chain of kind, already written, when more than half of
-// the records use allows are theirs. In bytes they may have half of what adding somebody allows, so that
-// there is always room to add somebody, and half of the hard limit when they take access away. total is
-// all the group keeps.
-func (e *e2eeStore) groupShare(ctx context.Context, tx *sql.Tx, kind, groupID, actor string, use keyUse, total int64) error {
-	records, _ := e.store.keyLimits.limits("", use)
-	records, limit := records/2, e.store.keyLimits.Bytes/2
+// keyTables are where a group's or a calendar's key material is: its chains, and who has its keys.
+type keyTables struct {
+	chains, id string
+	holders    []string
+}
+
+var (
+	groupKeyTables    = keyTables{"group_chain_records", "group_id", []string{"group_key_holders"}}
+	calendarKeyTables = keyTables{"calendar_chain_records", "calendar_id", []string{"calendar_key_holders", "calendar_group_key_holders"}}
+)
+
+// noSigner stands for the account of a record without a signature, so that it isn't looked for again.
+const noSigner = "-"
+
+// recordSigner is the account rec counts for in a group's or calendar's chain: a chain record has one signer.
+func recordSigner(rec contentkey.Record) string {
+	if len(rec.Sigs) == 0 || rec.Sigs[0].Signer.ID == "" {
+		return noSigner
+	}
+	return rec.Sigs[0].Signer.ID
+}
+
+// sharedRoom is keyRoom for what belongs to several people: a group, and a calendar a group owns. All it
+// keeps has one limit, and actor may use half of that: one person alone never keeps the others from
+// changing its key or its members. So it refuses actor's record in id's chain of kind, already written, when
+// more than half of the records use allows are theirs. In bytes they may have half of what adding somebody
+// allows, so that there is always room to add somebody, and half of the hard limit when they take access away.
+func (e *e2eeStore) sharedRoom(ctx context.Context, tx *sql.Tx, t keyTables, kind, id, actor string, use keyUse) error {
+	l := e.store.keyLimits
+	records, limit := l.limits("", use)
+	var length, own, total, bytes int64
+	if err := tx.QueryRowContext(ctx, e.q(`SELECT COALESCE(SUM(CASE WHEN chain = ? THEN 1 ELSE 0 END), 0), COALESCE(SUM(LENGTH(record)), 0) FROM `+t.chains+` WHERE `+t.id+` = ?`), kind, id).Scan(&length, &total); err != nil {
+		return err
+	}
+	for _, holders := range t.holders {
+		var all, theirs int64
+		if err := tx.QueryRowContext(ctx, e.q(`SELECT COALESCE(SUM(n), 0), COALESCE(SUM(CASE WHEN wrapper_id = ? THEN n ELSE 0 END), 0)
+FROM (SELECT wrapper_id, LENGTH(wrapped_seed) + COALESCE(LENGTH(wrap_record), 0) AS n FROM `+holders+` WHERE `+t.id+` = ?) h`), actor, id).Scan(&all, &theirs); err != nil {
+			return err
+		}
+		total, bytes = total+all, bytes+theirs
+	}
+	if total > limit {
+		return &QuotaError{Reason: QuotaUserCap, Unit: unitKeyBytes, Limit: limit, Used: total}
+	}
+	records, limit = records/2, l.Bytes/2
 	if use == usesLess {
-		limit = e.store.keyLimits.HardBytes / 2
+		limit = l.HardBytes / 2
 	}
-	var length, own, bytes int64
-	if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(*) FROM group_chain_records WHERE group_id = ? AND chain = ?`), groupID, kind).Scan(&length); err != nil {
+	if actor == "" || length <= records && total <= limit {
+		return nil // the server's own write, or nobody has more
+	}
+	if err := e.fillSigners(ctx, tx, t, id); err != nil {
 		return err
 	}
-	if length <= records && total <= limit {
-		return nil // so nobody has more
-	}
-	if err := tx.QueryRowContext(ctx, e.q(`SELECT COALESCE(SUM(LENGTH(wrapped_seed) + COALESCE(LENGTH(wrap_record), 0)), 0) FROM group_key_holders WHERE group_id = ? AND wrapper_id = ?`), groupID, actor).Scan(&bytes); err != nil {
+	var written int64
+	if err := tx.QueryRowContext(ctx, e.q(`SELECT COALESCE(SUM(CASE WHEN chain = ? THEN 1 ELSE 0 END), 0), COALESCE(SUM(LENGTH(record)), 0) FROM `+t.chains+` WHERE `+t.id+` = ? AND signer = ?`), kind, id, actor).Scan(&own, &written); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, e.q(`SELECT chain, record FROM group_chain_records WHERE group_id = ?`), groupID)
+	bytes += written
+	switch {
+	case own > records:
+		return &QuotaError{Reason: QuotaUserCap, Unit: unitKeyRecords, Limit: records, Used: own - 1, Adding: 1}
+	case bytes > limit:
+		return &QuotaError{Reason: QuotaUserCap, Unit: unitKeyBytes, Limit: limit, Used: bytes}
+	}
+	return nil
+}
+
+// fillSigners writes the signer of id's records that have none yet: those from before migration 71 and those
+// of an older server. So each is decoded once; a write that is refused undoes it.
+func (e *e2eeStore) fillSigners(ctx context.Context, tx *sql.Tx, t keyTables, id string) error {
+	type row struct {
+		chain, signer string
+		seq           int64
+	}
+	var missing []row
+	rows, err := tx.QueryContext(ctx, e.q(`SELECT chain, seq, record FROM `+t.chains+` WHERE `+t.id+` = ? AND signer = ''`), id)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var chain string
+		var r row
 		var raw []byte
-		if err := rows.Scan(&chain, &raw); err != nil {
+		if err := rows.Scan(&r.chain, &r.seq, &raw); err != nil {
 			return err
 		}
 		rec, err := contentkey.DecodeRecord(raw)
 		if err != nil {
 			return err
 		}
-		if len(rec.Sigs) == 0 || rec.Sigs[0].Signer.ID != actor { // a chain record has one signer
-			continue
-		}
-		bytes += int64(len(raw))
-		if chain == kind {
-			own++
-		}
+		r.signer = recordSigner(rec)
+		missing = append(missing, r)
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	switch {
-	case own > records:
-		return &QuotaError{Reason: QuotaUserCap, Unit: unitKeyRecords, Limit: records, Used: own - 1, Adding: 1}
-	case bytes > limit:
-		return &QuotaError{Reason: QuotaUserCap, Unit: unitKeyBytes, Limit: limit, Used: bytes}
+	for _, r := range missing {
+		if _, err := tx.ExecContext(ctx, e.q(`UPDATE `+t.chains+` SET signer = ? WHERE `+t.id+` = ? AND chain = ? AND seq = ?`), r.signer, id, r.chain, r.seq); err != nil {
+			return err
+		}
 	}
 	return nil
 }

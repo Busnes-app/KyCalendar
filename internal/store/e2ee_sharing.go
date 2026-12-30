@@ -259,6 +259,13 @@ WHERE h.group_id = ? AND h.former = FALSE`), groupID)
 }
 
 func (e *e2eeStore) markGroupMemberRemovedTx(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
+	// A member who held the group's key may have opened the calendars' newest ones with it (afterRemoval).
+	if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendar_keys SET exposed = TRUE
+WHERE (calendar_id, version) IN (SELECT calendar_id, version FROM calendar_group_key_holders WHERE group_id = ?)
+ AND version = (SELECT MAX(k.version) FROM calendar_keys k WHERE k.calendar_id = calendar_keys.calendar_id)
+ AND EXISTS (SELECT 1 FROM group_key_holders h WHERE h.group_id = ? AND h.user_id = ? AND h.former = FALSE)`), groupID, groupID, userID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, e.q(`UPDATE group_key_holders SET former = TRUE WHERE group_id = ? AND user_id = ?`), groupID, userID); err != nil {
 		return err
 	}
@@ -633,6 +640,12 @@ ON CONFLICT (calendar_id, version, user_id) DO UPDATE SET wrapped_seed = exclude
 VALUES (?, ?, ?, ?, ?, ?, ?, FALSE)
 ON CONFLICT (calendar_id, version, group_id) DO UPDATE SET wrapped_seed = excluded.wrapped_seed, wrapper_id = excluded.wrapper_id, wrapper_device = excluded.wrapper_device, wrap_record = excluded.wrap_record, former = FALSE`),
 			w.CalendarID, w.Version, w.GroupID, w.WrappedSeed, w.WrapperID, w.WrapperDevice, w.WrapRecord); err != nil {
+			return err
+		}
+		// Sealed to a group key that somebody who left has, it is theirs too, although it is newer (afterRemoval).
+		if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendar_keys SET exposed = TRUE WHERE calendar_id = ? AND version = ?
+ AND EXISTS (SELECT 1 FROM group_key_holders h WHERE h.group_id = ? AND h.version = ? AND h.former = TRUE)`),
+			w.CalendarID, w.Version, w.GroupID, wrapTargetKeyVersion(w.WrapRecord)); err != nil {
 			return err
 		}
 		// Delete ONLY this exact version's pending row.

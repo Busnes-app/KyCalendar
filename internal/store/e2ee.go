@@ -885,8 +885,8 @@ VALUES (?, ?, ?, ?, '', ?, '', ?, ?, ?, ?, FALSE)`),
 	cal.OrgID = org
 	cal.SealedMetadata = slices.Clone(sealedMetadata)
 	ch := cr.Hash()
-	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_chain_records (calendar_id, chain, seq, hash, record, created_at) VALUES (?, 'calendar', 1, ?, ?, ?)`),
-		cal.ID, ch[:], chainRec, cal.CreatedAt); err != nil {
+	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_chain_records (calendar_id, chain, seq, hash, record, created_at, signer) VALUES (?, 'calendar', 1, ?, ?, ?, ?)`),
+		cal.ID, ch[:], chainRec, cal.CreatedAt, recordSigner(cr)); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO calendar_keys (calendar_id, version, public_key, exposed) VALUES (?, 1, ?, FALSE)`),
@@ -1343,8 +1343,11 @@ VALUES (?, 'pins', ?, ?, ?, ?, ?, ?)`), scopeID, seq, h[:], raw, sealed, akv, no
 		}
 		return rec, nil
 	}
-	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO `+table+` (`+col+`, chain, seq, hash, record, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
-		scopeID, kind, seq, h[:], raw, now); err != nil {
+	cols, marks, args := "", "", []any{scopeID, kind, seq, h[:], raw, now}
+	if table == groupKeyTables.chains || table == calendarKeyTables.chains {
+		cols, marks, args = ", signer", ", ?", append(args, recordSigner(rec))
+	}
+	if _, err := tx.ExecContext(ctx, e.q(`INSERT INTO `+table+` (`+col+`, chain, seq, hash, record, created_at`+cols+`) VALUES (?, ?, ?, ?, ?, ?`+marks+`)`), args...); err != nil {
 		if isUniqueViolation(err) {
 			return contentkey.Record{}, ErrChainConflict
 		}
