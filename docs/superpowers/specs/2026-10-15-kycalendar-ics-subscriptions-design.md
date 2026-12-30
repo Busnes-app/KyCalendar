@@ -110,8 +110,8 @@ An empty but valid feed empties the calendar: that is what the source says.
 
 ## 5. Refresh and errors
 
-- A per-minute loop in `cmd/server` picks up to 20 subscriptions whose `next_check_at` has
-  come, one after another. A success schedules the next check 15 minutes on, plus up to 2
+- A per-minute loop in `cmd/server` checks every subscription whose `next_check_at` has come, up
+  to 4 side by side and 2 of one organization or person (`internal/feed/AGENTS.md`). A success schedules the next check 15 minutes on, plus up to 2
   minutes of jitter so many users do not hit M365 in one burst.
 - Failures back off to 15 min, 1 h, then 6 h. The last good events stay. `error` holds one of
   our messages, for example "the link no longer works (404)", "not a calendar", "too large",

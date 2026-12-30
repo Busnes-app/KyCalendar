@@ -34,8 +34,33 @@ type Refresher struct {
 var errSeal = userError("the calendar could not be stored")
 
 // Replace makes objs the whole content of ownerID's calendarID in one write: sealed to its newest key version
-// when r.Sealed (sealed again once if a rotation lands in between), else as they are.
+// when r.Sealed, else as they are. Entries stored with the same content under that version stay untouched. If a
+// rotation or another write lands in between, everything is sealed again, once. ErrBusy, with nothing
+// written, if other writes took too long.
 func (r *Refresher) Replace(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject) error {
+	size := 0
+	for _, o := range objs {
+		size += len(o.Data)
+	}
+	if size > largeFeed {
+		sub, err := r.Store.Calendars().GetSubscription(ctx, calendarID)
+		if err != nil {
+			return err
+		}
+		party := r.party(sub.OrgID, ownerID)
+		if err := storing.take(ctx, party); err != nil {
+			return err
+		}
+		defer storing.give(party)
+	}
+	err := r.replace(ctx, ownerID, calendarID, objs)
+	if store.LockTimeout(err) {
+		return ErrBusy
+	}
+	return err
+}
+
+func (r *Refresher) replace(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject) error {
 	if !r.Sealed {
 		return store.RetryStorageRefresh(ctx, func() error {
 			return r.Store.Calendars().ReplaceSubscriptionObjects(ctx, ownerID, calendarID, objs, r.Limits, ChangeKey(r.Key))
@@ -54,14 +79,28 @@ func (r *Refresher) Replace(ctx context.Context, ownerID, calendarID string, obj
 		if sub.FeedMark == r.mark(calendarID, version, objs) {
 			return nil
 		}
-		sealed, wrap, err := r.seal(ctx, calendarID, objs)
+		changed := objs
+		if attempt == 0 {
+			stored, err := r.Store.Calendars().SubscriptionMarks(ctx, calendarID)
+			if err != nil {
+				return err
+			}
+			changed = slices.DeleteFunc(slices.Clone(objs), func(o *store.CalendarObject) bool {
+				return stored[o.Name] == r.entryMark(calendarID, version, o)
+			})
+		}
+		sealed, wrap, err := r.seal(ctx, calendarID, changed)
 		if err != nil {
 			return err
 		}
+		f := store.SealedFeed{Objects: sealed, Marks: make(map[string]string, len(objs)), Worker: wrap, Mark: r.mark(calendarID, wrap.Version, objs)}
+		for _, o := range objs {
+			f.Marks[o.Name] = r.entryMark(calendarID, wrap.Version, o)
+		}
 		err = store.RetryStorageRefresh(ctx, func() error {
-			return r.Store.Calendars().ReplaceSealedSubscription(ctx, ownerID, calendarID, sealed, r.Limits, wrap, r.mark(calendarID, wrap.Version, objs))
+			return r.Store.Calendars().ReplaceSealedSubscription(ctx, ownerID, calendarID, f, r.Limits)
 		})
-		if errors.Is(err, store.ErrRotateRequired) && attempt == 0 {
+		if (errors.Is(err, store.ErrRotateRequired) || errors.Is(err, store.ErrSubscriptionChanged)) && attempt == 0 {
 			continue
 		}
 		return err
@@ -69,11 +108,20 @@ func (r *Refresher) Replace(ctx context.Context, ownerID, calendarID string, obj
 }
 
 // mark is a fingerprint of a feed's parsed content as it is sealed to a version of calendarID's key,
-// keyed so that the database tells nothing about the content. Its label changes with what seal stores.
+// keyed so that the database tells nothing about the content. Both labels change with what seal stores.
 func (r *Refresher) mark(calendarID string, version uint64, objs []*store.CalendarObject) string {
+	return r.fingerprint("feed-mark-v1", calendarID, version, objs)
+}
+
+// entryMark is mark for one entry of the feed.
+func (r *Refresher) entryMark(calendarID string, version uint64, o *store.CalendarObject) string {
+	return r.fingerprint("feed-entry-v1", calendarID, version, []*store.CalendarObject{o})
+}
+
+func (r *Refresher) fingerprint(label, calendarID string, version uint64, objs []*store.CalendarObject) string {
 	h := hmac.New(sha256.New, ChangeKey(r.Key))
 	field := func(b string) { fmt.Fprintf(h, "%d:%s", len(b), b) }
-	field("feed-mark-v1")
+	field(label)
 	field(calendarID)
 	fmt.Fprintf(h, "%d:", version)
 	for _, o := range slices.SortedFunc(slices.Values(objs), func(a, b *store.CalendarObject) int { return strings.Compare(a.Name, b.Name) }) {
@@ -126,10 +174,6 @@ func (r *Refresher) seal(ctx context.Context, calendarID string, objs []*store.C
 	return out, store.WorkerWrap{ID: wk.ID, Version: version, Wrapped: wrapped}, nil
 }
 
-// slots caps fetches and parses running at once across the whole server (routes and the refresh
-// loop alike): each holds up to MaxBody of download and maxParsed of objects.
-var slots = make(chan struct{}, 4)
-
 // backoff is the wait after the nth failure in a row.
 func backoff(n int) time.Duration {
 	switch n {
@@ -141,12 +185,26 @@ func backoff(n int) time.Duration {
 	return 6 * time.Hour
 }
 
-// Check fetches sub's link once and mirrors it. The outcome is recorded on sub and in the
-// store whether it succeeds or not; the error returned is the failure, recorded if it is the fetch's. If the
-// owner isn't active, before the fetch or during it, it is store.ErrOwnerPaused; then, and when that
-// can't be read, the stored subscription stays as it was, and due. So it does, with store.ErrNotFound, if the
-// calendar has another owner by then: the next check is theirs.
+// CheckTime is the most one check may take, its waits included. It is well below store.SubscriptionClaim,
+// so that a claim never ends before its check.
+const CheckTime = 90 * time.Second
+
+// Check fetches sub's link once and mirrors it, for a caller who claimed sub. The outcome is recorded on sub
+// and in the store whether it succeeds or not; the error returned is the failure, recorded if it is the
+// fetch's. If the owner isn't active, before the fetch or during it, it is store.ErrOwnerPaused; then, and
+// when that can't be read, the stored subscription stays as it was, and due. So it does, with
+// store.ErrNotFound, if the calendar has another owner by then: the next check is theirs. And with ErrBusy,
+// if no place was free or other writes took too long.
 func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time.Time) error {
+	recorded := false
+	defer func() {
+		if !recorded {
+			// Also when ctx has ended. If it fails, the claim ends by itself.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = r.Store.Calendars().ReleaseSubscription(ctx, sub.CalendarID)
+		}
+	}()
 	var unread error // the owner's state
 	admit := func() error {
 		paused, err := r.Store.Calendars().SubscriptionPaused(ctx, sub.CalendarID)
@@ -163,7 +221,7 @@ func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time
 	if unread != nil {
 		return unread
 	}
-	if errors.Is(err, store.ErrOwnerPaused) {
+	if errors.Is(err, store.ErrOwnerPaused) || errors.Is(err, ErrBusy) {
 		return err
 	}
 	sub.CheckedAt = &now
@@ -179,27 +237,35 @@ func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time
 	if rerr := r.Store.Calendars().RecordSubscriptionCheck(ctx, sub); rerr != nil {
 		return rerr // the fetch's error is not on record: owner stopped meanwhile, or not stored
 	}
+	recorded = true
 	return err
 }
 
 // Load fetches link and parses it into calendarID's objects. objs is nil when the server
-// answered 304 Not Modified. admit is asked last before the fetch, once its slot is free, and its
+// answered 304 Not Modified. It holds one of the server's places for the calendar's org and owner, or is
+// ErrBusy if none was free in time. admit is asked last before the fetch, once the place is free, and its
 // error ends it.
-func (r *Refresher) Load(ctx context.Context, admit func() error, calendarID, host, link, etag, lastModified string) (*Fetched, []*store.CalendarObject, error) {
-	select {
-	case slots <- struct{}{}:
-		defer func() { <-slots }()
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+func (r *Refresher) Load(ctx context.Context, admit func() error, org store.OrgID, owner, calendarID, host, link, etag, lastModified string) (_ *Fetched, _ []*store.CalendarObject, err error) {
+	party := r.party(org, owner)
+	if err := loading.take(ctx, party); err != nil {
+		return nil, nil, err
 	}
+	defer loading.give(party)
 	if err := admit(); err != nil {
 		return nil, nil, err
 	}
-	f, err := Fetch(ctx, r.Client, link, etag, lastModified)
+	lctx, cancel := context.WithTimeout(ctx, linkTime)
+	defer cancel()
+	defer func() {
+		if err != nil && lctx.Err() != nil && ctx.Err() == nil {
+			err = errSlow
+		}
+	}()
+	f, err := Fetch(lctx, r.Client, link, etag, lastModified)
 	if err != nil || f.Body == nil {
 		return f, nil, err
 	}
-	objs, skipped, err := Parse(ctx, calendarID, f.Body)
+	objs, skipped, err := Parse(lctx, calendarID, f.Body)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -210,13 +276,14 @@ func (r *Refresher) Load(ctx context.Context, admit func() error, calendarID, ho
 }
 
 func (r *Refresher) mirror(ctx context.Context, admit func() error, sub *store.Subscription, link string) error {
-	f, objs, err := r.Load(ctx, admit, sub.CalendarID, sub.URLHost, link, sub.ETag, sub.LastModified)
+	f, objs, err := r.Load(ctx, admit, sub.OrgID, sub.OwnerID, sub.CalendarID, sub.URLHost, link, sub.ETag, sub.LastModified)
 	if err != nil {
 		return err
 	}
 	if f.Body == nil {
 		return nil
 	}
+	f.Body = nil // up to MaxBody; storing may have to wait
 	if err := r.Replace(ctx, sub.OwnerID, sub.CalendarID, objs); err != nil {
 		return err
 	}
@@ -224,21 +291,74 @@ func (r *Refresher) mirror(ctx context.Context, admit func() error, sub *store.S
 	return nil
 }
 
-// RunDue checks every subscription that is due, a batch at a time, one after another.
-func (r *Refresher) RunDue(ctx context.Context, now time.Time) {
-	subs, err := r.Store.Calendars().DueSubscriptions(ctx, now, 20)
-	if err != nil {
-		log.Printf("[FEED] listing due subscriptions failed: %s", store.Cause(err))
-		return
-	}
-	for _, sub := range subs {
-		if ctx.Err() != nil {
+// batch is how many due subscriptions RunDue reads at a time, besides those it tried: enough that every
+// party with one is seen before the places are full.
+const batch = 20
+
+// RunDue checks every subscription that is due, up to maxPlaces side by side and maxPerParty of one party,
+// until none is left. Each is checked once at most in a run: one that is still due then waits for the next.
+func (r *Refresher) RunDue(ctx context.Context) {
+	tried := map[string]bool{}
+	running := map[string]int{} // checks by party
+	n := 0
+	done := make(chan string, maxPlaces)
+	for {
+		if ctx.Err() == nil {
+			// Those tried and still due come back; they must not hide the others.
+			subs, err := r.Store.Calendars().DueSubscriptions(ctx, time.Now(), batch+len(tried))
+			if err != nil {
+				log.Printf("[FEED] listing due subscriptions failed: %s", store.Cause(err))
+			}
+			for n < maxPlaces {
+				sub := r.next(subs, tried, running)
+				if sub == nil {
+					break
+				}
+				party := r.party(sub.OrgID, sub.OwnerID)
+				tried[sub.CalendarID] = true
+				running[party]++
+				n++
+				go func() {
+					r.checkDue(ctx, sub)
+					done <- party
+				}()
+			}
+		}
+		if n == 0 {
 			return
 		}
-		cctx, cancel := context.WithTimeout(ctx, time.Minute)
-		if err := r.Check(cctx, sub, now); err != nil && !errors.Is(err, store.ErrOwnerPaused) {
-			log.Printf("[FEED] %s: %s", sub.CalendarID, Message(err))
+		running[<-done]--
+		n--
+	}
+}
+
+// next is the subscription to check now: of the party with the fewest checks running, the first in subs.
+// nil if none may start.
+func (r *Refresher) next(subs []*store.Subscription, tried map[string]bool, running map[string]int) *store.Subscription {
+	var best *store.Subscription
+	fewest := maxPerParty
+	for _, sub := range subs {
+		if n := running[r.party(sub.OrgID, sub.OwnerID)]; !tried[sub.CalendarID] && n < fewest {
+			best, fewest = sub, n
 		}
-		cancel()
+	}
+	return best
+}
+
+// checkDue checks sub unless another server does or did.
+func (r *Refresher) checkDue(ctx context.Context, sub *store.Subscription) {
+	ctx, cancel := context.WithTimeout(ctx, CheckTime)
+	defer cancel()
+	now := time.Now().UTC()
+	claimed, err := r.Store.Calendars().ClaimDueSubscription(ctx, sub.CalendarID, now)
+	if err != nil {
+		log.Printf("[FEED] claiming a due subscription failed: %s", store.Cause(err))
+		return
+	}
+	if !claimed {
+		return
+	}
+	if err := r.Check(ctx, sub, now); err != nil && !errors.Is(err, store.ErrOwnerPaused) {
+		log.Printf("[FEED] %s: %s", sub.CalendarID, Message(err))
 	}
 }

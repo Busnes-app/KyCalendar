@@ -46,6 +46,7 @@ func (u unread) Calendars() store.CalendarStore { return u }
 func (unread) SubscriptionPaused(context.Context, string) (bool, error) {
 	return false, context.DeadlineExceeded
 }
+func (unread) ReleaseSubscription(context.Context, string) error { return nil }
 func (u unread) RecordSubscriptionCheck(_ context.Context, s *store.Subscription) error {
 	u.t.Errorf("recorded %+v", s)
 	return nil
@@ -74,7 +75,7 @@ func TestLoadHonoursItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	start := time.Now()
-	_, _, err := r.Load(ctx, func() error { return nil }, "c", "h", ts.URL+"/cal.ics", "", "")
+	_, _, err := r.Load(ctx, func() error { return nil }, "", "u", "c", "h", ts.URL+"/cal.ics", "", "")
 	if err == nil || time.Since(start) > 2*time.Second {
 		t.Fatalf("Load with a 1 s context: %v after %v; want an error within about a second", err, time.Since(start))
 	}

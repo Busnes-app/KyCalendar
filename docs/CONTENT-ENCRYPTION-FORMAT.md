@@ -361,10 +361,11 @@ sign-in keeps the mark in the page's memory only.
 signature of its writer. The server takes changes only from those who may edit, and decides that in the transaction of the write; the client
 can't check that it did. The settings page of the web client says so beside the safety number.
 
-**Worker parts from the server (EE15, P6):** a hosted feed refresh seals each fetched version
+**Worker parts from the server (EE15, P6):** a hosted feed refresh seals the entries that changed
 under one fresh worker key per run, wrapped to the newest calendar key version: one base per
-object with provenance `feed` and the object's UID. The wrap replaces the calendar's other worker
-keys in the same transaction (`worker_keys`), and `GET /api/e2ee/v1/calendars/{id}/objects/{name}`
+object with provenance `feed` and the object's UID. Entries that didn't change keep their part and
+its worker key; a new calendar key version seals them all again. Worker keys no entry is under any
+more go in the same transaction (`worker_keys`), and `GET /api/e2ee/v1/calendars/{id}/objects/{name}`
 returns the wraps its parts name as `worker_keys` (`id`, `key_version`, `wrapped`).
 
 **Meeting room links (EE15, P6):** when a sealed event's KyMessages room has a link, the server

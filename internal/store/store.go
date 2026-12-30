@@ -57,6 +57,9 @@ var (
 	ErrOwnerPaused = errors.New("store: calendar owner is not active")
 	// ErrSubscriptionTooLarge: a hosted refresh would store more than MaxSealedSubscription.
 	ErrSubscriptionTooLarge = errors.New("store: subscribed calendar exceeds its size limit")
+	// ErrSubscriptionChanged: an entry a hosted refresh would keep isn't stored as the refresh read it, or
+	// isn't under the newest key. The refresh seals every entry again.
+	ErrSubscriptionChanged = errors.New("store: a kept entry of the subscribed calendar changed")
 	// ErrChainConflict: a chain record's sequence did not match the current head + 1 (Chain core item 2).
 	ErrChainConflict = errors.New("store: chain sequence conflict")
 	// ErrCutoffStale: a cutoff entry marked current=yes named a head that is no longer current (Chain core item 4).
@@ -599,7 +602,8 @@ type CalendarStore interface {
 	CreateSubscribedCalendar(ctx context.Context, c *Calendar, sub *Subscription, maxCalendars, maxSubscriptions int) error
 	GetSubscription(ctx context.Context, calendarID string) (*Subscription, error)
 	// DueSubscriptions lists up to limit subscriptions whose next check is at or before now. It
-	// leaves out those whose org doesn't serve or whose owner isn't active; they wait for the return.
+	// leaves out those whose org doesn't serve or whose owner isn't active; they wait for the return. And
+	// those a server checks now. Orgs take turns on a hosted server, owners on any other.
 	DueSubscriptions(ctx context.Context, now time.Time, limit int) ([]*Subscription, error)
 	// SubscriptionPaused reports whether DueSubscriptions leaves the calendar out.
 	SubscriptionPaused(ctx context.Context, calendarID string) (bool, error)
@@ -609,10 +613,17 @@ type CalendarStore interface {
 	// SetSubscriptionSource replaces the link and forgets the old link's validators and failures.
 	// ErrOwnerPaused, and nothing stored, if the owner isn't active.
 	SetSubscriptionSource(ctx context.Context, ownerID, calendarID, urlSealed, urlHost string) error
-	// ClaimSubscriptionCheck sets checked_at to now only when the last check is older than
-	// notAfter (or there was none), and reports whether it did: one caller per window wins.
+	// ClaimDueSubscription keeps a subscription that is due at now for its caller, on any server, and
+	// reports whether it did: until the check is recorded or released, SubscriptionClaim at most. The
+	// check must end within that time.
+	ClaimDueSubscription(ctx context.Context, calendarID string, now time.Time) (bool, error)
+	// ClaimSubscriptionCheck is ClaimDueSubscription for a check somebody asks for: due or not, but only
+	// when the last check is older than notAfter (or there was none). It sets checked_at to now.
 	ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (bool, error)
+	// ReleaseSubscription ends a claim whose check recorded nothing.
+	ReleaseSubscription(ctx context.Context, calendarID string) error
 	// RecordSubscriptionCheck stores the outcome of one fetch for sub.OwnerID: validators, times, failures, error.
+	// It ends the claim.
 	// ErrOwnerPaused, and nothing stored, if the owner was stopped meanwhile.
 	RecordSubscriptionCheck(ctx context.Context, sub *Subscription) error
 	// ReplaceSubscriptionObjects makes objs the calendar's whole content in one transaction, with
@@ -630,12 +641,14 @@ type CalendarStore interface {
 	// SubscriptionSealTarget is the calendar's org and its newest key version with that
 	// version's public key, which a hosted refresh seals to (EE9(5)).
 	SubscriptionSealTarget(ctx context.Context, calendarID string) (org OrgID, version uint64, publicKey []byte, err error)
-	// ReplaceSealedSubscription is ReplaceSubscriptionObjects for a hosted refresh: every part
-	// is under worker, which replaces the calendar's other worker keys in the same transaction.
-	// ErrRotateRequired when worker's version is no longer the calendar's newest. mark is stored
-	// with them as the subscription's FeedMark. ErrSubscriptionTooLarge, and nothing changed, when
-	// objs count more than MaxSealedSubscription.
-	ReplaceSealedSubscription(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, worker WorkerWrap, mark string) error
+	// SubscriptionMarks are the marks a hosted refresh stored with calendarID's entries, by object name.
+	SubscriptionMarks(ctx context.Context, calendarID string) (map[string]string, error)
+	// ReplaceSealedSubscription is ReplaceSubscriptionObjects for a hosted refresh. An entry f keeps isn't
+	// written: no change row, the same ETag. The worker keys no entry names any more go in the same
+	// transaction. ErrRotateRequired when the worker key's version is no longer the calendar's newest,
+	// ErrSubscriptionChanged when a kept entry isn't as f says. ErrSubscriptionTooLarge, and nothing
+	// changed, when the entries, kept ones too, count more than MaxSealedSubscription.
+	ReplaceSealedSubscription(ctx context.Context, ownerID, calendarID string, f SealedFeed, lim OwnerLimits) error
 	// WorkerWraps are calendarID's worker key wraps by ID, for the IDs that exist.
 	WorkerWraps(ctx context.Context, calendarID string, ids []string) (map[string]WorkerWrap, error)
 }

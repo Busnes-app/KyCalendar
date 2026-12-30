@@ -54,9 +54,9 @@ func (c midWriteSubscriptions) SetSubscriptionSource(ctx context.Context, owner,
 	return c.CalendarStore.SetSubscriptionSource(ctx, owner, id, sealed, host)
 }
 
-func (c midWriteSubscriptions) ReplaceSealedSubscription(ctx context.Context, owner, id string, objs []*store.CalendarObject, lim store.OwnerLimits, worker store.WorkerWrap, mark string) error {
+func (c midWriteSubscriptions) ReplaceSealedSubscription(ctx context.Context, owner, id string, f store.SealedFeed, lim store.OwnerLimits) error {
 	c.s.run("events")
-	err := c.CalendarStore.ReplaceSealedSubscription(ctx, owner, id, objs, lim, worker, mark)
+	err := c.CalendarStore.ReplaceSealedSubscription(ctx, owner, id, f, lim)
 	c.s.run("after the events")
 	return err
 }

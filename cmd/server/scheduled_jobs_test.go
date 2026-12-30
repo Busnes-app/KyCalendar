@@ -12,7 +12,7 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
-func TestHostedBookingPruneHasSeparateSchedule(t *testing.T) {
+func TestScheduledJobPeriods(t *testing.T) {
 	st := openStore(t, serverConfig(t, testdb.Config(t)))
 	for _, multi := range []bool{false, true} {
 		cfg := &config.Config{Tenancy: config.TenancyConfig{Multi: multi}}
@@ -30,9 +30,9 @@ func TestHostedBookingPruneHasSeparateSchedule(t *testing.T) {
 		if every, there := periods["erased"]; there != multi || there && every != api.OrgsInterval {
 			t.Errorf("multi=%t: erased = %v (present: %t)", multi, every, there)
 		}
-		booking, separate := periods["booking-prune"]
-		if separate != multi || (separate && booking != time.Minute) || periods["subscriptions"] != time.Minute {
-			t.Errorf("multi=%t: subscriptions = %v, booking-prune = %v (present: %t)", multi, periods["subscriptions"], booking, separate)
+		// Apart: slow links must not hold up the clean-up of booking holds.
+		if booking := periods["booking-prune"]; booking != time.Minute || periods["subscriptions"] != time.Minute {
+			t.Errorf("multi=%t: subscriptions = %v, booking-prune = %v", multi, periods["subscriptions"], booking)
 		}
 	}
 }

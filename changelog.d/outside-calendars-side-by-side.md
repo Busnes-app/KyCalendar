@@ -1,0 +1,9 @@
+Changed
+
+- Outside calendars: the server now loads up to four links at the same time instead of one after another. One
+  organization, or one person on a self-hosted server, gets at most two of the four places, also for links added
+  or refreshed by hand, and a link has 15 seconds to answer, so slow links no longer delay the calendars of
+  others. Several servers never load the same link twice. If all places are taken, adding or refreshing a link
+  asks to try again in a minute, and the link isn't marked as failed. Adds database migration 73.
+- Multi-tenant: a refresh of an outside calendar now writes only the entries that changed, so apps no longer
+  fetch the whole calendar again after one change.

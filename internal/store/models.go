@@ -177,6 +177,7 @@ func (c *Calendar) Holds(comp string) bool { return slices.Contains(c.Components
 // URLSealed is encrypted and URLHost is the only part ever shown.
 type Subscription struct {
 	CalendarID, OwnerID, URLSealed, URLHost string
+	OrgID                                   OrgID  // the calendar's
 	ETag, LastModified                      string // validators from the last 200
 	RefreshedAt, CheckedAt                  *time.Time
 	NextCheckAt                             time.Time
@@ -191,6 +192,17 @@ type WorkerWrap struct {
 	ID      string // 32 lowercase hex characters
 	Version uint64
 	Wrapped []byte
+}
+
+// SealedFeed is the whole content a hosted refresh gives a subscribed calendar. Only new and changed
+// entries come as Objects.
+type SealedFeed struct {
+	Objects []*CalendarObject
+	// Marks is a keyed fingerprint of every entry's content, by object name. One without an object in
+	// Objects stays as it is stored.
+	Marks  map[string]string
+	Worker WorkerWrap // every part of Objects is under it
+	Mark   string     // the subscription's FeedMark
 }
 
 type CalendarObject struct {

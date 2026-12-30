@@ -423,3 +423,46 @@ func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
 		last = k.name
 	}
 }
+
+// One server checks a link at a time. The claim keeps the loop of every server and the refresh by hand away,
+// ends with the check's outcome or a release, and by itself if its server stopped.
+func TestASubscriptionIsClaimed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cs, _ := calStore(t)
+	c := subscribed(t, cs, "cal_sub")
+	now := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	claim := func(what string, at time.Time, want bool) {
+		t.Helper()
+		due, err := cs.DueSubscriptions(ctx, at, 10)
+		if err != nil || (len(due) == 1) != want {
+			t.Errorf("%s: %d due %v, want it listed: %v", what, len(due), err, want)
+		}
+		if ok, err := cs.ClaimDueSubscription(ctx, c.ID, at); err != nil || ok != want {
+			t.Errorf("%s: claimed %v %v, want %v", what, ok, err, want)
+		}
+	}
+	byHand := func(what string, at time.Time, want bool) {
+		t.Helper()
+		if ok, err := cs.ClaimSubscriptionCheck(ctx, c.ID, at, at.Add(-time.Minute)); err != nil || ok != want {
+			t.Errorf("%s: claimed by hand %v %v, want %v", what, ok, err, want)
+		}
+	}
+	claim("free", now, true)
+	claim("claimed", now.Add(time.Minute), false)
+	byHand("claimed", now.Add(time.Minute), false)
+	claim("its server stopped", now.Add(store.SubscriptionClaim), true)
+	if err := cs.ReleaseSubscription(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	byHand("released", now, true)
+	claim("claimed by hand", now.Add(time.Minute), false)
+	sub, err := cs.GetSubscription(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.RecordSubscriptionCheck(ctx, sub); err != nil {
+		t.Fatal(err)
+	}
+	claim("recorded and due again", now, true)
+}

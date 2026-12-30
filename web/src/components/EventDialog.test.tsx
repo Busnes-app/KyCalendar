@@ -184,6 +184,32 @@ describe('EventDialog', () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it('keeps what was typed when the server is busy, and Save sends it again', async () => {
+    for (const event of [undefined, recurring]) {
+      const answers = [503, 200];
+      const sent: { url: string; body: unknown; ifMatch: string | null }[] = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        sent.push({ url: String(input), body: JSON.parse(String(init?.body)), ifMatch: new Headers(init?.headers).get('If-Match') });
+        return new Response(JSON.stringify({ uid: 'new', etag: 'e2', code: 'unavailable' }), { status: answers.shift() });
+      });
+      const onDone = vi.fn(), onClose = vi.fn();
+      const initial = event ? formFromEvent(event, 'this') : emptyForm(new Date('2026-10-07T09:00:00Z'), new Date('2026-10-07T10:00:00Z'), false, 'cal_p');
+      render(<EventDialog calendars={cals} event={event} initial={initial} onDone={onDone} onClose={onClose} />);
+      fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Long title' } });
+      fireEvent.change(screen.getByLabelText(/^Description/), { target: { value: 'Long text' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await screen.findByRole('alert');
+      expect([onDone.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0]);
+      expect(screen.getByLabelText<HTMLInputElement>('Title').value).toBe('Long title');
+      expect(screen.getByLabelText<HTMLTextAreaElement>(/^Description/).value).toBe('Long text');
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+      expect(sent[1]).toEqual(sent[0]);
+      expect(sent[0].body).toMatchObject({ title: 'Long title', description: 'Long text' });
+      cleanup();
+    }
+  });
+
   it('shows a read-only event as text with safe links and no actions', () => {
     const ro = { ...recurring, calendar_id: 'cal_r', editable: false };
     const { container } = render(<EventDialog calendars={cals} event={ro} initial={formFromEvent(ro, 'this')} onDone={vi.fn()} onClose={vi.fn()} />);

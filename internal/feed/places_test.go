@@ -1,0 +1,398 @@
+package feed
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/Busnes-app/kycalendar/internal/store"
+)
+
+// A party never holds more than its share, however many links it has, and a free place goes to who holds the
+// fewest, then to who waited longest.
+func TestPlacesAreShared(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPlaces(maxPlaces, maxPerParty)
+		var got []string
+		ask := func(name string) {
+			party, _, _ := strings.Cut(name, "-")
+			go func() {
+				if p.take(t.Context(), party) == nil {
+					got = append(got, name)
+				}
+			}()
+			synctest.Wait()
+		}
+		want := func(names ...string) {
+			t.Helper()
+			synctest.Wait()
+			if !slices.Equal(got, names) {
+				t.Fatalf("places went to %v, want %v", got, names)
+			}
+		}
+		for i := range 5 {
+			ask(fmt.Sprintf("a-%d", i))
+		}
+		want("a-0", "a-1")
+		ask("b-0")
+		ask("c-0")
+		want("a-0", "a-1", "b-0", "c-0")
+		ask("b-1")
+		ask("d-0")
+		p.give("a") // a, b and c hold one each, d none
+		want("a-0", "a-1", "b-0", "c-0", "d-0")
+		p.give("d") // a waited longest
+		want("a-0", "a-1", "b-0", "c-0", "d-0", "a-2")
+		p.give("c")
+		want("a-0", "a-1", "b-0", "c-0", "d-0", "a-2", "b-1")
+		for _, party := range []string{"a", "a", "b", "b", "a", "a"} {
+			p.give(party)
+			synctest.Wait()
+		}
+		if p.taken != 0 || len(p.held) != 0 || len(p.waiting) != 0 {
+			t.Errorf("left over: %d taken, %v held, %d waiting", p.taken, p.held, len(p.waiting))
+		}
+	})
+}
+
+// Who gets no place in time is told so, and doesn't keep a turn.
+func TestAWaitForAPlaceEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPlaces(maxPlaces, maxPerParty)
+		for range maxPerParty {
+			if err := p.take(t.Context(), "a"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := time.Now()
+		if err := p.take(t.Context(), "a"); !errors.Is(err, ErrBusy) || time.Since(start) != placeWait {
+			t.Errorf("%v after %v, want ErrBusy after %v", err, time.Since(start), placeWait)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := p.take(ctx, "a"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("a caller who left: %v", err)
+		}
+		if len(p.waiting) != 0 {
+			t.Errorf("%d still wait", len(p.waiting))
+		}
+	})
+}
+
+// due is a store that holds only due subscriptions, in their order.
+type due struct {
+	store.Store
+	store.CalendarStore
+	mu       sync.Mutex
+	subs     []*store.Subscription
+	claimed  map[string]bool
+	checked  map[string]*store.Subscription
+	released map[string]int
+	paused   func(id string) (bool, error)
+}
+
+func (d *due) Calendars() store.CalendarStore { return d }
+
+func (d *due) DueSubscriptions(_ context.Context, _ time.Time, limit int) ([]*store.Subscription, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []*store.Subscription
+	for _, s := range d.subs {
+		if !d.claimed[s.CalendarID] && d.checked[s.CalendarID] == nil && len(out) < limit {
+			c := *s
+			out = append(out, &c)
+		}
+	}
+	return out, nil
+}
+
+func (d *due) ClaimDueSubscription(_ context.Context, id string, _ time.Time) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.claimed[id] || d.checked[id] != nil {
+		return false, nil
+	}
+	d.claimed[id] = true
+	return true, nil
+}
+
+func (d *due) ReleaseSubscription(_ context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.claimed[id] = false
+	d.released[id]++
+	return nil
+}
+
+func (d *due) SubscriptionPaused(_ context.Context, id string) (bool, error) {
+	if d.paused == nil {
+		return false, nil
+	}
+	return d.paused(id)
+}
+
+func (d *due) RecordSubscriptionCheck(_ context.Context, s *store.Subscription) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.checked[s.CalendarID], d.claimed[s.CalendarID] = s, false
+	return nil
+}
+
+func (d *due) count(prefix string) (n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for id := range d.checked {
+		if strings.HasPrefix(id, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// feeds is a hosted refresher over a server whose /slow links answer only once open is closed, and whose other
+// links have nothing new. slow counts the requests to /slow links that wait now, and the most at once.
+type feeds struct {
+	r         *Refresher
+	d         *due
+	url       string
+	open      chan struct{}
+	mu        sync.Mutex
+	slow, top int
+	hits      int
+}
+
+func newFeeds(t *testing.T) *feeds {
+	f := &feeds{open: make(chan struct{}), d: &due{claimed: map[string]bool{}, checked: map[string]*store.Subscription{}, released: map[string]int{}}}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.hits++
+		f.mu.Unlock()
+		if strings.HasPrefix(r.URL.Path, "/slow") {
+			f.wait(1)
+			select {
+			case <-f.open:
+			case <-r.Context().Done():
+			}
+			f.wait(-1)
+		}
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	t.Cleanup(ts.Close)
+	f.url = ts.URL
+	f.r = &Refresher{Store: f.d, Key: make([]byte, 32), Client: tlsClient(ts, allowAll), Sealed: true}
+	old := loading
+	loading = newPlaces(maxPlaces, maxPerParty)
+	t.Cleanup(func() { loading = old })
+	return f
+}
+
+func (f *feeds) wait(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.slow += n
+	f.top = max(f.top, f.slow)
+}
+
+func (f *feeds) add(t *testing.T, org store.OrgID, id, path string) {
+	t.Helper()
+	sealed, err := Seal(f.r.Key, f.url+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.d.subs = append(f.d.subs, &store.Subscription{CalendarID: id, OrgID: org, OwnerID: "u-" + id, URLSealed: sealed})
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("not within 5 s: %s", what)
+		}
+	}
+}
+
+// An organisation whose links don't answer keeps its share of the places and no more: the links of the others
+// go on, those of the refresh loop and those loaded by hand.
+func TestSlowLinksOfOneOrgDelayNobodyElse(t *testing.T) {
+	f := newFeeds(t)
+	for i := range 30 { // more than one batch, all due before the others
+		f.add(t, "slow", fmt.Sprintf("s-%d", i), "/slow")
+	}
+	for i := range 10 {
+		f.add(t, "quick", fmt.Sprintf("q-%d", i), "/quick")
+	}
+	// As the store lists them: the organisations in turn.
+	slices.SortStableFunc(f.d.subs, func(a, b *store.Subscription) int { return turn(a) - turn(b) })
+	done := make(chan struct{})
+	go func() { defer close(done); f.r.RunDue(t.Context()) }()
+	eventually(t, "the other organisation's links are checked", func() bool { return f.d.count("q-") == 10 })
+	if n := f.d.count("s-"); n != 0 {
+		t.Fatalf("%d slow links were done already: the test shows nothing", n)
+	}
+	byHand := func(org store.OrgID, path string) error {
+		_, _, err := f.r.Load(t.Context(), func() error { return nil }, org, "u", "c", "h", f.url+path, "", "")
+		return err
+	}
+	start := time.Now()
+	if err := byHand("quick", "/quick"); err != nil || time.Since(start) > time.Second {
+		t.Errorf("a link by hand of the other organisation: %v after %v", err, time.Since(start))
+	}
+	// Links by hand count too.
+	defer func(d time.Duration) { placeWait = d }(placeWait)
+	placeWait = 50 * time.Millisecond
+	if err := byHand("slow", "/quick"); !errors.Is(err, ErrBusy) {
+		t.Errorf("a third place for the slow organisation: %v, want ErrBusy", err)
+	}
+	close(f.open)
+	<-done
+	if n := f.d.count("s-"); n != 30 || f.top != maxPerParty {
+		t.Errorf("%d slow links checked, %d at once; want 30, %d at once", n, f.top, maxPerParty)
+	}
+}
+
+func turn(s *store.Subscription) (n int) {
+	_, _ = fmt.Sscanf(s.CalendarID[2:], "%d", &n)
+	return n
+}
+
+// A link that doesn't answer gives its place back, and that is its failure.
+func TestASlowLinkEnds(t *testing.T) {
+	f := newFeeds(t)
+	defer func(d time.Duration) { linkTime = d }(linkTime)
+	linkTime = 100 * time.Millisecond
+	f.add(t, "o", "c", "/slow")
+	f.r.RunDue(t.Context())
+	if s := f.d.checked["c"]; s == nil || s.Failures != 1 || s.Error != string(errSlow) {
+		t.Errorf("recorded %+v, want one failure, %q", s, errSlow)
+	}
+}
+
+// A check that got no place says nothing about the link: it stays due, and another server may take it.
+func TestABusyServerIsNoFailureOfTheLink(t *testing.T) {
+	f := newFeeds(t)
+	defer func(d time.Duration) { placeWait = d }(placeWait)
+	placeWait = 20 * time.Millisecond
+	for range maxPerParty {
+		if err := loading.take(t.Context(), "o"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.add(t, "o", "c", "/quick")
+	f.r.RunDue(t.Context())
+	if f.hits != 0 || f.d.checked["c"] != nil || f.d.released["c"] != 1 {
+		t.Errorf("%d fetches, recorded %+v, released %d times; want none, nothing, once", f.hits, f.d.checked["c"], f.d.released["c"])
+	}
+	loading.give("o")
+	f.r.RunDue(t.Context())
+	if f.d.checked["c"] == nil {
+		t.Error("with a place free it wasn't checked")
+	}
+}
+
+// Links that stay due after their check are tried once in a run and don't hide the ones behind them.
+func TestLinksThatStayDueHideNoOthers(t *testing.T) {
+	f := newFeeds(t)
+	asked := map[string]int{}
+	f.d.paused = func(id string) (bool, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		asked[id]++
+		if strings.HasPrefix(id, "x-") {
+			return false, errors.New("unread")
+		}
+		return false, nil
+	}
+	for i := range 3 * batch {
+		f.add(t, store.OrgID(fmt.Sprintf("o-%d", i)), fmt.Sprintf("x-%d", i), "/quick")
+	}
+	f.add(t, "last", "last", "/quick")
+	f.r.RunDue(t.Context())
+	if f.d.count("last") != 1 {
+		t.Error("the last link wasn't checked")
+	}
+	for id, n := range asked {
+		if n != 1 {
+			t.Errorf("%s was tried %d times in one run", id, n)
+		}
+	}
+}
+
+// A link another server claimed since the list is left to it.
+func TestAClaimedLinkIsLeftAlone(t *testing.T) {
+	f := newFeeds(t)
+	f.add(t, "o", "c", "/quick")
+	f.d.claimed["c"] = true
+	f.r.checkDue(t.Context(), f.d.subs[0])
+	if f.hits != 0 || f.d.released["c"] != 0 {
+		t.Errorf("%d fetches, released %d times, want none", f.hits, f.d.released["c"])
+	}
+}
+
+// large is a store that only counts the writes of outside calendars, and holds them until open is closed.
+type large struct {
+	store.Store
+	store.CalendarStore
+	mu        sync.Mutex
+	now, most int
+	small     int
+	open      chan struct{}
+}
+
+func (l *large) Calendars() store.CalendarStore { return l }
+
+func (l *large) GetSubscription(_ context.Context, id string) (*store.Subscription, error) {
+	return &store.Subscription{CalendarID: id}, nil
+}
+
+func (l *large) ReplaceSubscriptionObjects(_ context.Context, _, id string, _ []*store.CalendarObject, _ store.OwnerLimits, _ []byte) error {
+	l.mu.Lock()
+	if id == "small" {
+		l.small++
+		l.mu.Unlock()
+		return nil
+	}
+	l.now++
+	l.most = max(l.most, l.now)
+	l.mu.Unlock()
+	<-l.open
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.now--
+	return nil
+}
+
+// Large calendars are stored one at a time, whoever they are for; the others don't wait for them.
+func TestLargeCalendarsAreStoredOneAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := storing
+		storing = newPlaces(1, 1)
+		defer func() { storing = old }()
+		l := &large{open: make(chan struct{})}
+		r := &Refresher{Store: l, Key: make([]byte, 32)}
+		var wg sync.WaitGroup
+		for _, owner := range []string{"a", "b", "c"} {
+			wg.Go(func() {
+				if err := r.Replace(t.Context(), owner, "of-"+owner, []*store.CalendarObject{{Data: make([]byte, largeFeed)}, {Data: []byte("x")}}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		synctest.Wait()
+		if err := r.Replace(t.Context(), "d", "small", []*store.CalendarObject{{Data: make([]byte, largeFeed)}}); err != nil || l.small != 1 {
+			t.Errorf("a small one: %v, stored %d times", err, l.small)
+		}
+		close(l.open)
+		wg.Wait()
+		if l.most != 1 || storing.taken != 0 {
+			t.Errorf("%d large ones at once, %d places left over; want 1 and none", l.most, storing.taken)
+		}
+	})
+}
