@@ -528,13 +528,14 @@ func (c *calendarStore) sealV2ForWrite(ctx context.Context, tx *sql.Tx, o *Calen
 			return sealedWrite{}, err
 		}
 	}
-	return c.sealV2ForWriteFromRow(ctx, tx, o, prev, rotReq, maxKeyVer)
+	return c.sealV2ForWriteFromRow(ctx, tx, o, prev, rotReq, maxKeyVer, true)
 }
 
 // sealV2ForWriteFromRow validates and prepares a format v2 (or hosted skeleton-only) object write
 // inside putObjectPlanned's transaction (EE1, EE3, EE4, EE9(2), EE16), reusing the already-loaded
 // previous object row, calendar rotation metadata, and any pre-transaction parse cache.
-func (c *calendarStore) sealV2ForWriteFromRow(ctx context.Context, tx *sql.Tx, o *CalendarObject, prev existingObjectRow, rotReq bool, maxKeyVer int64) (sealedWrite, error) {
+// serverParts says that the server itself brings the parts, not a client (see storedOrOwnParts).
+func (c *calendarStore) sealV2ForWriteFromRow(ctx context.Context, tx *sql.Tx, o *CalendarObject, prev existingObjectRow, rotReq bool, maxKeyVer int64, serverParts bool) (sealedWrite, error) {
 	prevVersion := prev.partsVersion
 	prevSizes := prev.contentSizes
 	prevSealed := prev.sealed
@@ -605,8 +606,15 @@ func (c *calendarStore) sealV2ForWriteFromRow(ctx context.Context, tx *sql.Tx, o
 	if !hasBase {
 		return sealedWrite{}, ErrInvalidParts
 	}
-	if err := newestKeyOnly(parts, prevSealed, rotReq, maxKeyVer); err != nil {
+	var stored []contentkey.PartV2
+	if len(prevSealed) > 0 {
+		stored, _ = contentkey.DecodePartsV2(prevSealed)
+	}
+	if err := newestKeyOnly(parts, stored, rotReq, maxKeyVer); err != nil {
 		return sealedWrite{}, err
+	}
+	if !serverParts && !storedOrOwnParts(parts, stored, o.WorkerKey) {
+		return sealedWrite{}, ErrInvalidParts
 	}
 
 	baseOverrides := curOverrides
@@ -632,11 +640,7 @@ func (c *calendarStore) sealV2ForWriteFromRow(ctx context.Context, tx *sql.Tx, o
 // (EE9(2)): somebody whose access ended may still hold an older one. A part the object already holds,
 // byte for byte, may stay under its key. While the newest key is due to be replaced nothing under a
 // calendar key is taken at all.
-func newestKeyOnly(parts []contentkey.PartV2, prevSealed []byte, due bool, newest int64) error {
-	var stored []contentkey.PartV2
-	if len(prevSealed) > 0 {
-		stored, _ = contentkey.DecodePartsV2(prevSealed)
-	}
+func newestKeyOnly(parts, stored []contentkey.PartV2, due bool, newest int64) error {
 	for _, p := range parts {
 		if p.Ref != contentkey.RefCalendar {
 			continue
@@ -644,7 +648,7 @@ func newestKeyOnly(parts []contentkey.PartV2, prevSealed []byte, due bool, newes
 		if due {
 			return ErrRotateRequired
 		}
-		if p.KeyVersion == uint64(newest) || slices.ContainsFunc(stored, func(q contentkey.PartV2) bool { return reflect.DeepEqual(p, q) }) {
+		if p.KeyVersion == uint64(newest) || holdsPart(stored, p) {
 			continue
 		}
 		if p.KeyVersion > uint64(newest) {
@@ -653,6 +657,25 @@ func newestKeyOnly(parts []contentkey.PartV2, prevSealed []byte, due bool, newes
 		return ErrRotateRequired
 	}
 	return nil
+}
+
+// storedOrOwnParts reports whether every part under a worker or inbox key is one the object already
+// holds, byte for byte, or one under own, the worker key this write stores with it. Only the server
+// makes such parts, so a client may keep or drop one, but never bring or change one.
+func storedOrOwnParts(parts, stored []contentkey.PartV2, own *WorkerWrap) bool {
+	for _, p := range parts {
+		if p.Ref == contentkey.RefCalendar || holdsPart(stored, p) {
+			continue
+		}
+		if own == nil || p.Ref != contentkey.RefWorker || p.WorkerKey != own.ID || p.KeyVersion != own.Version {
+			return false
+		}
+	}
+	return true
+}
+
+func holdsPart(stored []contentkey.PartV2, p contentkey.PartV2) bool {
+	return slices.ContainsFunc(stored, func(q contentkey.PartV2) bool { return reflect.DeepEqual(p, q) })
 }
 
 // rowQuerier is the common subset of *sql.DB and *sql.Tx used by E2EE lookup helpers.
