@@ -217,6 +217,9 @@ var errInvitationsOff = &scheduling.GuestRefusal{Code: "invitations_unavailable"
 // refused by who gets it.
 var errAddressChanged = &scheduling.GuestRefusal{Code: "address_changed", Msg: "Your address isn't the one your calendar keys were made for"}
 
+// errOwnerAddressChanged says the same to a manager, of the calendar's owner.
+var errOwnerAddressChanged = &scheduling.GuestRefusal{Code: "owner_address_changed", Msg: "The owner's address isn't the one their calendar keys were made for"}
+
 // addressHolds refuses, with errAddressChanged, what goes out in user's name to an event's people: on saving an
 // event with guests, on an answer, and again when either is delivered (scheduling.Scheduler.AddressHolds); and
 // before anyone gets more access to a calendar of theirs (refuseNewShare). An account without keys has signed
@@ -344,7 +347,7 @@ func (s *Server) writeGuestError(w http.ResponseWriter, err error) {
 		return
 	}
 	status := http.StatusUnprocessableEntity
-	if g.Code == "not_organizer" || g.Code == "invitations_unavailable" || g.Code == "address_changed" {
+	if g.Code == "not_organizer" || g.Code == "invitations_unavailable" || g.Code == "address_changed" || g.Code == "owner_address_changed" {
 		status = http.StatusForbidden
 	}
 	guests := make([]string, len(g.Guests))

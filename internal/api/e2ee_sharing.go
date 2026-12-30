@@ -318,9 +318,9 @@ func givesAccess(cal *store.Calendar, grant contentkey.Record) bool {
 
 // refuseNewShare answers a hosted grant that would give anyone more access to a personal calendar
 // and mustn't, and reports whether it did: while the operator hasn't opened sharing
-// (KYCALENDAR_SHARING), and while the caller's keys name another address than their account has now.
-// The caller is the owner, or the chain refuses the grant (contentkey.VerifyGrants); whoever gets a
-// calendar looks its owner's signed address up and wouldn't open it. Taking access away always works.
+// (KYCALENDAR_SHARING), and while its owner's keys name another address than their account has now:
+// whoever gets a calendar looks that address up and wouldn't open it. A manager may grant too, so the
+// owner isn't always the caller. Taking access away always works.
 func (s *Server) refuseNewShare(w http.ResponseWriter, r *http.Request, caller *store.User, cal *store.Calendar, grant contentkey.Record) bool {
 	if !s.hosted() || !givesAccess(cal, grant) {
 		return false
@@ -330,12 +330,21 @@ func (s *Server) refuseNewShare(w http.ResponseWriter, r *http.Request, caller *
 		s.writeE2EEStoreError(w, store.ErrSharingClosed)
 		return true
 	}
-	err := s.addressHolds(r.Context(), caller)
+	owner, err := caller, error(nil)
+	if cal.OwnerID != caller.ID {
+		owner, err = s.store.Users().GetUserByID(r.Context(), cal.OwnerID)
+	}
+	if err == nil {
+		err = s.addressHolds(r.Context(), owner)
+	}
 	switch {
 	case err == nil:
 		return false
 	case errors.Is(err, errAddressChanged):
-		s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "the account's keys name another address")
+		if owner != caller {
+			err = errOwnerAddressChanged
+		}
+		s.auditE2EERefusal(r, caller.ID, "e2ee.grant_refused", cal.ID, "the owner's keys name another address")
 		s.writeGuestError(w, err)
 	default:
 		s.writeUnavailable(w, err)

@@ -22,6 +22,7 @@ import (
 // sharer is somebody with a calendar of their own, and what their browser does with it.
 type sharer struct {
 	*p4Client
+	owner string
 	calID string
 	dir   contentkey.Directory
 	keys  map[uint64]*contentkey.CalendarKey
@@ -30,11 +31,17 @@ type sharer struct {
 func newSharer(c *p4Client, calID string, with ...*p4Client) *sharer {
 	dir := c.fetchDir(append(with, c)...)
 	c.pinContacts(dir, with...)
-	return &sharer{p4Client: c, calID: calID, dir: dir, keys: map[uint64]*contentkey.CalendarKey{1: c.createPersonalCalendar(calID, dir)}}
+	return &sharer{p4Client: c, owner: c.user.ID, calID: calID, dir: dir, keys: map[uint64]*contentkey.CalendarKey{1: c.createPersonalCalendar(calID, dir)}}
+}
+
+// by is what c, who has the calendar too, does with it.
+func (s *sharer) by(c *p4Client) *sharer {
+	c.pins = s.pins
+	return &sharer{p4Client: c, owner: s.owner, calID: s.calID, dir: s.dir}
 }
 
 func (s *sharer) grants() *contentkey.AuthChain {
-	return s.fetchGrants(s.calID, s.user.ID, nil, nil, s.dir)
+	return s.fetchGrants(s.calID, s.owner, nil, nil, s.dir)
 }
 
 func (s *sharer) chain() *contentkey.KeyChain {
@@ -47,7 +54,11 @@ func (s *sharer) cutoff() contentkey.Cutoff {
 
 func (s *sharer) grant(who *p4Client, role string, cutoffs ...contentkey.Cutoff) (int, string) {
 	s.env.t.Helper()
-	rec, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: s.dev, CalendarID: s.calID, Owner: s.user.ID, Pins: s.pins,
+	owner := s.owner
+	if owner != s.user.ID {
+		owner = "" // our planner leaves a personal calendar to its owner; the chain takes a manager's grant too
+	}
+	rec, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: s.dev, CalendarID: s.calID, Owner: owner, Pins: s.pins,
 		Grants: s.grants(), TargetKind: "account", TargetID: who.user.ID, Role: role, Cutoffs: cutoffs})
 	if err != nil {
 		s.env.t.Fatal(err)
@@ -162,11 +173,14 @@ func TestNoShareOnceTheOwnersAddressChanged(t *testing.T) {
 			t.Errorf("%s: %d %s", what, code, body)
 		}
 	}
+	if code, body := alice.by(bob).grant(dan, "reader"); code != http.StatusForbidden || !strings.Contains(body, `"owner_address_changed"`) {
+		t.Errorf("a manager's share: %d %s", code, body)
+	}
 	if now := records(); now != before {
 		t.Fatalf("%d grants, want the %d of before", now, before)
 	}
 	var refusals int
-	if err := env.db().QueryRow(`SELECT COUNT(*) FROM audit_records WHERE action = 'e2ee.grant_refused' AND details LIKE '%another address%'`).Scan(&refusals); err != nil || refusals != 2 {
+	if err := env.db().QueryRow(`SELECT COUNT(*) FROM audit_records WHERE action = 'e2ee.grant_refused' AND details LIKE '%another address%'`).Scan(&refusals); err != nil || refusals != 3 {
 		t.Errorf("%d refusals on record, %v", refusals, err)
 	}
 	// Another organization's owner isn't concerned.
@@ -195,6 +209,15 @@ func TestNoShareOnceTheOwnersAddressChanged(t *testing.T) {
 	env.moveAddress(alice.p4Client, "Alice@Example.test") // the case of an address says nothing
 	if code, body := alice.grant(dan, "reader"); code != http.StatusCreated {
 		t.Fatalf("with the signed address back: %d %s", code, body)
+	}
+}
+
+// Only the owner's address is looked up: a manager whose own changed goes on.
+func TestAManagersShareOnceTheirAddressChanged(t *testing.T) {
+	env, alice, bob, _, dan, _, _ := addressWorld(t)
+	env.moveAddress(bob, "robert@example.test")
+	if code, body := alice.by(bob).grant(dan, "reader"); code != http.StatusCreated {
+		t.Fatalf("a manager's share: %d %s", code, body)
 	}
 }
 
