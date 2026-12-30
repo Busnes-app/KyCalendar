@@ -220,8 +220,8 @@ func TestSealingRefusals(t *testing.T) {
 		"a task as an event": {func() (*SealedEntry, error) {
 			return own.SealEditEvent(item, []byte(`{"fields":`+newEvent+`,"scope":"all"}`), at)
 		}, clientcore.RefusedInvalid},
-		"no item":        {func() (*SealedEntry, error) { return own.SealEditTask([]byte(`{`), []byte(newTask), "UTC", at) }, clientcore.RefusedFailed},
-		"another's item": {func() (*SealedEntry, error) { return own.SealEditTask(checked(t, f.Event), []byte(newTask), "UTC", at) }, clientcore.RefusedInvalid},
+		"no item":                      {func() (*SealedEntry, error) { return own.SealEditTask([]byte(`{`), []byte(newTask), "UTC", at) }, clientcore.RefusedFailed},
+		"another's item":               {func() (*SealedEntry, error) { return own.SealEditTask(checked(t, f.Event), []byte(newTask), "UTC", at) }, clientcore.RefusedInvalid},
 		"never checked for late parts": {func() (*SealedEntry, error) { return own.SealEditTask(asJSON(t, f.Task), []byte(newTask), "UTC", at) }, clientcore.RefusedFailed},
 		"a meeting, edited": {func() (*SealedEntry, error) {
 			return own.SealEditEvent(meeting, []byte(`{"fields":`+newEvent+`,"scope":"all"}`), at)

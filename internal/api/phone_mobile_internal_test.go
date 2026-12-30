@@ -218,6 +218,7 @@ func TestAndroidLibraryWrites(t *testing.T) {
 	if rec := w.as(web, "PUT", target, put, "If-Match", etag, HeaderDeviceProof, w.proof(u, payload, w.binding(web), "PUT", target)); rec.Code != 200 {
 		t.Fatalf("the browser's change: %d %s", rec.Code, rec.Body)
 	} else {
+		item.Late = []int{} // it was checked, and none was late
 		stale := sealed(calendars[calID].SealEditEvent(toJSON(t, item), []byte(`{"fields":`+string(event("Lost"))+`,"scope":"all"}`), at))
 		write(412, "PUT", target, stale, map[string]string{"If-Match": etag})
 		etag = rec.Header().Get("ETag")
