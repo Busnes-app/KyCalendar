@@ -424,8 +424,8 @@ func (s *Server) handleE2EEUpdateCalendarMetadata(w http.ResponseWriter, r *http
 		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
 		return
 	}
-	if !role.CanManage() {
-		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Manager role required", "code": "forbidden"})
+	if !access.CanSealName(cal, role) {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient calendar authority", "code": "forbidden"})
 		return
 	}
 	var req e2eeUpdateMetadataRequest

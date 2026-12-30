@@ -1056,7 +1056,7 @@ func (s *Server) handleE2EEAppendCalendarChain(w http.ResponseWriter, r *http.Re
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Former holder may only submit handover", "code": "share_refused"})
 			return
 		}
-		if len(body.SealedMetadata) != 0 && !role.CanManage() { // as PUT …/metadata
+		if len(body.SealedMetadata) != 0 && !access.CanSealName(cal, role) { // as PUT …/metadata
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Insufficient calendar authority", "code": "forbidden"})
 			return
 		}

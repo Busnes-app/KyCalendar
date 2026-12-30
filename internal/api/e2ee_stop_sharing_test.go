@@ -38,9 +38,9 @@ func TestHostedStopSharing(t *testing.T) {
 			t.Fatalf("%s: %v %v", what, err, res)
 		}
 	}
-	for _, who := range []*p4Client{bob, carol} {
+	for who, role := range map[*p4Client]string{bob: "manager", carol: "editor"} {
 		g, err := contentkey.PlanGrant(contentkey.GrantIn{Dev: alice.dev, CalendarID: calID, Owner: owner, Pins: alice.pins,
-			Grants: alice.fetchGrants(calID, owner, nil, nil, dir), TargetKind: "account", TargetID: who.user.ID, Role: "editor"})
+			Grants: alice.fetchGrants(calID, owner, nil, nil, dir), TargetKind: "account", TargetID: who.user.ID, Role: role})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,14 +99,26 @@ func TestHostedStopSharing(t *testing.T) {
 		}
 		return meta
 	}
-	// An editor may change the key, but not name the calendar.
+	// A manager may change the key, but the name of a personal calendar is its owner's alone, beside
+	// a key change and by itself.
 	byBob, err := contentkey.PlanCalendarRotate(contentkey.CalendarChainIn{Dev: bob.dev, CalendarID: calID, Owner: owner,
 		Chain: alice.fetchCalChain(calID, owner, gc, nil, dir), Grants: gc, Dir: dir, Pins: alice.pins})
 	if err != nil {
 		t.Fatal(err)
 	}
+	before, err := st.Calendars().GetCalendarByID(t.Context(), calID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if res := bob.postCalPlan(calID, byBob, sealName(byBob.CalendarKey, "Theirs")...); res.StatusCode != http.StatusForbidden {
-		t.Fatalf("a name from an editor: %d", res.StatusCode)
+		t.Fatalf("a manager's name beside a key change: %d", res.StatusCode)
+	}
+	if w := e2eeReq(t, srv, bob.sess, "PUT", base+"/metadata", map[string]any{"sealed_metadata": sealName(keys[1], "Theirs")},
+		bob.proof("PUT", base+"/metadata")); w.Code != http.StatusForbidden {
+		t.Fatalf("a manager's rename: %d %s", w.Code, w.Body)
+	}
+	if cal, err := st.Calendars().GetCalendarByID(t.Context(), calID); err != nil || !bytes.Equal(cal.SealedMetadata, before.SealedMetadata) {
+		t.Fatalf("the name after a manager's: %v", err)
 	}
 	// Carol's account is switched off before they were given the key; the owner doesn't know.
 	setStatus(carol, "disabled")
