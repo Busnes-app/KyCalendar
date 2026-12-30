@@ -488,18 +488,20 @@ func TestPhoneWriteIsCheckedAgainInItsTransaction(t *testing.T) {
 	refused("an ended session", store.ErrPhoneWriterInactive, gone, gone, nil)
 
 	// So does its last moment, before anything has cleaned it up, and the person's own end.
-	stale, unregistered := w.newPhone(w.alice, 0), w.newPhone(w.alice, 0)
-	stale.mustRegister()
 	ph := []string{"?", "?"}
 	if w.db.Driver != "sqlite" {
 		ph = []string{"$1", "$2"}
 	}
-	for _, x := range []*phone{stale, unregistered} {
-		if _, err := w.raw().ExecContext(w.ctx, `UPDATE sessions SET expires_at = `+ph[0]+` WHERE token_hash = `+ph[1], time.Now().Add(-time.Minute).UTC(), x.hash); err != nil {
-			t.Fatal(err)
+	for _, end := range []string{"expires_at", "hard_expires_at"} {
+		stale, unregistered := w.newPhone(w.alice, 0), w.newPhone(w.alice, 0)
+		stale.mustRegister()
+		for _, x := range []*phone{stale, unregistered} {
+			if _, err := w.raw().ExecContext(w.ctx, `UPDATE sessions SET `+end+` = `+ph[0]+` WHERE token_hash = `+ph[1], time.Now().Add(-time.Minute).UTC(), x.hash); err != nil {
+				t.Fatal(err)
+			}
 		}
+		refused("a session past its "+end, store.ErrPhoneWriterInactive, stale, unregistered, nil)
 	}
-	refused("an expired session", store.ErrPhoneWriterInactive, stale, unregistered, nil)
 	for _, status := range []string{"inactive", "active"} {
 		if _, err := w.raw().ExecContext(w.ctx, `UPDATE users SET status = '`+status+`' WHERE id = '`+w.alice.user.ID+`'`); err != nil {
 			t.Fatal(err)
