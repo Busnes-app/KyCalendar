@@ -186,7 +186,14 @@ type Subscription struct {
 	FeedMark                                string // keyed fingerprint of the content a hosted refresh stored last; "" for none
 	// ClaimedUntil makes a new subscription a claimed one (ClaimDueSubscription). Reads leave it nil.
 	ClaimedUntil *time.Time
+	// Claim is the caller's claim: a write for the subscription is refused once it isn't the stored one.
+	// Reads leave it empty.
+	Claim Claim
 }
+
+// Claim is a subscription's claimed_until as the database stored and wrote it, which tells one claim from the
+// next: never a time of this process, which can be finer than the stored one. "" is no claim.
+type Claim string
 
 // WorkerWrap is one worker run's AES key wrapped to a calendar key version's public key
 // (E2EE EE4(3)): only that version's holders open it.
@@ -205,6 +212,7 @@ type SealedFeed struct {
 	Marks  map[string]string
 	Worker WorkerWrap    // every part of Objects is under it
 	Mark   string        // the subscription's FeedMark
+	Claim  Claim         // as in ReplaceSubscriptionObjects
 	Link   *Subscription // as in ReplaceSubscriptionObjects
 }
 

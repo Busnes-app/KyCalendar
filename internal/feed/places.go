@@ -33,7 +33,7 @@ var (
 )
 
 func newPlaces(most, perParty int) *places {
-	return &places{most: most, perParty: perParty, held: map[string]int{}}
+	return &places{most: most, perParty: perParty, held: map[string]int{}, last: map[string]int{}}
 }
 
 // party is who shares the places with others: an org on a hosted server, a person on any other.
@@ -45,13 +45,16 @@ func (r *Refresher) party(org store.OrgID, owner string) string {
 }
 
 // places hands out most places, perParty of them to one party at most. A free one goes to the party that
-// holds the fewest, and among equals to who has waited longest.
+// holds the fewest; among equals to one not served yet, else to the one served longest ago; and then to who
+// has waited longest. So a party that keeps coming takes turns with the others, also for a single place.
 type places struct {
 	most, perParty int
 	mu             sync.Mutex
 	held           map[string]int // by party
 	taken          int
-	waiting        []*waiter // the longest first
+	turn           int
+	last           map[string]int // by party: the turn it was served last
+	waiting        []*waiter      // the longest first
 }
 
 type waiter struct {
@@ -94,6 +97,11 @@ func (p *places) give(party string) {
 		delete(p.held, party)
 	}
 	p.assign()
+	// Only here: while somebody waits or holds a place, a party that left and comes back keeps its rank.
+	if p.taken == 0 && len(p.waiting) == 0 {
+		p.turn = 0
+		clear(p.last)
+	}
 }
 
 // assign gives the free places to those who wait. p.mu is held.
@@ -101,7 +109,7 @@ func (p *places) assign() {
 	for p.taken < p.most {
 		best, fewest := -1, p.perParty
 		for i, w := range p.waiting {
-			if n := p.held[w.party]; n < fewest {
+			if n := p.held[w.party]; n < fewest || (best >= 0 && n == fewest && p.last[w.party] < p.last[p.waiting[best].party]) {
 				best, fewest = i, n
 			}
 		}
@@ -112,6 +120,8 @@ func (p *places) assign() {
 		p.waiting = slices.Delete(p.waiting, best, best+1)
 		p.held[w.party]++
 		p.taken++
+		p.turn++
+		p.last[w.party] = p.turn
 		close(w.ready)
 	}
 }

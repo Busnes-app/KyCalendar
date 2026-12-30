@@ -255,8 +255,8 @@ func TestARefreshWithoutAPlaceIsAskedToComeBack(t *testing.T) {
 	if sub, err := w.st.Calendars().GetSubscription(w.ctx, calID); err != nil || sub.Failures != 0 || sub.Error != "" {
 		t.Errorf("recorded %+v %v, want no failure", sub, err)
 	}
-	if ok, err := w.st.Calendars().ClaimSubscriptionCheck(w.ctx, calID, time.Now().Add(time.Minute), time.Now().Add(time.Second)); err != nil || !ok {
-		t.Errorf("the next try: %v %v, want the claim released", ok, err)
+	if claim, err := w.st.Calendars().ClaimSubscriptionCheck(w.ctx, calID, time.Now().Add(time.Minute), time.Now().Add(time.Second)); err != nil || claim == "" {
+		t.Errorf("the next try: %q %v, want the claim released", claim, err)
 	}
 }
 

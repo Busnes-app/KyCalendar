@@ -313,11 +313,11 @@ encode(COALESCE(sealed_mail, ''::bytea), 'escape'), ''), '') FROM bookings`,
 // raw is a second connection to the test database, for reading what is stored.
 func (w *p6World) raw() *sql.DB {
 	w.t.Helper()
-	driver := "pgx"
+	driver, dsn := "pgx", w.db.DSN
 	if w.db.Driver == "sqlite" {
-		driver = "sqlite"
+		driver, dsn = "sqlite", dsn+"?_pragma=busy_timeout(5000)" // the server may be writing
 	}
-	db, err := sql.Open(driver, w.db.DSN)
+	db, err := sql.Open(driver, dsn)
 	if err != nil {
 		w.t.Fatal(err)
 	}

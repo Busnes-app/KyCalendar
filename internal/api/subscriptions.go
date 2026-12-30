@@ -77,10 +77,10 @@ func (s *Server) loadLink(ctx context.Context, w http.ResponseWriter, r *http.Re
 	return f, objs, true
 }
 
-// feedBusy reports whether err is feed.ErrBusy or a write that waited too long for another one, and then
-// answers 503: the request can be repeated, and the link is not to blame.
+// feedBusy reports whether err is feed.ErrBusy, a write that waited too long for another one, or a claim that
+// somebody else has by now, and then answers 503: the request can be repeated, and the link is not to blame.
 func (s *Server) feedBusy(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, feed.ErrBusy) && !store.LockTimeout(err) {
+	if !errors.Is(err, feed.ErrBusy) && !errors.Is(err, store.ErrClaimLost) && !store.LockTimeout(err) {
 		return false
 	}
 	w.Header().Set("Retry-After", "60")
@@ -214,7 +214,7 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 		if !stored {
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			_ = s.store.Calendars().DetachSubscription(ctx, user.ID, c.ID)
+			_ = s.store.Calendars().DetachSubscription(ctx, user.ID, c.ID, sub.Claim)
 		}
 	}()
 	loading, cancel := context.WithDeadline(r.Context(), now.Add(feed.CheckTime))
@@ -226,7 +226,7 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 	storing, cancel := context.WithDeadline(ctx, now.Add(feed.CheckTime))
 	defer cancel()
 	sub = loaded(*sub, sealed, host, f)
-	if err := s.feed.Replace(storing, user.ID, c.ID, objs, sub); err != nil {
+	if err := s.feed.Replace(storing, sub, objs, true); err != nil {
 		if !s.notTheirs(w, err, noCalendar) {
 			s.feedNotStored(w, r, err)
 		}
@@ -312,7 +312,7 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 	storing, cancel := context.WithDeadline(ctx, now.Add(feed.CheckTime))
 	defer cancel()
 	sub = loaded(*sub, sealed, host, f)
-	if err := s.feed.Replace(storing, user.ID, c.ID, objs, sub); err != nil {
+	if err := s.feed.Replace(storing, sub, objs, true); err != nil {
 		_ = s.store.Calendars().DeleteCalendar(ctx, c.ID)
 		s.feedNotStored(w, r, err)
 		return
@@ -351,8 +351,8 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 	// Claimed as a check is, and bounded as one: a check of the old link, on any server, would store its
 	// events over the new link's.
 	now := time.Now().UTC()
-	claimed, err := s.store.Calendars().ClaimSubscription(r.Context(), c.ID, now)
-	if err == nil && !claimed {
+	claim, err := s.store.Calendars().ClaimSubscription(r.Context(), c.ID, now)
+	if err == nil && claim == "" {
 		err = feed.ErrBusy
 	}
 	if err != nil {
@@ -362,7 +362,7 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 	recorded := false
 	defer func() {
 		if !recorded {
-			s.feed.Release(r.Context(), c.ID)
+			s.feed.Release(r.Context(), c.ID, claim)
 		}
 	}()
 	// Again: another change may have come before the claim.
@@ -373,6 +373,7 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		s.linkNotChanged(w, r, err)
 		return
 	}
+	sub.Claim = claim
 	link, host, sealed, ok := s.checkLink(w, r, b.URL)
 	if !ok {
 		return
@@ -387,7 +388,7 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 	// One write: a failure leaves the old link with its own events.
 	sub = loaded(*sub, sealed, host, f)
-	if err := s.feed.Replace(ctx, c.OwnerID, c.ID, objs, sub); err != nil {
+	if err := s.feed.Replace(ctx, sub, objs, true); err != nil {
 		s.linkNotChanged(w, r, err)
 		return
 	}
@@ -427,18 +428,19 @@ func (s *Server) handleRefreshSubscription(w http.ResponseWriter, r *http.Reques
 	now := time.Now().UTC()
 	// Claimed in the store, so parallel requests cannot all pass the spacing and each fetch, nor a
 	// request beside the refresh loop.
-	claimed, err := s.store.Calendars().ClaimSubscriptionCheck(r.Context(), c.ID, now, now.Add(-refreshSpacing))
+	claim, err := s.store.Calendars().ClaimSubscriptionCheck(r.Context(), c.ID, now, now.Add(-refreshSpacing))
 	if err != nil {
 		if !s.feedBusy(w, err) {
 			s.writeError(w, http.StatusInternalServerError, "Failed to refresh the subscription")
 		}
 		return
 	}
-	if !claimed {
+	if claim == "" {
 		w.Header().Set("Retry-After", "60")
 		s.writeError(w, http.StatusTooManyRequests, "Refreshed less than a minute ago")
 		return
 	}
+	sub.Claim = claim
 	// Detached so a dropped connection still records the outcome, but bounded: it may wait for a
 	// place. The outcome, failure included, is recorded on sub and shown in the view.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), feed.CheckTime)

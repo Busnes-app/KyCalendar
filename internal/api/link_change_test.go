@@ -69,16 +69,16 @@ func (w *p6World) subscription(calID string) *store.Subscription {
 // free reports whether nobody holds calID's claim.
 func (w *p6World) free(calID string) bool {
 	w.t.Helper()
-	ok, err := w.st.Calendars().ClaimSubscription(w.ctx, calID, time.Now())
+	claim, err := w.st.Calendars().ClaimSubscription(w.ctx, calID, time.Now())
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if ok {
-		if err := w.st.Calendars().ReleaseSubscription(w.ctx, calID); err != nil {
+	if claim != "" {
+		if err := w.st.Calendars().ReleaseSubscription(w.ctx, calID, claim); err != nil {
 			w.t.Fatal(err)
 		}
 	}
-	return ok
+	return claim != ""
 }
 
 func comeBack(rec *httptest.ResponseRecorder) bool {
@@ -179,16 +179,16 @@ func (c failingCalendars) AttachSubscription(ctx context.Context, org store.OrgI
 	return c.CalendarStore.AttachSubscription(ctx, org, owner, id, sub, most)
 }
 
-func (c failingCalendars) ClaimSubscription(ctx context.Context, id string, now time.Time) (bool, error) {
+func (c failingCalendars) ClaimSubscription(ctx context.Context, id string, now time.Time) (store.Claim, error) {
 	if err := c.s.call("claim"); err != nil {
-		return false, err
+		return "", err
 	}
 	return c.CalendarStore.ClaimSubscription(ctx, id, now)
 }
 
-func (c failingCalendars) ClaimSubscriptionCheck(ctx context.Context, id string, now, notAfter time.Time) (bool, error) {
+func (c failingCalendars) ClaimSubscriptionCheck(ctx context.Context, id string, now, notAfter time.Time) (store.Claim, error) {
 	if err := c.s.call("claim"); err != nil {
-		return false, err
+		return "", err
 	}
 	return c.CalendarStore.ClaimSubscriptionCheck(ctx, id, now, notAfter)
 }
@@ -269,6 +269,58 @@ func TestALinkRequestSaysWhenItWasNotStored(t *testing.T) {
 		if rec := do(); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
 			t.Errorf("again: %d %s", rec.Code, rec.Body)
 		}
+	}
+}
+
+// A request may outlast its claim. If another server has claimed the subscription by then, the request stores
+// nothing more, is answered 503 and leaves the other's claim and subscription alone.
+func TestALinkRequestThatLostItsClaim(t *testing.T) {
+	for _, c := range []struct{ what, at string }{
+		{"refresh", "fetch"}, {"refresh", "events"}, {"refresh", "record"},
+		{"change", "fetch"}, {"change", "events"},
+		{"create", "fetch"}, {"create", "events"},
+	} {
+		t.Run(c.what+" "+c.at, func(t *testing.T) {
+			w, calID := linked(t)
+			do := map[string]func() *httptest.ResponseRecorder{
+				"refresh": func() *httptest.ResponseRecorder { return w.refreshByHand(calID) },
+				"change":  func() *httptest.ResponseRecorder { return w.changeLink(calID, w.link+"&new=1") },
+				"create": func() *httptest.ResponseRecorder {
+					return w.subscribe(w.alice, map[string]any{"calendar_id": calID, "url": w.link})
+				},
+			}[c.what]
+			if c.what == "create" {
+				calID = api.CalendarIDForTest("cal_p6_lost")
+				w.createFeedCalendar(w.alice, calID, "Lost", "")
+			}
+			w.entries("new")
+			var sub *store.Subscription
+			var events any
+			takeOver := func(at string) {
+				if at != c.at || sub != nil {
+					return
+				}
+				claim, err := w.st.Calendars().ClaimSubscription(w.ctx, calID, time.Now().Add(store.SubscriptionClaim+time.Second))
+				if err != nil || claim == "" {
+					t.Errorf("the other server: %q %v", claim, err)
+				}
+				sub, events = w.subscription(calID), w.objects(calID)
+			}
+			api.SetStoreForTest(w.srv, &failing{Store: w.st, before: takeOver})
+			w.feed.served = func() { takeOver("fetch") }
+			if rec := do(); !comeBack(rec) {
+				t.Errorf("%d %v %s, want 503", rec.Code, rec.Header(), rec.Body)
+			}
+			if sub == nil {
+				t.Fatal("never got there")
+			}
+			if after := w.subscription(calID); !reflect.DeepEqual(after, sub) || !reflect.DeepEqual(any(w.objects(calID)), events) {
+				t.Errorf("stored %+v, had %+v", after, sub)
+			}
+			if w.free(calID) {
+				t.Error("the other server's claim is gone")
+			}
+		})
 	}
 }
 

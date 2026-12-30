@@ -63,6 +63,100 @@ func TestPlacesAreShared(t *testing.T) {
 	})
 }
 
+// Whoever keeps coming takes turns with the others for a single place, so nobody waits longer than the one
+// before them and theirs: here one party brings twice what the place can take, and another one now and then.
+func TestTheOnlyPlaceIsSharedInTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPlaces(1, 1)
+		const store = 2 * time.Second
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		served, busy := map[string]int{}, map[string]int{}
+		var longest time.Duration
+		ask := func(party string) {
+			wg.Go(func() {
+				start := time.Now()
+				err := p.take(t.Context(), party)
+				mu.Lock()
+				if err != nil {
+					busy[party]++
+					mu.Unlock()
+					return
+				}
+				served[party]++
+				if party == "b" {
+					longest = max(longest, time.Since(start))
+				}
+				mu.Unlock()
+				time.Sleep(store)
+				p.give(party)
+			})
+		}
+		wg.Go(func() {
+			for range 120 {
+				ask("a")
+				time.Sleep(store / 2)
+			}
+		})
+		time.Sleep(30*time.Second + time.Millisecond) // a's links fill the queue
+		for range 10 {
+			ask("b")
+			time.Sleep(7 * time.Second)
+		}
+		wg.Wait()
+		if served["b"] != 10 || longest > 2*store {
+			t.Errorf("b got the place %d times of 10, after %v at most; want each time, within %v", served["b"], longest, 2*store)
+		}
+		if busy["a"] == 0 {
+			t.Error("a's links all got the place: the test shows nothing")
+		}
+		if len(p.last) != 0 {
+			t.Errorf("%v remembered with nobody there", p.last)
+		}
+	})
+}
+
+// A party that has nothing waiting and holds nothing isn't new when it comes back while others wait: it doesn't
+// get ahead of one served longer ago.
+func TestLeavingGivesNoNewTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPlaces(1, 1)
+		var got []string
+		ask := func(ctx context.Context, party string) {
+			go func() {
+				if p.take(ctx, party) == nil {
+					got = append(got, party)
+				}
+			}()
+			synctest.Wait()
+		}
+		give := func(party string) {
+			p.give(party)
+			synctest.Wait()
+		}
+		ask(t.Context(), "b")
+		ask(t.Context(), "a")
+		give("b")
+		ask(t.Context(), "b")
+		ask(t.Context(), "c")
+		left, leave := context.WithCancel(t.Context())
+		ask(left, "a")
+		give("a") // c was never served
+		leave()
+		synctest.Wait()
+		ask(t.Context(), "a")
+		give("c")
+		if want := []string{"b", "a", "c", "b"}; !slices.Equal(got, want) {
+			t.Errorf("the place went to %v, want %v", got, want)
+		}
+		give("b")
+		give("a")
+		if len(p.last) != 0 {
+			t.Errorf("%v remembered with nobody there", p.last)
+		}
+	})
+}
+
 // Who gets no place in time is told so, and doesn't keep a turn.
 func TestAWaitForAPlaceEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -114,17 +208,17 @@ func (d *due) DueSubscriptions(_ context.Context, _ time.Time, limit int) ([]*st
 	return out, nil
 }
 
-func (d *due) ClaimDueSubscription(_ context.Context, id string, _ time.Time) (bool, error) {
+func (d *due) ClaimDueSubscription(_ context.Context, id string, _ time.Time) (store.Claim, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.claimed[id] || d.checked[id] != nil {
-		return false, nil
+		return "", nil
 	}
 	d.claimed[id] = true
-	return true, nil
+	return "of-" + store.Claim(id), nil
 }
 
-func (d *due) ReleaseSubscription(_ context.Context, id string) error {
+func (d *due) ReleaseSubscription(_ context.Context, id string, _ store.Claim) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.claimed[id] = false
@@ -157,6 +251,9 @@ func (d *due) RecordSubscriptionCheck(ctx context.Context, s *store.Subscription
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.claimed[s.CalendarID] && s.Claim != "of-"+store.Claim(s.CalendarID) {
+		return store.ErrClaimLost
+	}
 	d.checked[s.CalendarID], d.claimed[s.CalendarID] = s, false
 	return nil
 }
@@ -383,12 +480,12 @@ func TestACheckReadsTheLinkAgain(t *testing.T) {
 	f := newFeeds(t)
 	f.add(t, "o", "c", "/quick")
 	read := *f.d.subs[0]
-	read.URLSealed, read.ETag = "the link before", "its validator"
+	read.URLSealed, read.ETag, read.Claim = "the link before", "its validator", "mine"
 	if err := f.r.Check(t.Context(), &read, time.Now()); err != nil || f.hits != 1 {
 		t.Errorf("%d fetches %v, want one", f.hits, err)
 	}
-	if got := f.d.checked["c"]; got == nil || got.Error != "" || got.ETag != "" || got.URLSealed != f.d.subs[0].URLSealed {
-		t.Errorf("recorded %+v, want the link of now", got)
+	if got := f.d.checked["c"]; got == nil || got.Error != "" || got.ETag != "" || got.URLSealed != f.d.subs[0].URLSealed || got.Claim != "mine" {
+		t.Errorf("recorded %+v, want the link of now under the same claim", got)
 	}
 	delete(f.d.checked, "c")
 	read = *f.d.subs[0]
@@ -414,7 +511,7 @@ func (l *large) GetSubscription(_ context.Context, id string) (*store.Subscripti
 	return &store.Subscription{CalendarID: id}, nil
 }
 
-func (l *large) ReplaceSubscriptionObjects(_ context.Context, _, id string, _ []*store.CalendarObject, _ store.OwnerLimits, _ *store.Subscription) error {
+func (l *large) ReplaceSubscriptionObjects(_ context.Context, _, id string, _ []*store.CalendarObject, _ store.OwnerLimits, _ store.Claim, _ *store.Subscription) error {
 	l.mu.Lock()
 	if id == "small" {
 		l.small++
@@ -442,13 +539,13 @@ func TestLargeCalendarsAreStoredOneAtATime(t *testing.T) {
 		var wg sync.WaitGroup
 		for _, owner := range []string{"a", "b", "c"} {
 			wg.Go(func() {
-				if err := r.Replace(t.Context(), owner, "of-"+owner, []*store.CalendarObject{{Data: make([]byte, largeFeed)}, {Data: []byte("x")}}, nil); err != nil {
+				if err := r.Replace(t.Context(), &store.Subscription{OwnerID: owner, CalendarID: "of-" + owner}, []*store.CalendarObject{{Data: make([]byte, largeFeed)}, {Data: []byte("x")}}, false); err != nil {
 					t.Error(err)
 				}
 			})
 		}
 		synctest.Wait()
-		if err := r.Replace(t.Context(), "d", "small", []*store.CalendarObject{{Data: make([]byte, largeFeed)}}, nil); err != nil || l.small != 1 {
+		if err := r.Replace(t.Context(), &store.Subscription{OwnerID: "d", CalendarID: "small"}, []*store.CalendarObject{{Data: make([]byte, largeFeed)}}, false); err != nil || l.small != 1 {
 			t.Errorf("a small one: %v, stored %d times", err, l.small)
 		}
 		close(l.open)

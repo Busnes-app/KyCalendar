@@ -60,6 +60,9 @@ var (
 	// ErrSubscriptionChanged: an entry a hosted refresh would keep isn't stored as the refresh read it, or
 	// isn't under the newest key. The refresh seals every entry again.
 	ErrSubscriptionChanged = errors.New("store: a kept entry of the subscribed calendar changed")
+	// ErrClaimLost: the caller's claim of a subscription ended and somebody else has or had it since, so
+	// what the caller loaded is out of date.
+	ErrClaimLost = errors.New("store: another check took the subscription over")
 	// ErrChainConflict: a chain record's sequence did not match the current head + 1 (Chain core item 2).
 	ErrChainConflict = errors.New("store: chain sequence conflict")
 	// ErrCutoffStale: a cutoff entry marked current=yes named a head that is no longer current (Chain core item 4).
@@ -610,34 +613,37 @@ type CalendarStore interface {
 	// Every write of a subscription below names the owner it is for, the person who asks or the one a
 	// refresh read, and is ErrNotFound, and stores nothing, once the calendar is somebody else's.
 
-	// ClaimDueSubscription keeps a subscription that is due at now for its caller, on any server, and
-	// reports whether it did: until the check is recorded or released, SubscriptionClaim at most. The
-	// check must end within that time.
-	ClaimDueSubscription(ctx context.Context, calendarID string, now time.Time) (bool, error)
+	// ClaimDueSubscription keeps a subscription that is due at now for its caller, on any server, until the
+	// check is recorded or released, SubscriptionClaim at most. "" if it is not due or somebody else's. The
+	// check must end within that time: after it another server may claim the subscription, and then every
+	// write that names the older claim changes nothing.
+	ClaimDueSubscription(ctx context.Context, calendarID string, now time.Time) (Claim, error)
 	// ClaimSubscriptionCheck is ClaimDueSubscription for a check somebody asks for: due or not, but only
 	// when the last check is older than notAfter (or there was none). It sets checked_at to now.
-	ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (bool, error)
+	ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (Claim, error)
 	// ClaimSubscription is ClaimDueSubscription for a change of the link: due or not.
-	ClaimSubscription(ctx context.Context, calendarID string, now time.Time) (bool, error)
-	// ReleaseSubscription ends a claim whose check recorded nothing.
-	ReleaseSubscription(ctx context.Context, calendarID string) error
+	ClaimSubscription(ctx context.Context, calendarID string, now time.Time) (Claim, error)
+	// ReleaseSubscription ends claim, whose check recorded nothing. A later one stays.
+	ReleaseSubscription(ctx context.Context, calendarID string, claim Claim) error
 	// RecordSubscriptionCheck stores the outcome of one fetch for sub.OwnerID: validators, times, failures, error.
-	// It ends the claim.
+	// It ends sub.Claim, and is ErrClaimLost, and stores nothing, if that isn't the stored claim, none included.
 	// ErrOwnerPaused, and nothing stored, if the owner was stopped meanwhile.
 	RecordSubscriptionCheck(ctx context.Context, sub *Subscription) error
 	// ReplaceSubscriptionObjects makes objs the calendar's whole content in one transaction, with
 	// one change row per object added, changed or removed. lim applies as in PutObject. link, unless
 	// nil, is the subscription they were loaded for: the same transaction stores its link and host and
 	// what RecordSubscriptionCheck does, so a calendar never has one link and another's objects.
-	// ErrOwnerPaused if the owner isn't active.
-	ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, link *Subscription) error
+	// ErrOwnerPaused if the owner isn't active, ErrClaimLost if claim isn't the stored one.
+	ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, claim Claim, link *Subscription) error
 
 	// Hosted subscriptions ("Outside calendars", EE15). AttachSubscription subscribes a calendar
 	// the owner created through the sync API (sealed name, no objects yet): ErrNotFound unless
-	// it is ownerID's personal calendar in org with sealed metadata and no subscription.
+	// it is ownerID's personal calendar in org with sealed metadata and no subscription. Like
+	// CreateSubscribedCalendar it sets sub.Claim.
 	AttachSubscription(ctx context.Context, org OrgID, ownerID, calendarID string, sub *Subscription, maxSubscriptions int) error
-	// DetachSubscription undoes an attach whose first refresh failed; the calendar stays.
-	DetachSubscription(ctx context.Context, ownerID, calendarID string) error
+	// DetachSubscription undoes an attach whose first refresh failed; the calendar stays. So does the
+	// subscription once claim isn't the stored one: another server loads it.
+	DetachSubscription(ctx context.Context, ownerID, calendarID string, claim Claim) error
 	// SubscriptionSealTarget is the calendar's org and its newest key version with that
 	// version's public key, which a hosted refresh seals to (EE9(5)).
 	SubscriptionSealTarget(ctx context.Context, calendarID string) (org OrgID, version uint64, publicKey []byte, err error)

@@ -33,42 +33,47 @@ type Refresher struct {
 // errSeal is a feed version that could not be sealed; it names nothing from the feed.
 var errSeal = userError("the calendar could not be stored")
 
-// Replace makes objs the whole content of ownerID's calendarID in one write: sealed to its newest key version
-// when r.Sealed, else as they are. Entries stored with the same content under that version stay untouched. If a
-// rotation or another write lands in between, everything is sealed again, once. link, unless nil, is the
-// subscription objs were loaded for: the same write stores its link and outcome and ends its claim. ErrBusy,
-// with nothing written, if other writes took too long.
-func (r *Refresher) Replace(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject, link *store.Subscription) error {
+// Replace makes objs the whole content of sub's calendar, for the owner sub names, in one write: sealed to its
+// newest key version when r.Sealed, else as they are. Entries stored with the same content under that version
+// stay untouched. If a rotation or another write lands in between, everything is sealed again, once. With link,
+// the same write stores sub's link and outcome and ends its claim. ErrBusy, with nothing written, if other writes
+// took too long; store.ErrClaimLost, with nothing written, if somebody else claimed the subscription since.
+func (r *Refresher) Replace(ctx context.Context, sub *store.Subscription, objs []*store.CalendarObject, link bool) error {
 	size := 0
 	for _, o := range objs {
 		size += len(o.Data)
 	}
 	if size > largeFeed {
-		sub, err := r.Store.Calendars().GetSubscription(ctx, calendarID)
+		stored, err := r.Store.Calendars().GetSubscription(ctx, sub.CalendarID)
 		if err != nil {
 			return err
 		}
-		party := r.party(sub.OrgID, ownerID)
+		party := r.party(stored.OrgID, sub.OwnerID)
 		if err := storing.take(ctx, party); err != nil {
 			return err
 		}
 		defer storing.give(party)
 	}
-	err := r.replace(ctx, ownerID, calendarID, objs, link)
+	err := r.replace(ctx, sub, objs, link)
 	if store.LockTimeout(err) {
 		return ErrBusy
 	}
 	return err
 }
 
-func (r *Refresher) replace(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject, link *store.Subscription) error {
+func (r *Refresher) replace(ctx context.Context, sub *store.Subscription, objs []*store.CalendarObject, relink bool) error {
+	ownerID, calendarID := sub.OwnerID, sub.CalendarID
+	var link *store.Subscription
+	if relink {
+		link = sub
+	}
 	if !r.Sealed {
 		return store.RetryStorageRefresh(ctx, func() error {
-			return r.Store.Calendars().ReplaceSubscriptionObjects(ctx, ownerID, calendarID, objs, r.Limits, link)
+			return r.Store.Calendars().ReplaceSubscriptionObjects(ctx, ownerID, calendarID, objs, r.Limits, sub.Claim, link)
 		})
 	}
 	for attempt := 0; ; attempt++ {
-		sub, err := r.Store.Calendars().GetSubscription(ctx, calendarID)
+		stored, err := r.Store.Calendars().GetSubscription(ctx, calendarID)
 		if err != nil {
 			return err
 		}
@@ -77,24 +82,24 @@ func (r *Refresher) replace(ctx context.Context, ownerID, calendarID string, obj
 			return err
 		}
 		// Sealing gives new ciphertext every time, which every client would fetch again.
-		if link == nil && sub.FeedMark == r.mark(calendarID, version, objs) {
+		if link == nil && stored.FeedMark == r.mark(calendarID, version, objs) {
 			return nil
 		}
 		changed := objs
 		if attempt == 0 {
-			stored, err := r.Store.Calendars().SubscriptionMarks(ctx, calendarID)
+			marks, err := r.Store.Calendars().SubscriptionMarks(ctx, calendarID)
 			if err != nil {
 				return err
 			}
 			changed = slices.DeleteFunc(slices.Clone(objs), func(o *store.CalendarObject) bool {
-				return stored[o.Name] == r.entryMark(calendarID, version, o)
+				return marks[o.Name] == r.entryMark(calendarID, version, o)
 			})
 		}
 		sealed, wrap, err := r.seal(ctx, calendarID, changed)
 		if err != nil {
 			return err
 		}
-		f := store.SealedFeed{Objects: sealed, Marks: make(map[string]string, len(objs)), Worker: wrap, Mark: r.mark(calendarID, wrap.Version, objs), Link: link}
+		f := store.SealedFeed{Objects: sealed, Marks: make(map[string]string, len(objs)), Worker: wrap, Mark: r.mark(calendarID, wrap.Version, objs), Claim: sub.Claim, Link: link}
 		for _, o := range objs {
 			f.Marks[o.Name] = r.entryMark(calendarID, wrap.Version, o)
 		}
@@ -190,23 +195,25 @@ func backoff(n int) time.Duration {
 // so that a claim never ends before its check.
 const CheckTime = 90 * time.Second
 
-// Release ends the claim of calendarID, also when ctx has ended. If it fails, the claim ends by itself.
-func (r *Refresher) Release(ctx context.Context, calendarID string) {
+// Release ends claim on calendarID, also when ctx has ended. If it fails, the claim ends by itself. Somebody
+// else's later claim stays.
+func (r *Refresher) Release(ctx context.Context, calendarID string, claim store.Claim) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = r.Store.Calendars().ReleaseSubscription(ctx, calendarID)
+	_ = r.Store.Calendars().ReleaseSubscription(ctx, calendarID, claim)
 }
 
-// Check fetches sub's link once and mirrors it, for a caller who claimed sub. The outcome, the link's failure
-// included, is recorded on sub and in the store. An error means that nothing is on record: the stored
-// subscription stays as it was, and due. It is store.ErrOwnerPaused if the owner isn't active, before the
+// Check fetches sub's link once and mirrors it, for a caller who claimed sub with sub.Claim. The outcome, the
+// link's failure included, is recorded on sub and in the store. An error means that nothing is on record: the
+// stored subscription stays as it was, and due. It is store.ErrOwnerPaused if the owner isn't active, before the
 // fetch or during it; store.ErrNotFound if the calendar has another owner by then: the next check is theirs;
-// ErrBusy if no place was free or other writes took too long; else the store's.
+// ErrBusy if no place was free or other writes took too long; store.ErrClaimLost if this check took so long that
+// somebody else claimed the subscription; else the store's.
 func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time.Time) error {
 	recorded := false
 	defer func() {
 		if !recorded {
-			r.Release(ctx, sub.CalendarID)
+			r.Release(ctx, sub.CalendarID, sub.Claim)
 		}
 	}()
 	// sub was read before the claim: its link may have been changed since.
@@ -217,6 +224,7 @@ func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time
 	if fresh.OwnerID != sub.OwnerID {
 		return store.ErrNotFound
 	}
+	fresh.Claim = sub.Claim
 	*sub = *fresh
 	var unread error // the owner's state
 	admit := func() error {
@@ -297,7 +305,7 @@ func (r *Refresher) mirror(ctx context.Context, admit func() error, sub *store.S
 		return nil
 	}
 	f.Body = nil // up to MaxBody; storing may have to wait
-	if err := r.Replace(ctx, sub.OwnerID, sub.CalendarID, objs, nil); err != nil {
+	if err := r.Replace(ctx, sub, objs, false); err != nil {
 		return err
 	}
 	sub.ETag, sub.LastModified = f.ETag, f.LastModified
@@ -364,18 +372,21 @@ func (r *Refresher) checkDue(ctx context.Context, sub *store.Subscription) {
 	ctx, cancel := context.WithTimeout(ctx, CheckTime)
 	defer cancel()
 	now := time.Now().UTC()
-	claimed, err := r.Store.Calendars().ClaimDueSubscription(ctx, sub.CalendarID, now)
+	claim, err := r.Store.Calendars().ClaimDueSubscription(ctx, sub.CalendarID, now)
 	if err != nil {
 		log.Printf("[FEED] claiming a due subscription failed: %s", store.Cause(err))
 		return
 	}
-	if !claimed {
+	if claim == "" {
 		return
 	}
+	sub.Claim = claim
 	switch err := r.Check(ctx, sub, now); {
 	case errors.Is(err, store.ErrOwnerPaused):
 	case errors.Is(err, ErrBusy):
 		log.Printf("[FEED] %s: %s", sub.CalendarID, Message(err))
+	case errors.Is(err, store.ErrClaimLost):
+		log.Printf("[FEED] %s: the check took too long and another one took over", sub.CalendarID)
 	case err != nil:
 		log.Printf("[FEED] %s: the check is not on record: %s", sub.CalendarID, store.Cause(err))
 	case sub.Error != "":

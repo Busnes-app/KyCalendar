@@ -46,10 +46,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`), cal.ID, cal.OwnerKind, cal.OwnerID, cal.Sl
 	}
 	cal.Components = []string{"VEVENT"} // the column default: a feed mirrors events only
 	sub.CalendarID, sub.OwnerID = cal.ID, cal.OwnerID
-	if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO calendar_subscriptions
+	if err := tx.QueryRowContext(ctx, c.q(`INSERT INTO calendar_subscriptions
 (calendar_id, url_sealed, url_host, etag, last_modified, refreshed_at, checked_at, next_check_at, failures, error, claimed_until)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
-		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error, utcPtr(sub.ClaimedUntil)); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+claimText), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
+		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error, utcPtr(sub.ClaimedUntil)).Scan(&sub.Claim); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -165,34 +165,62 @@ const SubscriptionClaim = 2 * time.Minute
 // time twice.
 const claimable = `s.next_check_at <= ? AND (s.claimed_until IS NULL OR s.claimed_until <= ?)`
 
-func (c *calendarStore) ClaimDueSubscription(ctx context.Context, calendarID string, now time.Time) (bool, error) {
+func (c *calendarStore) ClaimDueSubscription(ctx context.Context, calendarID string, now time.Time) (Claim, error) {
 	return c.claim(ctx, `UPDATE calendar_subscriptions AS s SET claimed_until = ? WHERE s.calendar_id = ? AND `+claimable,
 		now.Add(SubscriptionClaim).UTC(), calendarID, now.UTC(), now.UTC())
 }
 
-func (c *calendarStore) ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (bool, error) {
+func (c *calendarStore) ClaimSubscriptionCheck(ctx context.Context, calendarID string, now, notAfter time.Time) (Claim, error) {
 	return c.claim(ctx, `UPDATE calendar_subscriptions SET checked_at = ?, claimed_until = ?
 WHERE calendar_id = ? AND (checked_at IS NULL OR checked_at <= ?) AND (claimed_until IS NULL OR claimed_until <= ?)`,
 		now.UTC(), now.Add(SubscriptionClaim).UTC(), calendarID, notAfter.UTC(), now.UTC())
 }
 
-func (c *calendarStore) ClaimSubscription(ctx context.Context, calendarID string, now time.Time) (bool, error) {
+func (c *calendarStore) ClaimSubscription(ctx context.Context, calendarID string, now time.Time) (Claim, error) {
 	return c.claim(ctx, `UPDATE calendar_subscriptions SET claimed_until = ? WHERE calendar_id = ? AND (claimed_until IS NULL OR claimed_until <= ?)`,
 		now.Add(SubscriptionClaim).UTC(), calendarID, now.UTC())
 }
 
-func (c *calendarStore) ReleaseSubscription(ctx context.Context, calendarID string) error {
-	_, err := c.store.db.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET claimed_until = NULL WHERE calendar_id = ?`), calendarID)
+func (c *calendarStore) ReleaseSubscription(ctx context.Context, calendarID string, claim Claim) error {
+	_, err := c.store.db.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET claimed_until = NULL WHERE calendar_id = ? AND `+c.claimIs()), calendarID, claim)
 	return err
 }
 
-func (c *calendarStore) claim(ctx context.Context, query string, args ...any) (bool, error) {
-	res, err := c.store.db.ExecContext(ctx, c.q(query), args...)
-	if err != nil {
-		return false, err
+func (c *calendarStore) claim(ctx context.Context, query string, args ...any) (claim Claim, err error) {
+	err = c.store.db.QueryRowContext(ctx, c.q(query+` RETURNING `+claimText), args...).Scan(&claim)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	return claim, err
+}
+
+// claimText is a subscription's Claim.
+const claimText = `COALESCE(CAST(claimed_until AS TEXT), '')`
+
+// claimIs is a condition on a calendar_subscriptions row: its Claim is the one given, "" for none. It belongs
+// in the write itself, so that nobody claims the subscription in between.
+func (c *calendarStore) claimIs() string {
+	if c.store.driver == "postgres" {
+		// As times: the text depends on the session's settings.
+		return `claimed_until IS NOT DISTINCT FROM CAST(NULLIF(CAST(? AS TEXT), '') AS TIMESTAMPTZ)`
+	}
+	return claimText + ` = ?`
+}
+
+// claimed is nil if a write under claimIs changed calendarID's subscription, else ErrNotFound without one and
+// ErrClaimLost with one.
+func (c *calendarStore) claimed(ctx context.Context, tx *sql.Tx, calendarID string, res sql.Result) error {
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err
+	}
+	var subscribed bool
+	if err := tx.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM calendar_subscriptions WHERE calendar_id = ?)`), calendarID).Scan(&subscribed); err != nil {
+		return err
+	}
+	if !subscribed {
+		return ErrNotFound
+	}
+	return ErrClaimLost
 }
 
 func (c *calendarStore) RecordSubscriptionCheck(ctx context.Context, s *Subscription) error {
@@ -204,24 +232,21 @@ func (c *calendarStore) RecordSubscriptionCheck(ctx context.Context, s *Subscrip
 	if err := c.holdOwner(ctx, tx, s.OwnerID, s.CalendarID); err != nil {
 		return err
 	}
-	if err := c.recordOutcome(ctx, tx, s); err != nil {
+	if err := c.recordOutcome(ctx, tx, s, s.Claim); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// recordOutcome stores s's validators, times and failure, and ends the claim.
-func (c *calendarStore) recordOutcome(ctx context.Context, tx *sql.Tx, s *Subscription) error {
+// recordOutcome stores s's validators, times and failure, and ends claim.
+func (c *calendarStore) recordOutcome(ctx context.Context, tx *sql.Tx, s *Subscription, claim Claim) error {
 	res, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET etag = ?, last_modified = ?,
-refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ?, claimed_until = NULL WHERE calendar_id = ?`),
-		s.ETag, s.LastModified, utcPtr(s.RefreshedAt), utcPtr(s.CheckedAt), s.NextCheckAt.UTC(), s.Failures, s.Error, s.CalendarID)
+refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ?, claimed_until = NULL WHERE calendar_id = ? AND `+c.claimIs()),
+		s.ETag, s.LastModified, utcPtr(s.RefreshedAt), utcPtr(s.CheckedAt), s.NextCheckAt.UTC(), s.Failures, s.Error, s.CalendarID, claim)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return c.claimed(ctx, tx, s.CalendarID, res)
 }
 
 // MaxSealedSubscription bounds one subscribed calendar on a hosted server, counted as the org's
@@ -230,12 +255,12 @@ refreshed_at = ?, checked_at = ?, next_check_at = ?, failures = ?, error = ?, cl
 // of it for the org's other writes until the next try: a larger one could be refused as "full" for good.
 const MaxSealedSubscription = 48 << 20
 
-func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, link *Subscription) error {
-	return c.replaceSubscription(ctx, ownerID, calendarID, objs, lim, nil, link)
+func (c *calendarStore) ReplaceSubscriptionObjects(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, claim Claim, link *Subscription) error {
+	return c.replaceSubscription(ctx, ownerID, calendarID, objs, lim, nil, claim, link)
 }
 
 func (c *calendarStore) ReplaceSealedSubscription(ctx context.Context, ownerID, calendarID string, f SealedFeed, lim OwnerLimits) error {
-	return c.replaceSubscription(ctx, ownerID, calendarID, f.Objects, lim, &f, f.Link)
+	return c.replaceSubscription(ctx, ownerID, calendarID, f.Objects, lim, &f, f.Claim, f.Link)
 }
 
 func (c *calendarStore) SubscriptionMarks(ctx context.Context, calendarID string) (map[string]string, error) {
@@ -285,8 +310,8 @@ func feedWorkerKey(sealed []byte, version uint64) string {
 }
 
 // replaceSubscription makes objs, and what a hosted refresh f keeps, the calendar's whole content, and link,
-// if there is one, what it mirrors.
-func (c *calendarStore) replaceSubscription(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, f *SealedFeed, link *Subscription) error {
+// if there is one, what it mirrors. claim is the caller's.
+func (c *calendarStore) replaceSubscription(ctx context.Context, ownerID, calendarID string, objs []*CalendarObject, lim OwnerLimits, f *SealedFeed, claim Claim, link *Subscription) error {
 	now := time.Now().UTC()
 	hosted := c.store.requireSealed.Load()
 	var newBytes int64
@@ -354,12 +379,13 @@ func (c *calendarStore) replaceSubscription(ctx context.Context, ownerID, calend
 			return err
 		}
 	}
-	var subscribed bool
-	if err := tx.QueryRowContext(ctx, c.q(`SELECT EXISTS (SELECT 1 FROM calendar_subscriptions WHERE calendar_id = ?)`), calendarID).Scan(&subscribed); err != nil {
+	// A write, though it changes nothing: it keeps the row, so nobody claims the subscription until tx ends.
+	res, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET claimed_until = claimed_until WHERE calendar_id = ? AND `+c.claimIs()), calendarID, claim)
+	if err != nil {
 		return err
 	}
-	if !subscribed {
-		return ErrNotFound
+	if err := c.claimed(ctx, tx, calendarID, res); err != nil {
+		return err
 	}
 	if f != nil {
 		// A rotation since the seal: the caller seals again to the new version (EE9(5)).
@@ -515,7 +541,7 @@ feed_mark = excluded.feed_mark`),
 		if _, err := tx.ExecContext(ctx, c.q(`UPDATE calendar_subscriptions SET url_sealed = ?, url_host = ? WHERE calendar_id = ?`), link.URLSealed, link.URLHost, calendarID); err != nil {
 			return err
 		}
-		if err := c.recordOutcome(ctx, tx, link); err != nil {
+		if err := c.recordOutcome(ctx, tx, link, claim); err != nil {
 			return err
 		}
 	}
@@ -606,16 +632,16 @@ WHERE c.owner_kind = 'user' AND c.owner_id = ?`), ownerID).Scan(&n); err != nil 
 		}
 	}
 	sub.CalendarID, sub.OwnerID = calendarID, ownerID
-	if _, err := tx.ExecContext(ctx, c.q(`INSERT INTO calendar_subscriptions
+	if err := tx.QueryRowContext(ctx, c.q(`INSERT INTO calendar_subscriptions
 (calendar_id, url_sealed, url_host, etag, last_modified, refreshed_at, checked_at, next_check_at, failures, error, claimed_until)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
-		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error, utcPtr(sub.ClaimedUntil)); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING `+claimText), sub.CalendarID, sub.URLSealed, sub.URLHost, sub.ETag, sub.LastModified,
+		utcPtr(sub.RefreshedAt), utcPtr(sub.CheckedAt), sub.NextCheckAt.UTC(), sub.Failures, sub.Error, utcPtr(sub.ClaimedUntil)).Scan(&sub.Claim); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (c *calendarStore) DetachSubscription(ctx context.Context, ownerID, calendarID string) error {
+func (c *calendarStore) DetachSubscription(ctx context.Context, ownerID, calendarID string, claim Claim) error {
 	tx, err := c.store.beginTx(ctx)
 	if err != nil {
 		return err
@@ -624,7 +650,7 @@ func (c *calendarStore) DetachSubscription(ctx context.Context, ownerID, calenda
 	if err := c.ownedBy(ctx, tx, ownerID, calendarID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, c.q(`DELETE FROM calendar_subscriptions WHERE calendar_id = ?`), calendarID); err != nil {
+	if _, err := tx.ExecContext(ctx, c.q(`DELETE FROM calendar_subscriptions WHERE calendar_id = ? AND `+c.claimIs()), calendarID, claim); err != nil {
 		return err
 	}
 	return tx.Commit()

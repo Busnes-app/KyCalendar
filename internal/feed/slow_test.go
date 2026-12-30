@@ -50,7 +50,7 @@ func (unread) SubscriptionPaused(context.Context, string) (bool, error) {
 func (u unread) GetSubscription(context.Context, string) (*store.Subscription, error) {
 	return &u.sub, nil
 }
-func (unread) ReleaseSubscription(context.Context, string) error { return nil }
+func (unread) ReleaseSubscription(context.Context, string, store.Claim) error { return nil }
 func (u unread) RecordSubscriptionCheck(_ context.Context, s *store.Subscription) error {
 	u.t.Errorf("recorded %+v", s)
 	return nil
