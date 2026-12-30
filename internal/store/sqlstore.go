@@ -384,6 +384,13 @@ func (s *SQLStore) lockCalendarOrg(ctx context.Context, tx *sql.Tx, total bool, 
 	return err
 }
 
+// lockGroupOrg takes the write lock of groupID's org; a group that doesn't exist names none. Whatever takes
+// somebody's access away from a group needs it (markGroupMemberRemovedTx), after group-names and before any row.
+func (s *SQLStore) lockGroupOrg(ctx context.Context, tx *sql.Tx, groupID string) error {
+	_, err := s.lockOrgsOf(ctx, tx, false, `SELECT org_id FROM groups WHERE id = ?`, groupID)
+	return err
+}
+
 // lockUserOrgs takes the write lock of each named user's org; "" and deleted users name none.
 func (s *SQLStore) lockUserOrgs(ctx context.Context, tx *sql.Tx, users ...string) error {
 	users = slices.DeleteFunc(slices.Clone(users), func(u string) bool { return u == "" })
@@ -2365,6 +2372,9 @@ func (g *groupStore) UpdateSCIMGroup(ctx context.Context, scope SCIMScope, id st
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := g.store.lockGroupOrg(ctx, tx, id); err != nil {
+		return nil, err
+	}
 	res, err := tx.ExecContext(ctx, g.store.rebind("UPDATE groups SET updated_at = ? WHERE id = ? AND source = ? AND deleted_at IS NULL"), time.Now().UTC(), id, GroupSourceSCIM)
 	if err != nil {
 		return nil, err
@@ -2571,6 +2581,9 @@ func (g *groupStore) DeleteGroup(ctx context.Context, id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := g.store.lockGroupOrg(ctx, tx, id); err != nil {
+		return err
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, g.store.rebind("SELECT COUNT(1) FROM groups WHERE id = ? AND deleted_at IS NULL"), id).Scan(&n); err != nil {
 		return err
@@ -2670,6 +2683,9 @@ func (g *groupStore) RemoveGroupMember(ctx context.Context, groupID, userID stri
 		return err
 	}
 	defer tx.Rollback()
+	if err := g.store.lockGroupOrg(ctx, tx, groupID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, g.store.rebind("DELETE FROM group_members WHERE group_id = ? AND user_id = ?"), groupID, userID)
 	if err != nil {
 		return err

@@ -77,13 +77,23 @@ the formats and their checks.
   refuses more than `MaxWorkerKeys` (16) worker keys. `Wipe` also clears the account and inbox seeds. State lives in the value the adapter holds, which
   isn't safe for concurrent use. Arguments are bounded by `MaxAccountInput`. The pin store
   (`NewPinStore`, `TakeOvertaken`, `FoldPins`, `LoadPins`, `ConfirmContacts`) is here because unlock and every
-  collection load use it; signing, sealing and enrollment stay in `cmd/calendarwasm`.
+  collection load use it; signing and enrollment stay in `cmd/calendarwasm`, and so does sealing an entry with guests.
+- Sealing (`seal.go`): `SealNewEvent`, `SealNewTask`, `SealEditEvent`, `SealDeleteOccurrence` and `SealEditTask` run the edit
+  functions above on a `Collection` and answer the skeleton and one new holder base, under the newest key only. An edit takes the
+  entry as served, opens it, needs it to be `HolderOnly` and keeps its scheduling state and guests; its `seq` is one past the last.
+  `ErrDeleteWhole` crosses as itself. Why nothing was sealed is a `Refusal` where a person can act on it: `read-only`, `due`,
+  `not-yours`, `invalid`, `too-large`; an entry that doesn't open answers its own error.
+  - The caller names a new entry (`plainUID`: printable ASCII that iCalendar doesn't escape), so a retry can't make a second one.
+  - A task's parent is refused: checking it takes the whole list.
+  - A subscribed calendar isn't refused here; the server refuses the write. An adapter that offers writing checks `Feed()` first.
+  - A calendar opened from kept keys seals as one opened at a sign-in does (`TestSealingFromEitherSide`, `TestSealingNeedsAWritableCalendar`).
 - Kept keys (`kept.go`): `UnlockedAccount.Keep` makes two versioned binary records from which `OpenKept` opens calendars after a
   restart, without the payload: the keys, and a floor (organisation, account, identity, the heads of the three account chains and of
   each calendar's key chain). The app reads neither.
   - Only a calendar that is the account's alone is kept or opened: its own, no grant served, no other holder in any record
     (`KeyChain.OnlyEver`). `KeptAccount` has no account key, inbox key or pins, so a new version or a shared calendar waits for the next
-    sign-in, and everything it opens is `Due`.
+    sign-in. What it opens is `Due` by the same rule as at a sign-in (nobody else ever held it, so pins and grants have nothing to
+    add), and also while its newest version is doubted.
   - Heads only move forward. `Keep` checks a floor it is given itself, as `Follows` does, and fails for another account, identity or
     older account records (`TestKeptFloorHoldsTheAccount`). A calendar that is shared or behind its head is left out by name with its
     `Refusal` and doesn't stop the others (`TestKeepLeavesOut`). The head of the account's own calendar moves whenever its records
