@@ -7,8 +7,8 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/testdb"
 )
 
-// Migration 71: a session from before it stays and has no phone writer; one it gets later ends with it.
-func TestMigration71PhoneWritersEndWithTheirSession(t *testing.T) {
+// Migration 72: a session from before it stays and has no phone writer; one it gets later ends with it.
+func TestMigration72PhoneWritersEndWithTheirSession(t *testing.T) {
 	t.Parallel()
 	cfg := testdb.Config(t)
 	db := rawOpen(t, cfg.Driver, cfg.DSN)
@@ -32,7 +32,7 @@ func TestMigration71PhoneWritersEndWithTheirSession(t *testing.T) {
 	exec(`INSERT INTO orgs (id, status, revision, enabled) VALUES ('org-a', 'active', 1, TRUE)`)
 	exec(`INSERT INTO users (id, username, email, display_name, password_hash, role, status, created_at, updated_at, org_id) VALUES ('u1', 'u1', 'u1@example.test', '', '', 'user', 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'org-a')`)
 	exec(`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, native) VALUES ('s1', 'u1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE)`)
-	if err := migrations.RunUntil(t.Context(), db, cfg.Driver, 71); err != nil {
+	if err := migrations.RunUntil(t.Context(), db, cfg.Driver, 72); err != nil {
 		t.Fatal(err)
 	}
 	if s, w := count(`SELECT COUNT(*) FROM sessions`), count(`SELECT COUNT(*) FROM native_phone_writers`); s != 1 || w != 0 {
