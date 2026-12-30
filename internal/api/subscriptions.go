@@ -76,6 +76,19 @@ func (s *Server) ownerPaused(w http.ResponseWriter, r *http.Request, err error) 
 	return true
 }
 
+// feedNotStored answers why the events of a loaded link were not stored.
+func (s *Server) feedNotStored(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case s.ownerPaused(w, r, err):
+	case errors.Is(err, store.ErrSubscriptionTooLarge):
+		s.writeError(w, http.StatusUnprocessableEntity, feed.Message(err))
+	case errors.Is(err, store.ErrQuotaExceeded):
+		s.writeAPIError(w, quotaAPIError(err))
+	default:
+		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+	}
+}
+
 // feedWriteBudget is how long a reply that waits on a feed may take: a fetch slot, a 20 s fetch, a
 // 5 s parse, a refresh's full minute. The listener's WriteTimeout is sized for JSON replies.
 const feedWriteBudget = 2 * time.Minute
@@ -158,14 +171,7 @@ func (s *Server) handleCreateHostedSubscription(w http.ResponseWriter, r *http.R
 	}
 	if err := s.feed.Replace(ctx, c.ID, objs); err != nil {
 		_ = s.store.Calendars().DetachSubscription(ctx, c.ID)
-		if s.ownerPaused(w, r, err) {
-			return
-		}
-		if errors.Is(err, store.ErrQuotaExceeded) {
-			s.writeAPIError(w, quotaAPIError(err))
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		s.feedNotStored(w, r, err)
 		return
 	}
 	s.auditAction(ctx, r, "subscription.create", c.ID, "")
@@ -235,14 +241,7 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 		return s.store.Calendars().ReplaceSubscriptionObjects(ctx, c.ID, objs, s.objectLimits(), feed.ChangeKey(s.config.Security.EncryptionKey))
 	}); err != nil {
 		_ = s.store.Calendars().DeleteCalendar(ctx, c.ID)
-		if s.ownerPaused(w, r, err) {
-			return
-		}
-		if errors.Is(err, store.ErrQuotaExceeded) {
-			s.writeAPIError(w, quotaAPIError(err))
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		s.feedNotStored(w, r, err)
 		return
 	}
 	s.auditAction(ctx, r, "subscription.create", c.ID, "")
@@ -296,14 +295,7 @@ func (s *Server) handlePatchSubscription(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.feed.Replace(ctx, c.ID, objs); err != nil {
-		if s.ownerPaused(w, r, err) {
-			return
-		}
-		if errors.Is(err, store.ErrQuotaExceeded) {
-			s.writeAPIError(w, quotaAPIError(err))
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, "Failed to save the subscription")
+		s.feedNotStored(w, r, err)
 		return
 	}
 	if err := s.store.Calendars().SetSubscriptionSource(ctx, c.ID, sealed, host); err != nil {
