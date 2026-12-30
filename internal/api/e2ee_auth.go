@@ -242,8 +242,13 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 		}
 		protectIdentity := s.hosted() && (r.Pattern == "POST /api/e2ee/v1/accounts/me/reset" || r.Pattern == "PUT /api/e2ee/v1/accounts/me/slots/{slotId}")
 		if hdr == "" {
-			if requireDevice || s.hosted() && isUnsafeMethod(r.Method) && !hostedProofless[r.Pattern] {
+			if requireDevice {
 				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
+				return
+			}
+			// Of the pages only one from before the update leaves it out here, and some show this text to the person.
+			if s.hosted() && isUnsafeMethod(r.Method) && !hostedProofless[r.Pattern] {
+				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar was updated. Reload the page", "code": "verified_device_required"})
 				return
 			}
 			h(w, r)

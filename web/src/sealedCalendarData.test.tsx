@@ -935,6 +935,11 @@ it('shows an outside calendar to its owner with the link status the server lists
   expect(vi.mocked(secureFetch).mock.calls.map((c) => c[0])).toEqual(['/api/calendars']);
 });
 
+/** What the session signed, and what was sent with the proof it gave: the same method, path and body. */
+const signedWrites = (s: CalendarSession) => vi.mocked(s.writeProof).mock.calls.map(([method, path, write]) => [method, path, write?.body, 'proof ' + method + ' ' + path]);
+const sentSubscriptions = () => vi.mocked(secureFetch).mock.calls.filter(([, init]) => init?.method)
+  .map(([path, init]) => [init!.method, path, init!.body, new Headers(init!.headers).get('X-Ky-Device-Proof')]);
+
 it('subscribes a new sealed calendar with only its ID and the link, and reuses it after a failed link', async () => {
   vi.mocked(personalCalendars).mockResolvedValue([work]);
   vi.mocked(createCollection).mockResolvedValue(undefined);
@@ -962,7 +967,7 @@ it('subscribes a new sealed calendar with only its ID and the link, and reuses i
   ]);
   expect(made).toMatchObject({ id, name: 'Team', role: 'owner', subscription: { host: 'outlook.example' } });
   expect(savedColors()[id as string]).toBe('#112233');
-  expect(s.guard).toHaveBeenCalledWith(true);
+  expect(signedWrites(s)).toEqual(sentSubscriptions());
 });
 
 it('goes no further with a subscription once the session is locked', async () => {
@@ -1068,7 +1073,7 @@ it('changes the link and refreshes with the hosted shapes, and only on a subscri
   vi.mocked(secureFetch).mockResolvedValueOnce(reply(200, []))
     .mockResolvedValueOnce(reply(200, { subscription: { host: 'new.example', refreshed_at: null, checked_at: null } }))
     .mockResolvedValueOnce(reply(429, { error: 'Refreshed less than a minute ago' }));
-  const data = sealedCalendarData(session());
+  const s = session(), data = sealedCalendarData(s);
   await data.listCalendars();
   expect(await data.updateSubscriptionLink!('feed', 'https://new.example/c.ics')).toMatchObject({ name: 'Team feed', subscription: { host: 'new.example' } });
   await expect(data.refreshSubscription!('feed')).rejects.toMatchObject({ status: 429 });
@@ -1078,6 +1083,7 @@ it('changes the link and refreshes with the hosted shapes, and only on a subscri
     ['/api/subscriptions/feed', 'PATCH', JSON.stringify({ url: 'https://new.example/c.ics' })],
     ['/api/calendars/feed/refresh', 'POST', undefined],
   ]);
+  expect(signedWrites(s)).toEqual(sentSubscriptions());
 });
 
 it('unsubscribes only from an outside calendar of its own, and takes one already gone as done', async () => {
@@ -1087,7 +1093,7 @@ it('unsubscribes only from an outside calendar of its own, and takes one already
   vi.mocked(secureFetch).mockResolvedValueOnce(reply(200, []))
     .mockResolvedValueOnce(reply(204, undefined)).mockResolvedValueOnce(reply(404, { error: 'No such subscription' }))
     .mockResolvedValueOnce(reply(500, { error: 'Failed to remove the subscription' }));
-  const data = sealedCalendarData(session());
+  const s = session(), data = sealedCalendarData(s);
   await data.listCalendars();
   await data.unsubscribeCalendar!('feed');
   await data.unsubscribeCalendar!('closed');
@@ -1095,6 +1101,7 @@ it('unsubscribes only from an outside calendar of its own, and takes one already
   for (const id of ['work', 'theirs', 'none']) await expect(data.unsubscribeCalendar!(id)).rejects.toMatchObject({ status: 404 });
   expect(vi.mocked(secureFetch).mock.calls.slice(1).map((c) => [c[0], c[1]?.method, c[1]?.body])).toEqual(
     ['feed', 'closed', 'feed'].map((id) => ['/api/subscriptions/' + id, 'DELETE', undefined]));
+  expect(signedWrites(s)).toEqual(sentSubscriptions());
 });
 
 it('imports a file row by row through the sealed create path, reporting duplicates, skips and a stop', async () => {

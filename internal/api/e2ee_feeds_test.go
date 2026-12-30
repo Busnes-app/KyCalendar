@@ -179,7 +179,7 @@ func (w *p6World) createFeedCalendar(c *p4Client, calID, name, desc string) *con
 
 func (w *p6World) subscribe(c *p4Client, body map[string]any) *httptest.ResponseRecorder {
 	w.t.Helper()
-	return e2eeReq(w.t, w.srv, c.sess, "POST", "/api/subscriptions", body, nil)
+	return e2eeReq(w.t, w.srv, c.sess, "POST", "/api/subscriptions", body, c.proof("POST", "/api/subscriptions"))
 }
 
 type p6Object struct {
@@ -373,8 +373,9 @@ func TestE2EEP6HostedSubscribeSealedName(t *testing.T) {
 	if rec := w.subscribe(w.alice, map[string]any{"calendar_id": calID, "url": w.link}); rec.Code != http.StatusNotFound {
 		t.Errorf("subscribing twice: %d, want 404", rec.Code)
 	}
-	if rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+calID, map[string]any{"url": w.link, "name": "x"}, nil); rec.Code != http.StatusBadRequest {
-		t.Errorf("PATCH with a name: %d, want 400", rec.Code)
+	for _, field := range []string{"name", "description"} {
+		rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+calID, map[string]any{"url": w.link, field: "x"}, w.alice.proof("PATCH", "/api/subscriptions/"+calID))
+		wantCode(t, "PATCH with a "+field, rec, http.StatusBadRequest, "plaintext_refused")
 	}
 
 	// The name opens for the owner; it is nowhere in the database.
@@ -653,12 +654,17 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 		w.feed.served = nil
 		back()
 	}
-	body := func(do func(), s string) *onRead { return &onRead{strings.NewReader(s), do} }
+	// Signed over the text itself, so the stop comes when the server reads the body and not before.
+	send := func(do func(), method, path, s string) *httptest.ResponseRecorder {
+		t.Helper()
+		proof := deviceProofHeader(t, w.alice.dev.DeviceSign, sentRequest{method: method, path: path, body: s}.signed(w.alice))
+		return e2eeReq(t, w.srv, w.alice.sess, method, path, &onRead{strings.NewReader(s), do}, map[string]string{api.HeaderDeviceProof: proof})
+	}
 
 	for _, c := range stops {
 		before := w.feed.hits
 		w.feed.served = c.feed
-		rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/subscriptions", body(c.body, `{"calendar_id":"`+id+`","url":"`+w.link+`"}`), nil)
+		rec := send(c.body, "POST", "/api/subscriptions", `{"calendar_id":"`+id+`","url":"`+w.link+`"}`)
 		check("subscribe, "+c.when, rec, before, c.fetches, c.want, c.code)
 		if sub, err := cals.GetSubscription(w.ctx, id); !errors.Is(err, store.ErrNotFound) || len(w.objects(id)) != 0 {
 			t.Errorf("subscribe, %s: %+v %v with %d objects are left", c.when, sub, err, len(w.objects(id)))
@@ -698,7 +704,7 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	for _, c := range stops {
 		before := w.feed.hits
 		w.feed.served = c.feed
-		rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, body(c.body, `{"url":"`+w.link+`2"}`), nil)
+		rec := send(c.body, "PATCH", "/api/subscriptions/"+id, `{"url":"`+w.link+`2"}`)
 		check("new link, "+c.when, rec, before, c.fetches, c.want, c.code)
 		unchanged("new link, " + c.when)
 	}
@@ -706,7 +712,7 @@ func TestAStopDuringALinkRequestStoresNothing(t *testing.T) {
 	w.feed.set("MARKER-FEED-BRAVO", http.StatusInternalServerError)
 	before := w.feed.hits
 	w.feed.served = pause
-	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/calendars/"+id+"/refresh", nil, nil)
+	rec := e2eeReq(t, w.srv, w.alice.sess, "POST", "/api/calendars/"+id+"/refresh", nil, w.alice.proof("POST", "/api/calendars/"+id+"/refresh"))
 	check("refresh", rec, before, 1, http.StatusForbidden, "org_not_active")
 	if was.CheckedAt = nil; true { // the refresh claims its minute before the fetch
 		sub, err := cals.GetSubscription(w.ctx, id)
@@ -761,7 +767,7 @@ func TestAStopBeforeANewLinkIsStoredBringsTheOldOneBack(t *testing.T) {
 	}})
 	api.SetFeedClientForTest(w.srv, w.client)
 	w.feed.set("MARKER-FEED-NEW", http.StatusOK) // the same content would write nothing
-	rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, strings.NewReader(`{"url":"`+w.link+`2"}`), nil)
+	rec := e2eeReq(t, w.srv, w.alice.sess, "PATCH", "/api/subscriptions/"+id, strings.NewReader(`{"url":"`+w.link+`2"}`), w.alice.proof("PATCH", "/api/subscriptions/"+id))
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "org_not_active") {
 		t.Errorf("new link: %d %s, want 403 org_not_active", rec.Code, rec.Body)
 	}
@@ -1202,7 +1208,7 @@ func TestE2EEUnsubscribe(t *testing.T) {
 	}
 	del := func(c *p4Client, id string) int {
 		t.Helper()
-		return e2eeReq(t, w.srv, c.sess, "DELETE", "/api/subscriptions/"+id, nil, nil).Code
+		return e2eeReq(t, w.srv, c.sess, "DELETE", "/api/subscriptions/"+id, nil, c.proof("DELETE", "/api/subscriptions/"+id)).Code
 	}
 	rows := func() (n int) {
 		t.Helper()

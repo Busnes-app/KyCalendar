@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -8,10 +10,12 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/api"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/skeleton"
+	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// On a hosted server a session alone changes nothing: every sealed route with an unsafe method asks for the
-// proof, but for the four that say why not (hostedProofless). A new route is covered without being named.
+// On a hosted server a session alone changes no calendar: every sealed route with an unsafe method asks for
+// the proof, but for the four that say why not (hostedProofless), and so do the routes of outside calendars.
+// A new route is covered without being named.
 func TestEveryHostedWriteNeedsADeviceProof(t *testing.T) {
 	w := newP6World(t)
 	calID := api.CalendarIDForTest("every-write")
@@ -22,7 +26,8 @@ func TestEveryHostedWriteNeedsADeviceProof(t *testing.T) {
 	writes := 0
 	for _, pattern := range api.RoutesForTest(w.srv) {
 		method, path, _ := strings.Cut(pattern, " ")
-		if !strings.HasPrefix(path, "/api/e2ee/v1/") || method == "GET" {
+		outside := strings.HasPrefix(path, "/api/subscriptions") || strings.HasPrefix(path, "/api/calendars/")
+		if method == "GET" || !outside && !strings.HasPrefix(path, "/api/e2ee/v1/") {
 			continue
 		}
 		path = fill.Replace(strings.ReplaceAll(path, "{kind}", "pins"))
@@ -33,8 +38,72 @@ func TestEveryHostedWriteNeedsADeviceProof(t *testing.T) {
 		delete(proofless, pattern)
 		writes++
 	}
-	if len(proofless) != 0 || writes < 18 {
+	if len(proofless) != 0 || writes < 22 {
 		t.Errorf("%d writes were tried, not there: %v", writes, proofless)
+	}
+}
+
+// An outside calendar is added, given another link, refreshed and removed, with its entries and keys, only
+// by the account's own device. Anything else changes nothing and fetches nothing.
+func TestOutsideCalendarsNeedADeviceProof(t *testing.T) {
+	w := newP6World(t)
+	id := api.CalendarIDForTest("outside-proof")
+	w.createFeedCalendar(w.alice, id, "Feed", "")
+	state := func() string {
+		t.Helper()
+		sub, err := w.st.Calendars().GetSubscription(w.ctx, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+		link := ""
+		if sub != nil {
+			link = sub.URLSealed
+		}
+		_, calErr := w.st.Calendars().GetCalendarByID(w.ctx, id)
+		return fmt.Sprintf("link %q, %d entries, calendar %v, %d fetches", link, len(w.objects(id)), calErr, w.feed.hits)
+	}
+	for _, c := range []struct {
+		r    sentRequest
+		want int
+	}{
+		{sentRequest{method: "POST", path: "/api/subscriptions", body: `{"calendar_id":"` + id + `","url":"` + w.link + `"}`}, http.StatusCreated},
+		{sentRequest{method: "PATCH", path: "/api/subscriptions/" + id, body: `{"url":"` + w.link + `2"}`}, http.StatusOK},
+		{sentRequest{method: "POST", path: "/api/calendars/" + id + "/refresh"}, http.StatusOK},
+		{sentRequest{method: "DELETE", path: "/api/subscriptions/" + id}, http.StatusNoContent},
+	} {
+		if c.r.path == "/api/calendars/"+id+"/refresh" { // a refresh is taken once a minute
+			if _, err := w.raw().ExecContext(w.ctx, "UPDATE calendar_subscriptions SET checked_at = NULL"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		name, before := c.r.method+" "+c.r.path, state()
+		proof := deviceProofHeader(t, w.alice.dev.DeviceSign, c.r.signed(w.alice))
+		without := c.r.send(w.alice, "")
+		wantCode(t, name+" without a proof", without, http.StatusForbidden, "verified_device_required")
+		if !strings.Contains(without.Body.String(), "Reload the page") { // the page of before shows this text
+			t.Errorf("%s without a proof: %s", name, without.Body)
+		}
+		wantCode(t, name+", the former proof", c.r.send(w.alice, c.r.former(w.alice)), http.StatusUnauthorized, "reload_required")
+		other := c.r
+		other.body += " "
+		wantCode(t, name+", another body", other.send(w.alice, proof), http.StatusUnauthorized, "bad_device_proof")
+		other = c.r
+		other.path = "/api/subscriptions/x"
+		wantCode(t, name+", a proof for another path", c.r.send(w.alice, deviceProofHeader(t, w.alice.dev.DeviceSign, other.signed(w.alice))), http.StatusUnauthorized, "bad_device_proof")
+		if after := state(); after != before {
+			t.Errorf("%s refused, but %s became %s", name, before, after)
+		}
+		if rec := c.r.send(w.alice, proof); rec.Code != c.want {
+			t.Fatalf("%s signed: %d %s, want %d", name, rec.Code, rec.Body, c.want)
+		}
+	}
+	if _, err := w.raw().ExecContext(w.ctx, "UPDATE users SET role = 'admin' WHERE id = '"+w.alice.user.ID+"'"); err != nil {
+		t.Fatal(err)
+	}
+	add := sentRequest{method: "POST", path: "/api/subscriptions", body: `{"calendar_id":"` + id + `","url":"` + w.link + `"}`}
+	rec := add.send(w.alice, deviceProofHeader(t, w.alice.dev.DeviceSign, add.signed(w.alice)))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Administrator accounts") {
+		t.Errorf("an administrator: %d %s", rec.Code, rec.Body)
 	}
 }
 

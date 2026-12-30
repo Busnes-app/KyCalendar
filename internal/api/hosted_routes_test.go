@@ -7,13 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Busnes-app/kycalendar/internal/api"
-	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/config"
-	"github.com/Busnes-app/kycalendar/internal/contentkey"
-	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
 	"github.com/Busnes-app/kycalendar/internal/store"
 	"github.com/Busnes-app/kycalendar/internal/testdb"
@@ -156,31 +152,11 @@ func TestHostedMuxAllowlist(t *testing.T) {
 	}
 }
 
-// Seed the committed bundle and keyring slot for handler tests that start after
-// enrollment. These tests exercise subscription validation.
-func seedHostedEnrollmentMarkers(t *testing.T, st store.Store, user *store.User) {
-	t.Helper()
-	org := store.OrgOf(user)
-	identity := e2eeHybridKey(t)
-	_, bundle := e2eeSignRec(t, contentkey.TypeBundle, string(org),
-		contentkey.SignerRef{Kind: contentkey.SignerIdentity, ID: user.ID, Version: "1"}, identity,
-		[]byte(user.ID), []byte(user.Email), []byte("1"), e2eeEmptyList(t),
-		[]byte("1"), identity.Public().Bytes(), []byte("1"), e2eeKemPub(t, 1),
-		[]byte("1"), e2eeKemPub(t, 2), e2eeSum32([]byte("device")), e2eeSum32([]byte("slot")), e2eeEmptyList(t))
-	err := st.E2EE().AppendChainRecord(t.Context(), org, store.AppendChainRequest{
-		ChainKind: "bundle", ScopeID: user.ID, Record: bundle,
-		SlotUpserts: []store.E2EEKeySlot{{UserID: user.ID, SlotID: "keyring", Kind: "keyring", Wrapped: []byte("sealed")}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 // EE1, EE8, EE23, P3: POST /api/itip/inbound and POST /api/itip/respond refuse plaintext iCalendar
-// bodies in hosted mode, and POST /api/subscriptions refuses plaintext name/description.
-func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
+// bodies in hosted mode. For outside calendars see TestE2EEP6HostedSubscribeSealedName.
+func TestHostedModeRefusesPlaintextITIP(t *testing.T) {
 	t.Parallel()
-	srv, st, cfg := newHostedTestServer(t, func(c *config.Config) {
+	srv, st, _ := newHostedTestServer(t, func(c *config.Config) {
 		c.Calendar.KyPostURL = "https://kypost.example"
 		c.Calendar.KyPostSecret = kypostSecret
 	})
@@ -215,67 +191,6 @@ func TestHostedModeRefusesPlaintextITIPAndSubscriptionMetadata(t *testing.T) {
 	w = signedPost(t, srv, "/api/itip/respond", kypost.EventRespond, "hosted-resp-1", respReq)
 	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "plaintext_refused") {
 		t.Fatalf("hosted /api/itip/respond plaintext: got %d %s, want 422 plaintext_refused", w.Code, w.Body.String())
-	}
-
-	// 3. POST /api/subscriptions refuses plaintext name or description in hosted mode (EE1),
-	//    and accepts metadata-free bodies past the name check (reaching URL validation).
-	seedHostedEnrollmentMarkers(t, st, u)
-	tok := "hosted-sub-tok"
-	now := time.Now().UTC()
-	if err := st.Sessions().CreateSession(ctx, &store.Session{
-		TokenHash: crypto.SHA256Hex([]byte(tok)), UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
-	}, store.Credentials{}); err != nil {
-		t.Fatal(err)
-	}
-	postSub := func(body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("POST", "/api/subscriptions", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
-		csrf := auth.SessionCSRFToken(cfg.Security.SessionSecret, tok)
-		req.AddCookie(&http.Cookie{Name: auth.CSRFCookieName, Value: csrf})
-		req.Header.Set(auth.HeaderCSRF, csrf)
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
-		return rec
-	}
-	w = postSub(`{"url":"https://feed.example/cal.ics","name":"My Secret Feed","description":"Secret"}`)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "plaintext_refused") {
-		t.Fatalf("hosted /api/subscriptions plaintext name: got %d %s, want 400 plaintext_refused", w.Code, w.Body.String())
-	}
-	w = postSub(`{"url":"not-https"}`)
-	if strings.Contains(w.Body.String(), "Name is required") || strings.Contains(w.Body.String(), "plaintext_refused") {
-		t.Fatalf("hosted /api/subscriptions without name should reach URL check, got %d %s", w.Code, w.Body.String())
-	}
-
-	// 4. PATCH /api/subscriptions/{id} also fails closed on plaintext name or description in hosted mode.
-	subCal := &store.Calendar{ID: "cal_hosted_sub", OwnerKind: "user", OwnerID: u.ID, Slug: "s-hosted", Name: ""}
-	subRow := &store.Subscription{URLSealed: "sealed-url", URLHost: "feed.example", NextCheckAt: now.Add(time.Hour)}
-	if err := st.Calendars().CreateSubscribedCalendar(ctx, subCal, subRow, 50, 10); err != nil {
-		t.Fatal(err)
-	}
-	patchSub := func(body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("PATCH", "/api/subscriptions/"+subCal.ID, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: tok})
-		csrf := auth.SessionCSRFToken(cfg.Security.SessionSecret, tok)
-		req.AddCookie(&http.Cookie{Name: auth.CSRFCookieName, Value: csrf})
-		req.Header.Set(auth.HeaderCSRF, csrf)
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
-		return rec
-	}
-	for _, body := range []string{
-		`{"url":"https://feed.example/cal.ics","name":"Secret"}`,
-		`{"url":"https://feed.example/cal.ics","description":"Secret"}`,
-	} {
-		w = patchSub(body)
-		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "plaintext_refused") {
-			t.Fatalf("hosted PATCH /api/subscriptions %s: got %d %s, want 400 plaintext_refused", body, w.Code, w.Body.String())
-		}
-	}
-	w = patchSub(`{"url":"not-https"}`)
-	if strings.Contains(w.Body.String(), "plaintext_refused") || w.Code == http.StatusNotFound {
-		t.Fatalf("hosted PATCH /api/subscriptions without metadata should reach URL check, got %d %s", w.Code, w.Body.String())
 	}
 }
 

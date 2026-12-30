@@ -184,6 +184,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     const method = request.method();
     session.writes.push({ method, path: request.url(), body: request.postData() ?? '' });
     if (path === '/api/calendars' && method === 'GET') return route.fulfill({ json: subscriptions() });
+    if (!request.headers()['x-ky-device-proof']) return route.fulfill({ status: 403, json: { error: 'Calendar was updated. Reload the page', code: 'verified_device_required' } });
     const refresh = /^\/api\/calendars\/([^/]+)\/refresh$/.exec(path);
     const patch = /^\/api\/subscriptions\/([^/]+)$/.exec(path);
     const body = method === 'GET' || refresh ? {} : request.postDataJSON();
