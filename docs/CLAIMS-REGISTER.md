@@ -14,8 +14,8 @@ exists and has passed review: owner decision D2, `sealedModeComplete` in
 `internal/config/hosted.go`, opened by the owner on 15 Dec 2026. The server side of sealing is
 built and tested: sealed objects, signed chains, wraps, sharing, scheduling, booking, feeds,
 meetings. The web client covers personal calendars and tasks, calendars other members share and
-sealed booking pages; sharing one's own calendar and stopping it (built, still switched off in the browser and on
-hosted servers), group calendars and scheduling in the browser, the desktop bridge and the Android app are separate work. Claims below about those parts
+sealed booking pages; sharing one's own calendar and stopping it is built and waits for the server's switch
+(`KYCALENDAR_SHARING`, off by default); group calendars and scheduling in the browser, the desktop bridge and the Android app are separate work. Claims below about those parts
 describe what the hosted build promises and what its tests pin, not something a hosted user can
 use yet.
 
@@ -87,7 +87,10 @@ Each claim says what it covers, what it does not, and where it is tested.
    was made for those who stay; the person's old key opens nothing written from then on, and the
    calendar's name counts only under the new key, where it stays only as the owner confirmed it. They may keep what they opened before, and what was
    written before is not sealed again: somebody with their old key and a copy of the server's data can
-   read that part. *Tests:* `TestStopSharing`, `TestNameWithANewKey`, `TestHostedStopSharing`.
+   read that part. A browser that saw the end of somebody's access refuses the records from before it.
+   *Tests:* `TestStopSharing`, `TestNameWithANewKey`, `TestHostedStopSharing`, `TestOlderGrantsAreRefused`.
+   **Not claimed:** which of its people wrote an entry in a shared calendar. All of them hold its key and entries
+   carry no signature of their writer, so that only editors change it is the server's word.
 5. **Keys are trusted on first sight and pinned.** A later change to a pinned identity key blocks
    sharing and sealing to that account, and opening calendars it shares, until the user confirms the
    new safety number (`TestSharedCalendarOwnerKeyChange`). Comparing

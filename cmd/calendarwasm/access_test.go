@@ -731,6 +731,7 @@ func TestOlderGrantsAreRefused(t *testing.T) {
 	if out, err := s.mine(); err != nil || out["grant"] != nil {
 		t.Fatalf("a calendar never shared: %v %v", out, err)
 	}
+	unshared := s.snapshot("alice")
 	seen := func(all []wireStep) []byte {
 		t.Helper()
 		var mark *wireMark
@@ -797,8 +798,16 @@ func TestOlderGrantsAreRefused(t *testing.T) {
 		}
 	}
 
-	// Nothing is signed or listed on older records either.
+	// The calendar as it was before anybody had access is older too.
 	s.as("alice")
+	if _, err := open("alice", unshared, nil); err != nil {
+		t.Errorf("never shared, as far as this browser knows: %v", err)
+	}
+	if _, err := open("alice", unshared, stopped); err == nil {
+		t.Error("the calendar from before its first share opened")
+	}
+
+	// Nothing is signed or listed on older records either.
 	*s.cals[cal] = before
 	mark := func(on bool) personalSnapshot {
 		snap := was["alice"]

@@ -31,6 +31,15 @@ it('keeps the newest grant record of a calendar, across pages', async () => {
   expect(localStorage.getItem(key)).toBe('3:' + hash('C'));
 });
 
+it.each([[true, '1:' + hash('A')], [false, null]])('a session that keeps its key here: %s', async (kept, item) => {
+  const a = await page();
+  const session = new (await import('./calendarSession')).CalendarSession(vi.fn());
+  session.use({} as Parameters<CalendarSession['use']>[0], kept);
+  a.sawGrant('cal', { sequence: 1, hash: hash('A') });
+  expect(localStorage.getItem(key)).toBe(item);
+  session.close();
+});
+
 it('writes nothing in a browser that keeps no key, and still remembers', async () => {
   const a = await page();
   a.sawGrant('cal', { sequence: 1, hash: hash('A') });
