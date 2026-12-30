@@ -281,6 +281,8 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     const uid = /^UID:(.*)$/m.exec(body.skeleton)?.[1]?.trim() ?? name.replace(/\.ics$/, '');
     items.set(name, { name, uid, component: c.component, etag: '"' + version + '"', parts_version: version, skeleton: body.skeleton, sealed: body.sealed });
     changed.push({ seq: changed.length + 1, id, name, deleted: false });
+    // Stored, and then the answer is a proxy's.
+    if (session.unsure) { session.unsure = false; return route.fulfill({ status: 502, contentType: 'text/html', body: 'Bad Gateway' }); }
     return route.fulfill({ status: old ? 200 : 201, json: { etag: '"' + version + '"' } });
   }
 

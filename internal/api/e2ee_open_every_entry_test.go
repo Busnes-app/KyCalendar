@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -533,4 +534,27 @@ func TestEntriesUnderEarlierKeysOpen(t *testing.T) {
 
 func remail(b *p6Booking, org, link string, copied []byte) ([]byte, error) {
 	return clientbooking.Remail(org, link, copied, b.mailKey())
+}
+
+// A new entry is served byte for byte as it was sent, whatever the order of its properties: a page that got no
+// clear answer compares it with what it sent, to tell its own entry from another one of that name.
+func TestNewEntryIsServedAsItWasSent(t *testing.T) {
+	w := newP6World(t)
+	calID := api.CalendarIDForTest("cal_as_sent")
+	key := w.createFeedCalendar(w.alice, calID, "Work", "")
+	skel, sealed := sealEvent(t, string(w.env.org), key, "sent-1", "Planning")
+	for uid, sent := range map[string]string{
+		"sent-1": skel,
+		"sent-2": strings.Replace(strings.Replace(skel, "UID:sent-1\r\n", "", 1), "END:VEVENT\r\n", "UID:sent-2\r\nEND:VEVENT\r\n", 1),
+	} {
+		if !strings.Contains(sent, "UID:"+uid+"\r\n") {
+			t.Fatalf("%s isn't in its skeleton: %s", uid, sent)
+		}
+		if rec := w.write(w.alice, calID, uid, sent, sealed, "If-None-Match", "*"); rec.Code != http.StatusCreated {
+			t.Fatalf("PUT %s: %d %s", uid, rec.Code, rec.Body)
+		}
+		if got := w.item(w.alice, calID, uid+".ics"); got.Skeleton != sent || !bytes.Equal(got.Sealed, sealed) {
+			t.Errorf("%s came back changed:\n%q\nsent\n%q", uid, got.Skeleton, sent)
+		}
+	}
 }
