@@ -1856,7 +1856,6 @@ CREATE INDEX resource_busy_time ON resource_busy(resource_id, start_at);
 CREATE INDEX resource_busy_booking ON resource_busy(booking_id);`
 }
 
-// The 60-second handoff and setup grant die with the session, including on logout.
 // The key a phone signs its writes with (contentkey.PhoneWriterRegistration), one per native session and
 // gone with it. No private key and no content: a public key and the web device that vouched for it.
 const nativePhoneWriters = `CREATE TABLE native_phone_writers (
@@ -1864,6 +1863,7 @@ const nativePhoneWriters = `CREATE TABLE native_phone_writers (
  public_key TEXT NOT NULL, signer_device TEXT NOT NULL, created_ms BIGINT NOT NULL
 );`
 
+// The 60-second handoff and setup grant die with the session, including on logout.
 const calendarHandoff = `CREATE TABLE calendar_handoff (
  session_id TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
  org_id TEXT NOT NULL, subject TEXT NOT NULL, issuer TEXT NOT NULL, redirect_uri TEXT NOT NULL,

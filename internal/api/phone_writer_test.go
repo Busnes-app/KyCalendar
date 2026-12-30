@@ -718,6 +718,43 @@ func TestPhoneWriteNamesItsVersion(t *testing.T) {
 	}
 }
 
+// meanwhile runs do while a transaction that ran q is open, and commits that once do waits for it.
+func (w *p6World) meanwhile(t *testing.T, q string, do func() error) error {
+	t.Helper()
+	db := w.raw()
+	tx, err := db.BeginTx(w.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(w.ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- do() }()
+	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		select {
+		case err := <-done:
+			t.Fatalf("didn't wait: %v", err)
+		default:
+		}
+		var waiting int
+		if err := db.QueryRowContext(w.ctx, `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("neither done nor waiting")
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return <-done
+}
+
 // On PostgreSQL other replicas write at the same time: what ends a sign-in, a person or the web device
 // comes wholly before a phone's write or after it.
 func TestPhoneWriteWaitsForWhatEndsIt(t *testing.T) {
@@ -728,41 +765,6 @@ func TestPhoneWriteWaitsForWhatEndsIt(t *testing.T) {
 	calID := api.CalendarIDForTest("phone-race")
 	key := w.createFeedCalendar(w.alice, calID, "Mine", "")
 	db := w.raw()
-	// meanwhile runs do while a transaction that ran q is open, and commits that once do waits for it.
-	meanwhile := func(t *testing.T, q string, do func() error) error {
-		t.Helper()
-		tx, err := db.BeginTx(w.ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		if _, err := tx.ExecContext(w.ctx, q); err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() { done <- do() }()
-		for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
-			select {
-			case err := <-done:
-				t.Fatalf("didn't wait: %v", err)
-			default:
-			}
-			var waiting int
-			if err := db.QueryRowContext(w.ctx, `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-				t.Fatal(err)
-			}
-			if waiting > 0 {
-				break
-			}
-			if time.Since(start) > 10*time.Second {
-				t.Fatal("neither done nor waiting")
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		return <-done
-	}
 	for i, tc := range []struct{ name, q, undo string }{
 		{"a sign-out", `DELETE FROM sessions WHERE token_hash = 'HASH'`, ""},
 		{"a disabled person", `UPDATE users SET status = 'inactive' WHERE id = 'USER'`, `UPDATE users SET status = 'active' WHERE id = 'USER'`},
@@ -775,7 +777,7 @@ func TestPhoneWriteWaitsForWhatEndsIt(t *testing.T) {
 			sql := func(p *phone) string {
 				return strings.NewReplacer("HASH", p.hash, "USER", w.alice.user.ID).Replace(tc.q)
 			}
-			if err := meanwhile(t, sql(p), func() error { return p.delete(calID, name, base) }); !errors.Is(err, store.ErrPhoneWriterInactive) {
+			if err := w.meanwhile(t, sql(p), func() error { return p.delete(calID, name, base) }); !errors.Is(err, store.ErrPhoneWriterInactive) {
 				t.Fatalf("delete: %v", err)
 			}
 			if w.objects(calID)[name] == nil {
@@ -792,7 +794,7 @@ func TestPhoneWriteWaitsForWhatEndsIt(t *testing.T) {
 			}
 			by := store.PhoneWriteAuth{SessionID: late.hash, UserID: w.alice.user.ID, SignerDevice: w.alice.dev.DeviceID, Verified: st}
 			pub := p256Public(t, late.key)
-			if err := meanwhile(t, sql(late), func() error { return w.st.E2EE().RegisterPhoneWriter(w.ctx, w.env.org, by, pub) }); !errors.Is(err, store.ErrPhoneWriterInactive) {
+			if err := w.meanwhile(t, sql(late), func() error { return w.st.E2EE().RegisterPhoneWriter(w.ctx, w.env.org, by, pub) }); !errors.Is(err, store.ErrPhoneWriterInactive) {
 				t.Fatalf("register: %v", err)
 			}
 			if tc.undo != "" {
@@ -804,7 +806,7 @@ func TestPhoneWriteWaitsForWhatEndsIt(t *testing.T) {
 	}
 	// A phone's write under way holds the organisation's lock shared until its commit.
 	underWay := `SELECT pg_advisory_xact_lock_shared(hashtextextended('calendar-total:` + string(w.env.org) + `', 0))`
-	if err := meanwhile(t, underWay, func() error {
+	if err := w.meanwhile(t, underWay, func() error {
 		return w.st.E2EE().MarkDeviceRevoked(w.ctx, w.env.org, w.alice.user.ID, w.alice.dev.DeviceID)
 	}); err != nil {
 		t.Fatalf("revoke: %v", err)
