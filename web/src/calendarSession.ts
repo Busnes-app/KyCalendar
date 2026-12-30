@@ -30,9 +30,10 @@ function wipeOtherTabs(seen: number, channel: BroadcastChannel | null, kept = tr
   try { channel?.postMessage({ type: 'wipe', epoch: next }); } catch { /* Storage events also deliver the epoch. */ }
 }
 
-// deleteKey never throws: whoever calls it is ending a sign-in already. A key it couldn't delete is told to the page.
+// deleteKey never throws: whoever calls it is ending a sign-in already. A key it couldn't delete is told to the page,
+// also when the browser won't say whether there is one.
 async function deleteKey(store: ReturnType<typeof openKeyringStore>) {
-  const left = await store.deleteKek().then(() => false, () => true);
+  const left = await store.deleteKek().then(() => false, () => store.getKek().then(key => key !== undefined, () => true));
   window.dispatchEvent(new CustomEvent(KEY_LEFT, { detail: left }));
 }
 

@@ -8,7 +8,7 @@ import { captureCalendarHandoff, unlockCalendar } from './calendarUnlock';
 import { encodeBytes, type CachedKek, type SeedRow } from './ky-ui/keyring';
 
 // The browser's store, which outlives a page.
-const kept = vi.hoisted(() => ({ kek: undefined as unknown, seeds: new Map<string, unknown>(), puts: 0, stuck: false }));
+const kept = vi.hoisted(() => ({ kek: undefined as unknown, seeds: new Map<string, unknown>(), puts: 0, stuck: false, hidden: false }));
 const server = vi.hoisted(() => ({ setUp: async () => true }));
 vi.mock('./ky-ui/keyring', async importActual => ({
   ...await importActual<typeof import('./ky-ui/keyring')>(),
@@ -17,7 +17,7 @@ vi.mock('./ky-ui/keyring', async importActual => ({
     getSeed: async (pk: string) => kept.seeds.get(pk), deleteSeed: async (pk: string) => { kept.seeds.delete(pk); },
     purgeSeeds: async () => { kept.seeds.clear(); },
     putKek: async (row: CachedKek) => { kept.kek = row; kept.puts++; },
-    getKek: async () => kept.kek, deleteKek: async () => { if (kept.stuck) throw new Error('storage_unavailable'); kept.kek = undefined; },
+    getKek: async () => { if (kept.hidden) throw new Error('storage_unavailable'); return kept.kek; }, deleteKek: async () => { if (kept.stuck) throw new Error('storage_unavailable'); kept.kek = undefined; },
   }),
 }));
 vi.mock('./calendarWasm', () => ({
@@ -45,6 +45,7 @@ beforeEach(async () => {
   kept.kek = undefined;
   kept.puts = 0;
   kept.stuck = false;
+  kept.hidden = false;
   exportOnly = true;
   server.setUp = async () => true;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(String(url).endsWith('/keyring-binding')
@@ -105,6 +106,18 @@ it.each([['with an unlocked calendar', true], ['without one', false]])('a sign-o
   kept.stuck = false;
   await signOut();
   expect([said, kept.kek]).toEqual([[true, false], undefined]);
+  window.removeEventListener('ky-calendar-key-left', hear);
+});
+
+it.each([['nothing when the browser says there was no key', false], ['it when the browser won\'t say whether there is one', true]])('a deletion that fails tells of %s', async (_, hidden) => {
+  session = new CalendarSession(vi.fn());
+  const said: boolean[] = [];
+  const hear = (e: Event) => said.push((e as CustomEvent<boolean>).detail);
+  window.addEventListener('ky-calendar-key-left', hear);
+  kept.stuck = true;
+  kept.hidden = hidden;
+  await forgetKey();
+  expect(said).toEqual([hidden]);
   window.removeEventListener('ky-calendar-key-left', hear);
 });
 

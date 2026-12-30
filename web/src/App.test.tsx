@@ -291,7 +291,7 @@ describe('Sign-out', () => {
     fireEvent(window, new CustomEvent('ky-calendar-key-left', { detail: true }));
     expect((await screen.findByRole('alert')).textContent).toMatch(/couldn’t delete your calendar key.*clear this site’s data/);
     fireEvent.click(out);
-    expect((await screen.findByText(/Not signed out yet/)).textContent).toContain('key couldn’t be deleted');
+    expect((await screen.findByText(/Not signed out yet/)).textContent).toMatch(/key couldn’t be deleted.*clear this site’s data/);
     expect(screen.getAllByRole('alert')).toHaveLength(1); // they would lie on top of each other
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('heading', { name: 'Your calendar key may still be here' })).toBeTruthy();

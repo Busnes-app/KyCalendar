@@ -219,7 +219,7 @@ export const App: React.FC = () => {
       {unfinished ? (
         <div className="alert alert-error sign-out-unfinished" role="alert">
           Not signed out yet: {names.calendar} can’t be reached right now.{' '}
-          {keyLeft && 'Your calendar key couldn’t be deleted from this browser either. '}
+          {keyLeft && 'Your calendar key couldn’t be deleted from this browser either. If other people use this computer, clear this site’s data in your browser’s settings before you leave it. '}
           <button type="button" onClick={() => void handleLogout()}>Try again</button>
         </div>
       ) : keyLeft && (
