@@ -50,6 +50,10 @@ export function useCalendarUnlock(user: CalendarAccountUser | null, issuer?: str
   }, [id, email, exportOnly, issuer]);
   return {
     state, session,
-    signOut: async () => { await session.current?.revoke(); },
+    signOut: async () => {
+      if (!__KY_HOSTED_WEB__) return;
+      if (session.current) await session.current.revoke();
+      else await (await import('./calendarSession')).forgetKey();
+    },
   };
 }

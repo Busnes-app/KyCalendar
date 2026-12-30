@@ -354,7 +354,8 @@ older one; it stays there after a sign-out. Served grants that don't contain tha
 older ones, from before somebody's access was lowered or ended: the calendar stays closed, and nothing is signed or
 sealed for it. The record counts, too, when the calendar doesn't open, for example because it ends this account's own
 access (`clientcore.ServedHead`; only people whose identity the account confirmed count as its signers). A calendar
-opened before the record was seen is read again before anything more is sealed in it. A browser that never saw the newer record, or whose storage was cleared, can't tell. An export-only
+opened before the record was seen is read again before anything more is sealed in it. A browser that never saw the newer record, or whose storage was cleared, can't tell. If the browser doesn't
+store the record (its storage is full or blocked), the page says so and tries again when it next reads the calendar. An export-only
 sign-in keeps the mark in the page's memory only.
 
 **Who wrote an entry isn't proven.** Everybody a calendar is shared with holds its key, readers too, and an entry carries no

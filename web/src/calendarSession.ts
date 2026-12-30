@@ -1,3 +1,4 @@
+import { KEY_LEFT } from './api';
 import { liveCalendarSession } from './calendarHandoff';
 import { storeKeyAgain } from './calendarAccount';
 import { calendarCrypto, wipeCalendarAccount, type AccountIdentity, type GuestOperation } from './calendarWasm';
@@ -29,36 +30,56 @@ function wipeOtherTabs(seen: number, channel: BroadcastChannel | null, kept = tr
   try { channel?.postMessage({ type: 'wipe', epoch: next }); } catch { /* Storage events also deliver the epoch. */ }
 }
 
+// deleteKey never throws: whoever calls it is ending a sign-in already. A key it couldn't delete is told to the page,
+// also when the browser won't say whether there is one.
+async function deleteKey(store: ReturnType<typeof openKeyringStore>) {
+  const left = await store.deleteKek().then(() => false, () => store.getKek().then(key => key !== undefined, () => true));
+  window.dispatchEvent(new CustomEvent(KEY_LEFT, { detail: left }));
+}
+
+/** Deletes the key at a sign-out from a page that has no CalendarSession, such as an administrator's. */
+export async function forgetKey() {
+  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
+  wipeOtherTabs(0, channel, false);
+  channel?.close();
+  await deleteKey(openKeyringStore('calendar'));
+}
+
 /** The key this browser keeps, read before the server is asked who is signed in. */
-export const keptKey = () => openKeyringStore('calendar').getKek().catch(() => undefined);
+export const keptKey = () => openKeyringStore('calendar').getKek().catch(() => 'unreadable' as const);
+
+/** Whether the key of a sign-in that the server says is over may still be here (dropEndedKey). */
+export async function endedKeyLeft(kept: Awaited<ReturnType<typeof keptKey>>) {
+  if (!kept) return false;
+  return kept === 'unreadable' || await dropEndedKey(kept).then(() => false, () => true);
+}
 
 /** Drops the key of a sign-in that the server says is over, here and in every other tab. Only the one that was
  * kept when the server was asked: another tab may have signed in meanwhile, and its key and open work stay. The
- * comparison and the deletion are one transaction. It throws if the key could not be deleted. */
-export async function dropEndedKey(kept: CachedKek) {
+ * comparison, the word to the other tabs and the deletion are one transaction, in this order: a sign-in that stores
+ * its key after it began with the new epoch and stays open. It throws if the key could not be deleted. */
+async function dropEndedKey(kept: CachedKek) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const open = indexedDB.open('ky-calendar-keyring', 1); // openKeyringStore's
     open.onupgradeneeded = () => open.transaction?.abort(); // gone since it was read: nothing may be created here
     open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);
   });
-  const dropped = await new Promise<boolean>((resolve, reject) => {
-    let same = false;
+  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction('kek', 'readwrite');
     const keys = tx.objectStore('kek');
     const now: IDBRequest<CachedKek | undefined> = keys.get('current');
     now.onsuccess = () => {
       const found = now.result;
-      same = !!found && found.cachedAt === kept.cachedAt && found.keyring_version === kept.keyring_version && found.key_version === kept.key_version;
-      if (same) keys.delete('current');
+      const same = !!found && found.cachedAt === kept.cachedAt && found.keyring_version === kept.keyring_version && found.key_version === kept.key_version;
+      if (!same) return;
+      wipeOtherTabs(0, channel);
+      keys.delete('current');
     };
-    tx.oncomplete = () => resolve(same);
+    tx.oncomplete = () => resolve();
     tx.onerror = tx.onabort = () => reject(tx.error);
-  }).finally(() => db.close());
-  if (!dropped) return;
-  const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
-  wipeOtherTabs(0, channel);
-  channel?.close();
+  }).finally(() => { db.close(); channel?.close(); });
 }
 
 /** What a write sends beside its method and path. */
@@ -128,7 +149,8 @@ export class CalendarSession {
   async revoke() {
     wipeOtherTabs(this.initialEpoch ?? 0, this.channel, this.kept);
     this.lock();
-    await Promise.allSettled([this.store.deleteKek(), this.store.purgeSeeds(Number.MAX_SAFE_INTEGER)]);
+    // A one-time seed that stays opens nothing: what it was for went with the page.
+    await Promise.allSettled([deleteKey(this.store), this.store.purgeSeeds(Number.MAX_SAFE_INTEGER)]);
   }
 
   // Recheck on both sides of the IndexedDB transaction: a concurrent sign-out
@@ -138,7 +160,7 @@ export class CalendarSession {
       this.checkEpoch();
       await this.store.putKek(key);
       try { this.checkEpoch(); } catch (error) {
-        await this.store.deleteKek();
+        await deleteKey(this.store);
         throw error;
       }
     } };
