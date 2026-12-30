@@ -26,10 +26,11 @@ import (
 
 // exportWorld is a hosted server with org-a's member alice.
 type exportWorld struct {
-	t   *testing.T
-	s   *Server
-	idp *signingIdP
-	pk  string // the key the last sign-in was started with
+	t         *testing.T
+	s         *Server
+	idp       *signingIdP
+	pk        string // the key the last sign-in was started with
+	noMailbox bool   // the token names no mailbox address yet
 }
 
 func newExportWorld(t *testing.T) *exportWorld {
@@ -82,6 +83,9 @@ func (w *exportWorld) signInAs(sub string, exportOnly, stepUp bool) (*httptest.R
 	w.idp.sub, w.idp.nonce, w.idp.roles = sub, target.Query().Get("nonce"), nil
 	w.idp.extra = map[string]any{"aud": "kycalendar", "email": sub + "@private.test", "mailbox_address": sub + "@example.test", "auth_time": time.Now().Unix(), "org_id": "org-a",
 		"keyring_handoff": map[string]any{"org_id": "org-a", "delivered": true, "key_version": 1}}
+	if w.noMailbox {
+		delete(w.idp.extra, "mailbox_address")
+	}
 	if exportOnly {
 		w.idp.extra["export_only"] = true
 	}
@@ -178,7 +182,11 @@ func (w *exportWorld) setup(landing *httptest.ResponseRecorder, handoff xwing.Pr
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err = contentkey.BuildWebEnrollment(contentkey.WebEnrollmentInput{Org: "org-a", Account: u.ID, Email: u.Email,
+	email := u.Email
+	if email == "" { // the only address such a person could name is what they sign in with
+		email = "alice@private.test"
+	}
+	batch, err = contentkey.BuildWebEnrollment(contentkey.WebEnrollmentInput{Org: "org-a", Account: u.ID, Email: email,
 		Device:     contentkey.Device{ID: clientcore.WebDeviceID, Kind: contentkey.ClientWebKeyring, XWing: device.PublicKey(), Signing: signer.Public().Bytes()},
 		SlotPublic: slot.PublicKey(), Wrapped: append([]byte{1, 0, 0, 0, 1}, random(t, 64)...),
 		CalendarID: CalendarIDForTest("cal-alice"), TaskListID: CalendarIDForTest("tasks-alice")}, identity)
