@@ -203,23 +203,34 @@ func (c *calendarStore) GetCalendarByID(ctx context.Context, id string) (*Calend
 }
 
 func (c *calendarStore) DeleteCalendar(ctx context.Context, id string) error {
-	return c.deleteCalendar(ctx, id, func(*sql.Tx) error { return nil })
+	none := func(*sql.Tx) error { return nil }
+	return c.deleteCalendar(ctx, id, none, none)
 }
 
 func (c *calendarStore) DeleteOwnedCalendar(ctx context.Context, ownerID, id string) error {
-	return c.deleteCalendar(ctx, id, func(tx *sql.Tx) error { return c.ownedBy(ctx, tx, ownerID, id) })
+	return c.deleteCalendar(ctx, id, func(tx *sql.Tx) error { return c.ownedBy(ctx, tx, ownerID, id) }, func(*sql.Tx) error { return nil })
 }
 
-func (c *calendarStore) deleteCalendar(ctx context.Context, id string, allow func(*sql.Tx) error) error {
+func (c *calendarStore) DeleteSubscribedCalendar(ctx context.Context, ownerID, id string, claim Claim) error {
+	return c.deleteCalendar(ctx, id, func(tx *sql.Tx) error { return c.ownedBy(ctx, tx, ownerID, id) },
+		func(tx *sql.Tx) error { return c.holdClaim(ctx, tx, id, claim) })
+}
+
+// deleteCalendar deletes calendar id if owned and held allow it: owned runs before any calendar row is
+// taken, held right before the deletion, after the presence rows that every deletion takes first.
+func (c *calendarStore) deleteCalendar(ctx context.Context, id string, owned, held func(*sql.Tx) error) error {
 	tx, err := c.store.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := allow(tx); err != nil {
+	if err := owned(tx); err != nil {
 		return err
 	}
 	if err := c.touchPresence(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := held(tx); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, c.q(`DELETE FROM calendars WHERE id = ?`), id)

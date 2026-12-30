@@ -125,7 +125,7 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 		}
 	}
 	// A calendar with objects can't be attached; detach leaves the calendar.
-	if err := cs.DetachSubscription(ctx, u.ID, cal.ID); err != nil {
+	if err := cs.DetachSubscription(ctx, u.ID, cal.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := cs.AttachSubscription(ctx, store.DefaultOrg, u.ID, cal.ID, sub(), 10); !errors.Is(err, store.ErrNotFound) {
@@ -270,7 +270,7 @@ func TestPlainSubscriptionHasNoSizeLimit(t *testing.T) {
 		uid := fmt.Sprintf("p%02d", i)
 		objs = append(objs, &store.CalendarObject{Name: uid + ".ics", Component: "VEVENT", UID: uid, Data: bytes.Repeat([]byte("x"), 1<<20)})
 	}
-	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, cal.OwnerID, cal.ID, objs, store.OwnerLimits{}, nil); err != nil {
+	if err := st.Calendars().ReplaceSubscriptionObjects(ctx, cal.OwnerID, cal.ID, objs, store.OwnerLimits{}, "", nil); err != nil {
 		t.Fatalf("49 MiB on a self-hosted server: %v", err)
 	}
 }

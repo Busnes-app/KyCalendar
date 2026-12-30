@@ -8,5 +8,8 @@ Changed
 - Outside calendars: a new link can no longer be overwritten by a check of the old one that was still running, and
   is stored together with its events: if that fails, the old link stays with its own. While a calendar is being
   checked, a change of its link asks to try again in a minute.
+- Outside calendars: organizations, on a self-hosted server people, also take turns when large calendars are stored,
+  one at a time. A check that took so long that another server started over no longer stores its outcome over the
+  newer one.
 - Multi-tenant: a refresh of an outside calendar now writes only the entries that changed, so apps no longer
   fetch the whole calendar again after one change.

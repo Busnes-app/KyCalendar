@@ -1314,7 +1314,7 @@ func TestTheLargestSubscriptionFitsAfterARenewal(t *testing.T) {
 			for i := range MaxSealedSubscription >> 20 {
 				objs = append(objs, object("", fmt.Sprint("f", i), 1<<20))
 			}
-			return s.Calendars().ReplaceSubscriptionObjects(ctx, f.OwnerID, f.ID, objs, OwnerLimits{}, nil)
+			return s.Calendars().ReplaceSubscriptionObjects(ctx, f.OwnerID, f.ID, objs, OwnerLimits{}, "", nil)
 		}
 		if err := refresh(); !errors.Is(err, ErrQuotaExceeded) {
 			t.Fatalf("a full grant: %v, want it refused", err)
