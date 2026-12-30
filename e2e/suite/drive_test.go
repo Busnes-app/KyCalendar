@@ -56,18 +56,22 @@ func (s *suite) startDrive(t *testing.T, admin *person, billing platform, people
 		"E2E_PUBLISHER_PUBLIC="+newKey("publisher"), "E2E_WITNESS_PUBLIC="+newKey("witness"), "E2E_WITNESS_PIN="+s.spki)
 	client, system, hmac := lateApp(t, admin, "kydrive", drive+"/api/sso/kysignon/backchannel-logout", drive+"/api/sso/kysignon/callback", drive+"/api/sso/kysignon/sync")
 	s.setenv("E2E_KYDRIVE_CLIENT_SECRET="+client, "E2E_KYDRIVE_HMAC="+hmac)
-	kydrive := s.appAddress(t, admin, "kydrive")
 	for _, o := range orgs {
 		o.revision++
 		billing.must(200, "PATCH", "/orgs/"+o.id, map[string]any{"revision": o.revision, "apps": appsOn(append(suiteApps, "portal", "kydrive")...)})
+	}
+	if out, err := s.compose("--profile", "drive", "up", "-d", "--wait", "--wait-timeout", "120", "vault-witness", "kydrive"); err != nil {
+		t.Fatalf("KyDrive did not start in multi mode: %v\n%s", err, out)
+	}
+	// Only now: KyIdentity tells KyDrive of each person at once, and waits a minute for an answer that a
+	// server not yet up never gives.
+	kydrive := s.appAddress(t, admin, "kydrive")
+	for _, o := range orgs {
 		for _, p := range people {
 			if p.org == o.name {
 				s.assign(t, admin, "PUT", kydrive, o.id, p.userID)
 			}
 		}
-	}
-	if out, err := s.compose("--profile", "drive", "up", "-d", "--wait", "--wait-timeout", "120", "vault-witness", "kydrive"); err != nil {
-		t.Fatalf("KyDrive did not start in multi mode: %v\n%s", err, out)
 	}
 	staff.admin(admin.password, 200, "POST", issuer+"/api/admin/systems/"+system+"/resync", nil)
 	for _, o := range orgs {
