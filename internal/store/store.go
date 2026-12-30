@@ -48,6 +48,8 @@ var (
 	ErrInvalidParts = errors.New("store: invalid v2 sealed part list")
 	// ErrObjectTooLarge: the EE16 server size bound exceeds calendar.MaxObjectSize.
 	ErrObjectTooLarge = errors.New("store: sealed object exceeds size bound")
+	// ErrForbidden: the writer's role, read in the write's own transaction, doesn't allow it (WriterCheck).
+	ErrForbidden = errors.New("store: the role doesn't allow this")
 	// ErrRotateRequired: the calendar requires a key rotation before new content writes (EE9(2)).
 	ErrRotateRequired = errors.New("store: calendar key rotation required")
 	// ErrOwnerPaused: the calendar's owner is not active (paused, disabled or removed) or their org

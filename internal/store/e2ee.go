@@ -190,8 +190,11 @@ type AppendChainRequest struct {
 	// Optional atomic pins update committed with a device chain append (EE13).
 	PinsUpdate *E2EEPinsUpdate
 	// Optional key material committed atomically with the chain record.
-	AccountKey         *E2EEKeyVersion // updates account_keys (user_id, key_version, public_key)
-	CalendarKey        *E2EEKeyVersion
+	AccountKey  *E2EEKeyVersion // updates account_keys (user_id, key_version, public_key)
+	CalendarKey *E2EEKeyVersion
+	// SealedMetadata (only beside a CalendarKey that replaces another) is the calendar's name sealed
+	// again under it, stored with it: a name under a replaced key doesn't count.
+	SealedMetadata     []byte
 	GroupKey           *E2EEKeyVersion
 	CalendarWraps      []E2EECalendarWrap
 	CalendarGroupWraps []E2EECalendarGroupWrap
@@ -204,6 +207,8 @@ type AppendChainRequest struct {
 	// handler; validated against uploaded wraps and recorded in sharing/rotation audit logs.
 	ActorUserID   string
 	ActorDeviceID string
+	// Writer decides again in the append's transaction (WriterCheck); nil for a chain no grant decides.
+	Writer *WriterCheck
 	// Narrowed is true when a grant or roster record was verified as narrowed (EE6/EE17):
 	// the record is appended for audit/history, but its addition side effects are not applied.
 	Narrowed bool
@@ -234,7 +239,7 @@ type E2EEStore interface {
 	EnrollWebAccount(ctx context.Context, org OrgID, userID, sessionID, serverSecret string, batch *contentkey.WebEnrollment, commitment contentkey.EnrollmentCommitment, maxCalendars int) error
 	HasKeyringEnrollment(ctx context.Context, org OrgID, userID string) (bool, error)
 	CreateSealedCalendar(ctx context.Context, org OrgID, cal *Calendar, sealedMetadata, chainRec, wrapRec, wrappedSeed []byte, maxPerOwner int) error
-	UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error
+	UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte, writer *WriterCheck) error
 	SetCalendarRotateRequired(ctx context.Context, org OrgID, calendarID string, required bool) error
 	SetGroupRotateRequired(ctx context.Context, org OrgID, groupID string, required bool) error
 
@@ -242,11 +247,12 @@ type E2EEStore interface {
 	ChangesSincePaged(ctx context.Context, org OrgID, calendarID string, sinceSeq int64, limit int) (changes []CalendarChange, nextSeq int64, hasMore bool, err error)
 	GetSealedObject(ctx context.Context, org OrgID, calendarID, name string) (*CalendarObject, error)
 	PutSealedObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, ifNoneMatch bool, expectPartsVersion *int64, lim OwnerLimits) (created bool, err error)
-	DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error
+	DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64, writer *WriterCheck) error
 	// PutPhoneObject and DeletePhoneObject are the two above for a request a phone writer signed: only in
 	// the account's own calendars that were never shared, and only entries of one person (ErrPhoneWriterScope).
+	// The writer's role is asked as for any other write.
 	PutPhoneObject(ctx context.Context, org OrgID, by PhoneWriteAuth, o *CalendarObject, base PhoneBase, lim OwnerLimits) (created bool, err error)
-	DeletePhoneObject(ctx context.Context, org OrgID, by PhoneWriteAuth, calendarID, name string, base PhoneBase) error
+	DeletePhoneObject(ctx context.Context, org OrgID, by PhoneWriteAuth, calendarID, name string, base PhoneBase, writer *WriterCheck) error
 	RegisterPhoneWriter(ctx context.Context, org OrgID, by PhoneWriteAuth, publicKey []byte) error
 	PhoneWriterOf(ctx context.Context, sessionID string) (*PhoneWriter, error)
 	PutGuestObject(ctx context.Context, org OrgID, o *CalendarObject, ifMatch string, expectPartsVersion *int64, messages []*OutboxMessage, lim OwnerLimits) (created bool, err error)
@@ -931,7 +937,7 @@ VALUES (?, 1, ?, ?, ?, ?, ?, FALSE)`), cal.ID, targetID, wrappedSeed, wrapperID,
 	return e.keyRoom(ctx, tx, "calendar", cal.ID, "", usesMore, keyRows{})
 }
 
-func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte) error {
+func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID, calendarID string, sealedMetadata []byte, writer *WriterCheck) error {
 	// EE3: a calendar-level part, under the calendar's newest key as every part is (newestKeyOnly).
 	v, ok := contentkey.CalendarMetaVersion(sealedMetadata)
 	if !ok {
@@ -945,7 +951,14 @@ func (e *e2eeStore) UpdateSealedCalendarMetadata(ctx context.Context, org OrgID,
 	if err := e.checkCalendarOrg(ctx, tx, org, calendarID); err != nil {
 		return err
 	}
-	// The row first: a change of the key takes it too, so the version read below is the newest one.
+	// The org before the row, the order of every write.
+	if err := e.store.lockKeyShared(ctx, tx, orgLockKey(org)); err != nil {
+		return err
+	}
+	if err := writer.ask(ctx, e.store, tx, org); err != nil {
+		return err
+	}
+	// The row next: a change of the key takes it too, so the version read below is the newest one.
 	if err := e.store.lockCalendarRow(ctx, tx, calendarID); err != nil {
 		return err
 	}
@@ -1079,7 +1092,7 @@ func (e *e2eeStore) putSealedObject(ctx context.Context, org OrgID, o *CalendarO
 	// Pre-parse KCP2 parts and skeleton once before opening the DB transaction.
 	preValidateV2BestEffort(o)
 	uid := o.UID
-	opts.forceV2, opts.expectOrg = true, org
+	opts.forceV2, opts.expectOrg, opts.writer = true, org, o.Writer
 	return retryObjectWrite(func(exclusiveOrg bool) (bool, error) {
 		o.UID = uid
 		opts.exclusiveOrg = exclusiveOrg
@@ -1087,8 +1100,8 @@ func (e *e2eeStore) putSealedObject(ctx context.Context, org OrgID, o *CalendarO
 	})
 }
 
-func (e *e2eeStore) DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64) error {
-	return e.deleteSealedObject(ctx, org, calendarID, name, ifMatch, putOpts{expectPartsVersion: expectPartsVersion})
+func (e *e2eeStore) DeleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, expectPartsVersion *int64, writer *WriterCheck) error {
+	return e.deleteSealedObject(ctx, org, calendarID, name, ifMatch, putOpts{expectPartsVersion: expectPartsVersion, writer: writer})
 }
 
 func (e *e2eeStore) deleteSealedObject(ctx context.Context, org OrgID, calendarID, name, ifMatch string, opts putOpts) error {
@@ -1492,6 +1505,9 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 	if err := e.store.lockKey(ctx, tx, orgLockKey(org)); err != nil {
 		return err
 	}
+	if err := req.Writer.ask(ctx, e.store, tx, org); err != nil {
+		return err
+	}
 	rec, err := contentkey.DecodeRecord(req.Record)
 	if err != nil {
 		return ErrChainConflict
@@ -1543,6 +1559,20 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 			req.CalendarKey.Version != rec.FieldInt("version") ||
 			!bytes.Equal(req.CalendarKey.PublicKey, rec.Field("public key")) {
 			return ErrChainConflict
+		}
+	}
+	replaces := false
+	if rec.Type == contentkey.TypeChain {
+		reason := string(rec.Field("reason"))
+		replaces = reason == "rotate" || reason == "reset" || reason == "resolve"
+	}
+	if len(req.SealedMetadata) != 0 {
+		v, ok := contentkey.CalendarMetaVersion(req.SealedMetadata)
+		if !ok {
+			return ErrPlaintextRefused
+		}
+		if req.CalendarKey == nil || !replaces || v != req.CalendarKey.Version {
+			return ErrInvalidParts
 		}
 	}
 	if req.GroupKey != nil {
@@ -1605,9 +1635,13 @@ func (e *e2eeStore) AppendChainRecord(ctx context.Context, org OrgID, req Append
 ON CONFLICT (calendar_id, version) DO NOTHING`), req.ScopeID, req.CalendarKey.Version, req.CalendarKey.PublicKey); err != nil {
 			return err
 		}
-		reason := string(rec.Field("reason"))
-		if reason == "rotate" || reason == "reset" || reason == "resolve" {
+		if replaces {
 			if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.ScopeID, org); err != nil {
+				return err
+			}
+		}
+		if len(req.SealedMetadata) != 0 {
+			if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendars SET sealed_metadata = ? WHERE id = ? AND org_id = ?`), req.SealedMetadata, req.ScopeID, org); err != nil {
 				return err
 			}
 		}
@@ -1620,8 +1654,7 @@ ON CONFLICT (calendar_id, version) DO NOTHING`), req.ScopeID, req.CalendarKey.Ve
 ON CONFLICT (group_id, version) DO NOTHING`), req.ScopeID, req.GroupKey.Version, req.GroupKey.PublicKey); err != nil {
 			return err
 		}
-		reason := string(rec.Field("reason"))
-		if reason == "rotate" || reason == "reset" || reason == "resolve" {
+		if replaces {
 			if _, err := tx.ExecContext(ctx, e.q(`UPDATE groups SET rotate_required = FALSE WHERE id = ? AND org_id = ?`), req.ScopeID, org); err != nil {
 				return err
 			}

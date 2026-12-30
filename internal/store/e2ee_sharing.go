@@ -369,6 +369,14 @@ func (e *e2eeStore) markCalendarAccountRevokedTx(ctx context.Context, tx *sql.Tx
 	return nil
 }
 
+// hasKeyTx reports whether userID has an account key, whatever the account's state is now.
+func (e *e2eeStore) hasKeyTx(ctx context.Context, tx *sql.Tx, org OrgID, userID string) (bool, error) {
+	var n int
+	err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(1) FROM users u WHERE u.id = ? AND u.org_id = ?
+  AND EXISTS (SELECT 1 FROM account_chain_records b WHERE b.user_id = u.id AND b.chain = 'bundle')`), userID, org).Scan(&n)
+	return n == 1, err
+}
+
 func (e *e2eeStore) isUserEnrolledAndActiveTx(ctx context.Context, tx *sql.Tx, org OrgID, userID string) (bool, error) {
 	var n int
 	if err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(1) FROM users u
@@ -616,7 +624,13 @@ func (e *e2eeStore) validateAndCommitWrapsTx(ctx context.Context, tx *sql.Tx, or
 		if !granted {
 			return ErrShareRefused
 		}
+		// A new version goes to everybody the signed grants name, also to a member who is switched
+		// off for now: the signer can't know that, and refusing would leave the calendar without
+		// its new key. They are served nothing until they are active again.
 		enrolled, err := e.isUserEnrolledAndActiveTx(ctx, tx, org, w.UserID)
+		if err == nil && !enrolled && isNewVer && w.Version == recVer {
+			enrolled, err = e.hasKeyTx(ctx, tx, org, w.UserID)
+		}
 		if err != nil {
 			return err
 		}
@@ -1162,10 +1176,17 @@ func (e *e2eeStore) queueResetPendingSharesTx(ctx context.Context, tx *sql.Tx, u
 }
 
 func (e *e2eeStore) UserAccountGrants(ctx context.Context, org OrgID, userID string) ([]CalendarAccountGrant, error) {
-	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+	return e.userAccountGrants(ctx, e.store.db, org, userID)
+}
+
+func (e *e2eeStore) userAccountGrants(ctx context.Context, db interface {
+	queryer
+	rowQuerier
+}, org OrgID, userID string) ([]CalendarAccountGrant, error) {
+	if err := e.checkUserOrg(ctx, db, org, userID); err != nil {
 		return nil, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT g.calendar_id, g.user_id, g.role
+	rows, err := db.QueryContext(ctx, e.q(`SELECT g.calendar_id, g.user_id, g.role
 FROM calendar_account_grants g JOIN calendars c ON c.id = g.calendar_id
 WHERE g.user_id = ? AND c.org_id = ? ORDER BY g.calendar_id`), userID, org)
 	if err != nil {

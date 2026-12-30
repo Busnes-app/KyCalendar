@@ -1721,3 +1721,23 @@ func TestSettingsSayWhetherInvitationsAreOpen(t *testing.T) {
 		t.Error("told on a self-hosted server")
 	}
 }
+
+// The page offers to share a calendar only where the server takes new shares.
+func TestSettingsSayWhetherSharingIsOpen(t *testing.T) {
+	w := newGuestWorld(t)
+	for _, c := range []struct {
+		multi, sharing bool
+		sess           e2eeSession
+		want           any
+	}{{true, true, w.alice.sess, true}, {true, false, w.alice.sess, nil}, {false, true, w.alice.sess, nil}, {true, true, e2eeSession{}, nil}} {
+		w.env.cfg.Tenancy.Multi, w.env.cfg.Tenancy.Sharing = c.multi, c.sharing
+		r := e2eeReq(t, w.env.srv, c.sess, "GET", "/api/settings", nil, nil)
+		var out map[string]any
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil || r.Code != http.StatusOK {
+			t.Fatalf("settings: %d %v", r.Code, err)
+		}
+		if out["sharing"] != c.want {
+			t.Errorf("hosted %v, sharing %v: %v", c.multi, c.sharing, out["sharing"])
+		}
+	}
+}
