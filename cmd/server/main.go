@@ -475,6 +475,7 @@ func scheduledJobs(cfg *config.Config, st store.Store, srv *api.Server, client r
 	}
 	if cfg.Tenancy.Multi {
 		jobs = append(jobs, worker.Job{Name: "booking-prune", Every: time.Minute, Run: srv.PruneBookings},
+			worker.Job{Name: "erased", Every: api.OrgsInterval, AtStart: true, Run: srv.SyncErased},
 			worker.Job{Name: "restore-mark", Every: store.RestoreMarkInterval, Run: func(ctx context.Context) {
 				if err := st.RaiseRestoreMark(ctx); err != nil {
 					log.Printf("the restore mark was not raised: %s", store.LogText(err))
