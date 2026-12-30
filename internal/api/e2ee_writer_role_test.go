@@ -54,6 +54,16 @@ func (e midWriteE2EE) AppendChainRecord(ctx context.Context, org store.OrgID, re
 	return e.E2EEStore.AppendChainRecord(ctx, org, req)
 }
 
+func (e midWriteE2EE) PutGuestObject(ctx context.Context, org store.OrgID, o *store.CalendarObject, ifMatch string, version *int64, messages []*store.OutboxMessage, lim store.OwnerLimits) (bool, error) {
+	e.s.run()
+	return e.E2EEStore.PutGuestObject(ctx, org, o, ifMatch, version, messages, lim)
+}
+
+func (e midWriteE2EE) BootstrapGroupGrant(ctx context.Context, org store.OrgID, calID, groupID string, roster, grant []byte, actor string, emptyLocal bool, writer *store.WriterCheck) error {
+	e.s.run()
+	return e.E2EEStore.BootstrapGroupGrant(ctx, org, calID, groupID, roster, grant, actor, emptyLocal, writer)
+}
+
 // Nobody proves who wrote an entry in a shared calendar, so the server alone keeps out whoever may
 // not write: a reader, somebody removed, and an editor whose role changed while their write was on
 // its way.
@@ -231,6 +241,81 @@ func TestHostedWriterRole(t *testing.T) {
 			mid.meanwhile = func() { c.do(t, calID) }
 			if res := bob.postCalPlan(calID, plan); res.StatusCode != c.want {
 				t.Errorf("%d, want %d", res.StatusCode, c.want)
+			}
+		})
+	}
+
+	// An owner who is erased leaves a calendar a group has to a member of it, and what they had under way
+	// is a stranger's. The owner stored at the write decides, also where the old one still has an account.
+	if err := st.Groups().CreateGroup(t.Context(), &store.Group{ID: "grp-heirs", DisplayName: "Heirs", OrgID: env.org}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Org(env.org).AddGroupMember(t.Context(), "grp-heirs", bob.user.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i, what := range []string{"PUT new", "PUT change", "DELETE", "a rename", "a key change",
+		"PUT new", "PUT change", "DELETE", "a rename", "a key change"} {
+		erased := i < 5
+		t.Run(map[bool]string{true: "the owner erased", false: "another owner"}[erased]+" during "+what, func(t *testing.T) {
+			n++
+			calID := fmt.Sprintf("5b0c1d5e-7a35-4c1b-9d53-2f6a1e0c4b%02d", n)
+			carol := env.enrollHosted(isolationUser(t, st, fmt.Sprintf("carol%d", n), "user", env.org))
+			dir := carol.fetchDir(carol, bob)
+			carol.createPersonalCalendar(calID, dir)
+			execSQL(t, cfg, `INSERT INTO calendar_grants (calendar_id, group_id, role, org_id) VALUES ('`+calID+`', 'grp-heirs', 'reader', 'org-a')`)
+			if code := write(t, carol, "PUT", calID, "kept", 1); code != http.StatusCreated {
+				t.Fatal(code)
+			}
+			before := entry(t, calID)
+			named, err := st.Calendars().GetCalendarByID(t.Context(), calID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chain := carol.fetchCalChain(calID, carol.user.ID, nil, nil, dir)
+			plan, err := contentkey.PlanCalendarRotate(contentkey.CalendarChainIn{Dev: carol.dev, CalendarID: calID, Owner: carol.user.ID,
+				Chain: chain, Dir: dir, Pins: carol.pins})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mid.meanwhile = func() {
+				if !erased {
+					execSQL(t, cfg, `UPDATE calendars SET owner_id = 'bob' WHERE id = '`+calID+`'`)
+				} else if err := st.Users().DeleteUser(t.Context(), carol.user.ID); err != nil {
+					t.Error(err)
+				}
+			}
+			var code int
+			switch what {
+			case "PUT new":
+				code = write(t, carol, "PUT", calID, "theirs", 1)
+			case "PUT change":
+				code = write(t, carol, "PUT", calID, "kept", 1)
+			case "DELETE":
+				code = write(t, carol, "DELETE", calID, "kept", 1)
+			case "a rename":
+				path := "/api/e2ee/v1/calendars/" + calID + "/metadata"
+				code = e2eeReq(t, srv, carol.sess, "PUT", path, map[string]any{"sealed_metadata": e2eeTestMeta(t, string(env.org), calID, 1, "Theirs")}, carol.proof("PUT", path)).Code
+			default:
+				code = carol.postCalPlan(calID, plan).StatusCode
+			}
+			if code != http.StatusNotFound {
+				t.Errorf("%d, want 404", code)
+			}
+			if mid.meanwhile != nil {
+				t.Fatal("the write never reached the store")
+			}
+			cal, err := st.Calendars().GetCalendarByID(t.Context(), calID)
+			if err != nil || cal.OwnerID != bob.user.ID {
+				t.Fatalf("the calendar wasn't handed over: %v", err)
+			}
+			if !bytes.Equal(cal.SealedMetadata, named.SealedMetadata) {
+				t.Error("the name changed")
+			}
+			if _, err := st.Calendars().GetObject(t.Context(), calID, "theirs"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("the refused entry: %v", err)
+			}
+			if after := entry(t, calID); after != before {
+				t.Error("the entry changed")
 			}
 		})
 	}

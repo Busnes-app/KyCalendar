@@ -9,6 +9,7 @@ import (
 
 	"github.com/Busnes-app/ky-primitives/hybridsig"
 
+	"github.com/Busnes-app/kycalendar/internal/access"
 	"github.com/Busnes-app/kycalendar/internal/contentkey"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -566,7 +567,11 @@ func (s *Server) handleE2EEBootstrapGroupGrant(w http.ResponseWriter, r *http.Re
 		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Bootstrap grant record refused", "code": "grant_refused"})
 		return
 	}
-	if err := s.store.E2EE().BootstrapGroupGrant(r.Context(), org, cal.ID, groupID, body.RosterRecord, body.GrantRecord, caller.ID, !isAdmin); err != nil {
+	var writer *store.WriterCheck
+	if role.CanWrite() { // else an administrator, whom no grant decides
+		writer = writerCheck(caller, cal, func(_ *store.Calendar, r access.Role) bool { return r.CanWrite() })
+	}
+	if err := s.store.E2EE().BootstrapGroupGrant(r.Context(), org, cal.ID, groupID, body.RosterRecord, body.GrantRecord, caller.ID, !isAdmin, writer); err != nil {
 		s.writeE2EEStoreError(w, err)
 		return
 	}

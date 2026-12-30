@@ -45,14 +45,14 @@ func TestReplaceSubscriptionObjectsDiff(t *testing.T) {
 	}
 
 	first := []*store.CalendarObject{obj("", "a.ics", "a", "A1", 1, i64(2)), obj("", "b.ics", "b", "B1", 1, i64(2)), obj("", "c.ics", "c", "C1", 1, nil)}
-	if err := cs.ReplaceSubscriptionObjects(ctx, c.ID, first, store.OwnerLimits{}, nil); err != nil {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, first, store.OwnerLimits{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	after1, _ := cs.GetCalendarByID(ctx, c.ID)
 
 	// Unchanged feed: no writes, no changes, no seq bump.
 	same := []*store.CalendarObject{obj("", "a.ics", "a", "A1", 1, i64(2)), obj("", "b.ics", "b", "B1", 1, i64(2)), obj("", "c.ics", "c", "C1", 1, nil)}
-	if err := cs.ReplaceSubscriptionObjects(ctx, c.ID, same, store.OwnerLimits{}, nil); err != nil {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, same, store.OwnerLimits{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := cs.GetCalendarByID(ctx, c.ID); again.Seq != after1.Seq {
@@ -61,7 +61,7 @@ func TestReplaceSubscriptionObjectsDiff(t *testing.T) {
 
 	// a unchanged, b moved, c gone, d new: exactly three changes.
 	next := []*store.CalendarObject{obj("", "a.ics", "a", "A1", 1, i64(2)), obj("", "b.ics", "b", "B2", 5, i64(6)), obj("", "d.ics", "d", "D1", 1, i64(2))}
-	if err := cs.ReplaceSubscriptionObjects(ctx, c.ID, next, store.OwnerLimits{}, nil); err != nil {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, next, store.OwnerLimits{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	changes, err := cs.ChangesSince(ctx, c.ID, after1.Seq)
@@ -80,7 +80,7 @@ func TestReplaceSubscriptionObjectsDiff(t *testing.T) {
 	}
 
 	// An empty feed empties the calendar.
-	if err := cs.ReplaceSubscriptionObjects(ctx, c.ID, nil, store.OwnerLimits{}, nil); err != nil {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, nil, store.OwnerLimits{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := names(t, cs, c.ID); len(n) != 0 {
@@ -93,7 +93,7 @@ func TestSubscribedCalendarRefusesEventWrites(t *testing.T) {
 	ctx := context.Background()
 	cs, plain := calStore(t)
 	c := subscribed(t, cs, "cal_sub")
-	if err := cs.ReplaceSubscriptionObjects(ctx, c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "A1", 1, i64(2))}, store.OwnerLimits{}, nil); err != nil {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "A1", 1, i64(2))}, store.OwnerLimits{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cs.PutObject(ctx, obj(c.ID, "new.ics", "n", "N", 1, i64(2)), "", false, store.OwnerLimits{}); !errors.Is(err, store.ErrReadOnly) {
@@ -117,7 +117,7 @@ func TestSubscribedCalendarRefusesEventWrites(t *testing.T) {
 	if _, err := cs.PutObject(ctx, obj(plain.ID, "p.ics", "p", "P", 1, i64(2)), "", false, store.OwnerLimits{}); err != nil {
 		t.Errorf("plain calendar: %v", err)
 	}
-	if err := cs.ReplaceSubscriptionObjects(ctx, plain.ID, nil, store.OwnerLimits{}, nil); !errors.Is(err, store.ErrNotFound) {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", plain.ID, nil, store.OwnerLimits{}, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("replace on a plain calendar: %v, want ErrNotFound", err)
 	}
 }
@@ -146,20 +146,20 @@ func TestSubscriptionLimitsAndQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	two := []*store.CalendarObject{obj("", "a.ics", "a", "A", 1, i64(2)), obj("", "b.ics", "b", "B", 1, i64(2))}
-	if err := cs.ReplaceSubscriptionObjects(ctx, "s1", two, lim, nil); err != nil {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", "s1", two, lim, nil); err != nil {
 		t.Fatalf("2 + 1 within 3: %v", err)
 	}
-	if err := cs.ReplaceSubscriptionObjects(ctx, "s1", two, lim, nil); err != nil {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", "s1", two, lim, nil); err != nil {
 		t.Fatalf("the same 2 again: %v", err)
 	}
 	three := append(two, obj("", "c.ics", "c", "C", 1, i64(2)))
-	if err := cs.ReplaceSubscriptionObjects(ctx, "s1", three, lim, nil); !errors.Is(err, store.ErrQuotaExceeded) {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", "s1", three, lim, nil); !errors.Is(err, store.ErrQuotaExceeded) {
 		t.Fatalf("3 + 1 over 3: %v", err)
 	}
 	if n := names(t, cs, "s1"); len(n) != 2 {
 		t.Fatalf("a refused feed changed the calendar: %v", n)
 	}
-	if err := cs.ReplaceSubscriptionObjects(ctx, "s1", two, store.OwnerLimits{MaxTotalBytes: 2}, nil); !errors.Is(err, store.ErrQuotaExceeded) {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", "s1", two, store.OwnerLimits{MaxTotalBytes: 2}, nil); !errors.Is(err, store.ErrQuotaExceeded) {
 		t.Fatalf("instance byte cap: %v", err)
 	}
 }
@@ -186,7 +186,7 @@ func TestSubscriptionCheckAndCascade(t *testing.T) {
 	if err != nil || got.ETag != `"v2"` || got.RefreshedAt == nil || !got.RefreshedAt.Equal(now) {
 		t.Fatalf("read back %+v %v", got, err)
 	}
-	if err := cs.SetSubscriptionSource(ctx, c.ID, "sealed2", "calendar.google.com"); err != nil {
+	if err := cs.SetSubscriptionSource(ctx, "usr_a", c.ID, "sealed2", "calendar.google.com"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := cs.GetSubscription(ctx, c.ID); got.ETag != "" || got.URLHost != "calendar.google.com" || got.URLSealed != "sealed2" {
@@ -221,7 +221,7 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 	seedUsers(t, st, &store.User{ID: "usr_a", Username: "a", Role: "user", Status: "active", SSOProvider: "kysignon", SSOSubject: "a"})
 	cs := st.Calendars()
 	c := subscribed(t, cs, "cal_stop")
-	if err := cs.ReplaceSubscriptionObjects(ctx, c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "OLD", 1, i64(2))}, store.OwnerLimits{}, nil); err != nil {
+	if err := cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "OLD", 1, i64(2))}, store.OwnerLimits{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	stored := func() (string, store.Subscription) {
@@ -274,10 +274,10 @@ func TestAStopAndASubscriptionWriteWaitForEachOther(t *testing.T) {
 		do  func() error
 	}{
 		"replace": {`SELECT 1 FROM calendars WHERE id = 'cal_stop' FOR UPDATE`, func() error {
-			return cs.ReplaceSubscriptionObjects(ctx, c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "NEW", 1, i64(2))}, store.OwnerLimits{}, nil)
+			return cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "a.ics", "a", "NEW", 1, i64(2))}, store.OwnerLimits{}, nil)
 		}},
 		"link": {`SELECT 1 FROM calendar_subscriptions WHERE calendar_id = 'cal_stop' FOR UPDATE`, func() error {
-			return cs.SetSubscriptionSource(ctx, c.ID, "sealed-new", "new.example")
+			return cs.SetSubscriptionSource(ctx, "usr_a", c.ID, "sealed-new", "new.example")
 		}},
 		"check": {`SELECT 1 FROM calendar_subscriptions WHERE calendar_id = 'cal_stop' FOR UPDATE`, func() error {
 			_, sub := stored()
@@ -353,7 +353,7 @@ func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
 		return store.DirectoryOrder{Revision: updates, Signed: time.Unix(updates, 0)}
 	}
 	replace := func(data string) error {
-		return cs.ReplaceSubscriptionObjects(ctx, c.ID, []*store.CalendarObject{obj("", "a.ics", "a", data, 1, i64(2))}, store.OwnerLimits{}, nil)
+		return cs.ReplaceSubscriptionObjects(ctx, "usr_a", c.ID, []*store.CalendarObject{obj("", "a.ics", "a", data, 1, i64(2))}, store.OwnerLimits{}, nil)
 	}
 	due := func() int {
 		t.Helper()
@@ -401,7 +401,7 @@ func TestSubscriptionsOfAStoppedOwnerWait(t *testing.T) {
 		for what, err := range map[string]error{
 			"replace": replace(k.name),
 			"check":   cs.RecordSubscriptionCheck(ctx, &changed),
-			"link":    cs.SetSubscriptionSource(ctx, c.ID, "sealed-new", "new.example"),
+			"link":    cs.SetSubscriptionSource(ctx, "usr_a", c.ID, "sealed-new", "new.example"),
 		} {
 			if !errors.Is(err, store.ErrOwnerPaused) {
 				t.Errorf("%s: %s: %v, want ErrOwnerPaused", k.name, what, err)

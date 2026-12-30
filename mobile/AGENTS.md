@@ -21,7 +21,9 @@ rules. `internal/clientcore` and the Go client packages own the operations.
   carries at most `clientcore.MaxWorkerKeys` worker keys. Every failure crosses as the one generic
   `errFailed`, except from the calls about kept keys (`Account.Keep`, `Account.Follows`, `OpenKept`,
   `KeptAccount`): those fail with one fixed word of `clientcore.Refusal` (`account`, `new-key`, `shared`,
-  `older`, `failed`), never with anything of the input (`TestKeptFailuresAreFixedWords`).
+  `older`, `failed`), never with anything of the input (`TestKeptFailuresAreFixedWords`). The sealing calls and
+  `Calendar.WriteRefusal` do the same with `shared`, `read-only`, `due`, `not-yours`, `invalid`, `too-large` and `failed`
+  (`TestSealingRefusals`).
 - Secrets and plaintext live in handles (`GeneratedKey`, `KeyHandle`, `Split`, `Account`, `Calendar`,
   `KeptRecords`, `KeptAccount`) whose `Close`
   clears the handle's own buffer. `GeneratedKey.TakeSeed` returns the seed once, and
@@ -31,7 +33,8 @@ rules. `internal/clientcore` and the Go client packages own the operations.
 - `UnlockAccount(served, payload)` opens a member's account read-only, over the browser's own code
   (`clientcore.Unlock`). `Account.OpenCalendar` returns a `Calendar` handle holding the verified
   calendar key; `Calendar.Name` and `Calendar.OpenObject` read with it. A handle never
-  gives a key to Kotlin; only `Account.Keep` does, in its keys record. There is no signing, sealing, enrollment or device-key export here.
+  gives a key to Kotlin; only `Account.Keep` does, in its keys record. There is no enrollment or device-key export here, and the web's signer signs one thing
+  only: `UnlockAccountForWriting`'s registration.
   - The payload also holds the web's signing seeds. `UnlockAccount` zeroes the payload slice it is
     given, on success or failure. gomobile passes Java arrays by reference and commits writes
     back, so the caller's array is zeroed too: pass a copy to keep one.
@@ -48,13 +51,27 @@ rules. `internal/clientcore` and the Go client packages own the operations.
   calendar that got no key.
   - After a restart `OpenKept(served, floor, keys)` opens the account without the payload and zeroes
     `keys` as `UnlockAccount` does its payload. `KeptAccount.OpenCalendar` returns the same `Calendar`
-    handle, for reading only.
+    handle. It reads and seals; to write, the phone also needs its registered key.
   - The app stores the floor before the keys after `Keep`, and `KeptAccount.Floor` before it shows
     anything it opened and after a refused calendar. It passes the stored floor to `Keep`; an unreadable or missing one beside stored
     keys is never treated as "none yet".
+- Writing (`writer.go`; the formats are `contentkey`'s, the rules `clientcore`'s). The phone's own P-256 key never leaves Android
+  Keystore, so what it signs is a `ToSign`: Kotlin signs `Message` and gets what the server takes from `Signed`.
+  - `UnlockAccountForWriting(served, payload, binding, publicKey, nowMillis)` is `UnlockAccount`, and while the payload is there its
+    web signer vouches for the phone's key. No usable key or binding never stops the sign-in: only `Account.WriterRegistration`
+    fails, and the app reads without writing (`TestSignInWithoutAUsableKey`). `binding` is `proof_binding` of the native exchange.
+    The server takes the registration for a minute after `nowMillis`; later it takes a new sign-in.
+  - The sealing calls need the person's own calendar that nobody else ever held and that is no subscription
+    (`Collection.PhoneRefusal`, asked in every call). They answer a `SealedEntry`, or none and no error when the last occurrence went.
+  - An edit takes the entry as served just before, with `late` from `LateParts`, an empty list too: without `late` the call fails.
+    When `LateParts` fails, as it does for a damaged `Before`, the entry isn't edited.
+  - The app makes the name of a new entry with `NewUID` and stores it with the draft before it seals.
+  - `WriteToSign(request, body, nowMillis)` covers the request exactly as sent, and every sending needs a new one.
+  - `internal/api` `TestAndroidLibraryWrites` runs all of it against the server, with the browser reading and writing the same entries.
 - Residual copies that nothing clears (Wave 3 §3.2):
   - the ML-DSA and Ed25519 signing keys `clientcore.Unlock` expands to check that the payload
-    belongs to the account's device, dropped when it returns;
+    belongs to the account's device, dropped when it returns, and once more to vouch for the phone's key;
+  - the editor's fields Kotlin passes to a sealing call, and the strings and iCalendar built from them;
   - the opened object JSON `Calendar.OpenObject` returns, and the strings and parsed iCalendar
     behind it;
   - the X-Wing key each operation derives (`xwing.PrivateKey` keeps a seed copy and the expanded

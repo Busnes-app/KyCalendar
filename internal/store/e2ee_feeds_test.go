@@ -67,18 +67,18 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 		"a calendar-key part": obj(calPart),
 		"another provenance":  obj(under(wk, 1, "client")),
 	} {
-		if err := cs.ReplaceSealedSubscription(ctx, cal.ID, objs, store.OwnerLimits{}, wrap, "m"); !errors.Is(err, store.ErrInvalidParts) {
+		if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, objs, store.OwnerLimits{}, wrap, "m"); !errors.Is(err, store.ErrInvalidParts) {
 			t.Errorf("%s: %v, want ErrInvalidParts", name, err)
 		}
 	}
-	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, store.WorkerWrap{ID: wk.ID, Version: 1}, "m"); !errors.Is(err, store.ErrInvalidParts) {
+	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, store.WorkerWrap{ID: wk.ID, Version: 1}, "m"); !errors.Is(err, store.ErrInvalidParts) {
 		t.Errorf("no wrap: %v", err)
 	}
 	stale := store.WorkerWrap{ID: wk.ID, Version: 2, Wrapped: []byte("wrapped")}
-	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 2, "feed")), store.OwnerLimits{}, stale, "m"); !errors.Is(err, store.ErrRotateRequired) {
+	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(wk, 2, "feed")), store.OwnerLimits{}, stale, "m"); !errors.Is(err, store.ErrRotateRequired) {
 		t.Errorf("a version the calendar doesn't have: %v, want ErrRotateRequired", err)
 	}
-	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, wrap, "m"); err != nil {
+	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, wrap, "m"); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
 	got, err := cs.WorkerWraps(ctx, cal.ID, []string{wk.ID, other.ID})
@@ -87,7 +87,7 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 	}
 	// The next run's key replaces this one in the same write.
 	next := store.WorkerWrap{ID: other.ID, Version: 1, Wrapped: []byte("next")}
-	if err := cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(other, 1, "feed")), store.OwnerLimits{}, next, "m"); err != nil {
+	if err := cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(other, 1, "feed")), store.OwnerLimits{}, next, "m"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := cs.WorkerWraps(ctx, cal.ID, []string{wk.ID, other.ID}); len(got) != 1 || got[other.ID].ID != other.ID {
@@ -107,7 +107,7 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 		}
 		done := make(chan error, 1)
 		go func() {
-			done <- cs.ReplaceSealedSubscription(ctx, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, wrap, "m")
+			done <- cs.ReplaceSealedSubscription(ctx, u.ID, cal.ID, obj(under(wk, 1, "feed")), store.OwnerLimits{}, wrap, "m")
 		}()
 		for waiting, end := 0, time.Now().Add(10*time.Second); waiting == 0; time.Sleep(10 * time.Millisecond) {
 			if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple')`).Scan(&waiting); err != nil || time.Now().After(end) {
@@ -123,7 +123,7 @@ func TestE2EEHostedSubscriptionGuards(t *testing.T) {
 		}
 	}
 	// A calendar with objects can't be attached; detach leaves the calendar.
-	if err := cs.DetachSubscription(ctx, cal.ID); err != nil {
+	if err := cs.DetachSubscription(ctx, u.ID, cal.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := cs.AttachSubscription(ctx, store.DefaultOrg, u.ID, cal.ID, sub(), 10); !errors.Is(err, store.ErrNotFound) {

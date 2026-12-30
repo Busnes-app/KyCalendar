@@ -285,7 +285,7 @@ setup refuses to let upload.
 - Unpair, pairing, pinning a key and exporting a capsule require a sign-in younger than the step-up window (403 `reauth_required`).
 - `restore` runs `ResetAfterRestore` after extraction in one transaction: it deletes sessions, MFA challenges, device pairings and app passwords, the scheduling outbox, the replicas' configuration record and the rate windows, deletes only expired spent CAPTCHA salts and KyPost event IDs (unexpired ones only refuse, so they stay), turns scheduled backups off, writes a new `sync_epoch` (carried in the CalDAV CTag so clients resync), in multi-tenant mode turns every customer org but a tombstone `stale`, with no answer time (`seen_at` 0), and drops the org poll cursor so the next poll re-reads from revision 0, and audits `system.restore_reset`. If the reset fails, restore says not to start the server; `kycalendar restore-reset -to <dir>` is idempotent and finishes it. Both refuse a target containing `?` or `#`, which the SQLite DSN would cut.
 - Password hashes come back as of the backup and are not forced to change; `docs/RESTORE.md` has the operator reset them with the stack down, before `docker compose up -d`: the accounts the old audit log shows rotated after the capsule, or every local account (administrators first) when the old log is gone.
-- The interop gate (spec Testing 6, real-device clients) remains open: an operator step with real devices.
+- The interop gate (spec Testing 6, real-device clients) remains open: an operator step with real devices. It is for self-hosted servers; hosted offers no CalDAV, so it does not hold back scheduling there.
 
 #### Standalone administration contracts
 
