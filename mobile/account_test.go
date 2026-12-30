@@ -251,11 +251,11 @@ func TestAccountCloseDuringReads(t *testing.T) {
 	}
 }
 
-// The account handles are read-only: a new exported method is a deliberate change here.
-func TestAccountHandlesAreReadOnly(t *testing.T) {
+// A new exported method is a deliberate change here. None gives a key out but KeptRecords.TakeKeys.
+func TestHandlesExportWhatTheyShould(t *testing.T) {
 	for v, want := range map[any][]string{
-		&Account{}:     {"Address", "Close", "DefaultCalendarID", "Follows", "Keep", "OpenCalendar", "SafetyNumber"},
-		&Calendar{}:    {"Close", "Name", "OpenObject"},
+		&Account{}:     {"Address", "Close", "DefaultCalendarID", "Follows", "Keep", "OpenCalendar", "SafetyNumber", "WriterRegistration"},
+		&Calendar{}:    {"Close", "Name", "OpenObject", "SealDeleteOccurrence", "SealEditEvent", "SealEditTask", "SealNewEvent", "SealNewTask", "WriteRefusal"},
 		&KeptRecords{}: {"Close", "Floor", "LeftOut", "TakeKeys"},
 		&KeptAccount{}: {"Close", "Floor", "OpenCalendar"},
 	} {

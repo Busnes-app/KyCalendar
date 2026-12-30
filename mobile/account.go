@@ -17,6 +17,7 @@ type Account struct {
 	core *clientcore.UnlockedAccount // nil once closed
 
 	safetyNumber, defaultCalendarID, address string
+	writer                                   *clientcore.WriterRegistration // UnlockAccountForWriting's, nil otherwise
 }
 
 // handles are the calendars opened from one Account or KeptAccount, and the lock that covers it and
@@ -53,6 +54,11 @@ func (h *handles) closeAll() {
 // UnlockAccount returns, whether or not it succeeds, and nothing of it is kept or returned.
 // gomobile passes a Java array by reference, so this zeroes Kotlin's array as well.
 func UnlockAccount(served, payload []byte) (*Account, error) {
+	return unlock(served, payload, func(*clientcore.UnlockedAccount) *clientcore.WriterRegistration { return nil })
+}
+
+// unlock opens the account and lets register use the payload before it is zeroed.
+func unlock(served, payload []byte, register func(*clientcore.UnlockedAccount) *clientcore.WriterRegistration) (*Account, error) {
 	defer clear(payload)
 	return runWithin(clientcore.MaxAccountInput, [][]byte{served, payload}, func() (*Account, error) {
 		core, err := clientcore.Unlock(served, payload)
@@ -61,7 +67,7 @@ func UnlockAccount(served, payload []byte) (*Account, error) {
 		}
 		core.ForKeeping = true
 		a := &Account{core: core, safetyNumber: core.SafetyNumber, defaultCalendarID: core.DefaultCalendarID,
-			address: string(core.Address())}
+			address: string(core.Address()), writer: register(core)}
 		// The backstop for an account Kotlin forgets to Close.
 		runtime.AddCleanup(a, func(c *clientcore.UnlockedAccount) { c.Wipe() }, core)
 		return a, nil
