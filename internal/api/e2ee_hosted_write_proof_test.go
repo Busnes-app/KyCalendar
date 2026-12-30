@@ -3,6 +3,7 @@ package api_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,35 +14,90 @@ import (
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
 
-// On a hosted server a session alone changes no calendar: every sealed route with an unsafe method asks for
-// the proof, but for the four that say why not (hostedProofless), and so do the routes of outside calendars
-// and of a member's booking pages.
-// A new route is covered without being named.
+// withoutDeviceProof are the hosted routes with an unsafe method, or with no method in their pattern, that
+// answer without a device proof, each with what stands in for it. None lets a session alone change a
+// member's calendars, keys or booking pages.
+var withoutDeviceProof = map[string]string{
+	"POST /api/e2ee/v1/accounts/me/enroll":       "makes the first device; takes the sign-in's enrollment capability",
+	"POST /api/e2ee/v1/accounts/me/phone-writer": "carries the phone's own proof",
+	"POST /api/e2ee/v1/outbox/states":            "only reads",
+	"POST /api/e2ee/v1/mail/recipients":          "only reads",
+
+	"/api/auth/pow-challenge":                   "only GET",
+	"/api/auth/me":                              "only GET",
+	"/api/auth/logout":                          "ends the caller's own session",
+	"POST /api/auth/sso/keyring-binding":        "hands the sign-in's sealed keyring to its own session, once",
+	"/api/sso/kysignon/login":                   "starts a sign-in",
+	"/api/sso/kysignon/callback":                "ends a sign-in, with the provider's code",
+	"POST /api/sso/kysignon/native/start":       "starts a sign-in",
+	"POST /api/sso/kysignon/native/exchange":    "ends a sign-in, with the provider's code",
+	"/api/sso/kysignon/sync":                    "signed by the directory",
+	"POST /api/sso/kysignon/backchannel-logout": "signed by the sign-in provider",
+
+	"/api/settings":                         "only reads",
+	"/api/settings/theme":                   "administrator; a server setting",
+	"PUT /api/settings/rate-limit-networks": "administrator; a server setting",
+	"POST /api/admin/signin/test":           "administrator; fixed on a hosted server",
+	"PUT /api/admin/signin":                 "administrator; fixed on a hosted server",
+	"PUT /api/admin/booking":                "administrator; a server setting",
+
+	"POST /api/suite/chat": "opens a chat in KyMessages",
+	"POST /api/presence":   "only reads",
+	"PUT /api/presence/me": "the caller's own status in KyMessages",
+
+	"POST /api/book/{slug}/hold":       "a visitor, who has no account",
+	"POST /api/book/confirm/view":      "a visitor, with the mailed link",
+	"POST /api/book/confirm":           "a visitor, with the mailed link",
+	"POST /api/book/manage":            "a visitor, with the mailed link",
+	"POST /api/book/manage/cancel":     "a visitor, with the mailed link",
+	"POST /api/book/manage/reschedule": "a visitor, with the mailed link",
+	"POST /api/itip/inbound":           "signed by KyPost",
+	"POST /api/itip/respond":           "signed by KyPost",
+	"POST /api/kypost/out-of-office":   "signed by KyPost",
+	"POST /api/kypost/inbox-key":       "signed by KyPost",
+
+	"/api/": "answers 404",
+	"/":     "the page's own files",
+}
+
+// On a hosted server a session alone changes no calendar. This walks every route the server registered:
+// one that takes an unsafe method asks for the device proof, or withoutDeviceProof says why not. So a new
+// write fails here until it asks for the proof or is listed, and so does a listed route that is gone or
+// asks for it after all.
 func TestEveryHostedWriteNeedsADeviceProof(t *testing.T) {
 	w := newP6World(t)
 	calID := api.CalendarIDForTest("every-write")
 	w.createFeedCalendar(w.alice, calID, "Mine", "")
-	proofless := map[string]bool{"POST /api/e2ee/v1/accounts/me/enroll": true, "POST /api/e2ee/v1/accounts/me/phone-writer": true,
-		"POST /api/e2ee/v1/outbox/states": true, "POST /api/e2ee/v1/mail/recipients": true}
-	fill := strings.NewReplacer("{slotId}", "slot-x", "{version}", "1", "{name}", "e1.ics", "{id}", calID)
-	writes := 0
+	fill := strings.NewReplacer("{slotId}", "slot-x", "{version}", "1", "{name}", "e1.ics", "{id}", calID, "{kind}", "pins", "{slug}", "page-x")
+	listed, signed := maps.Clone(withoutDeviceProof), 0
 	for _, pattern := range api.RoutesForTest(w.srv) {
-		method, path, _ := strings.Cut(pattern, " ")
-		outside := strings.HasPrefix(path, "/api/subscriptions") || strings.HasPrefix(path, "/api/calendars/") ||
-			strings.HasPrefix(path, "/api/booking-types")
-		if method == "GET" || !outside && !strings.HasPrefix(path, "/api/e2ee/v1/") {
+		method, path, ok := strings.Cut(pattern, " ")
+		methods := []string{method}
+		if !ok { // the pattern takes every method
+			methods, path = []string{"POST", "PUT", "PATCH", "DELETE"}, pattern
+		}
+		if method == "GET" {
 			continue
 		}
-		path = fill.Replace(strings.ReplaceAll(path, "{kind}", "pins"))
-		rec := e2eeReq(t, w.srv, w.alice.sess, method, path, "{}", nil)
-		if refused := rec.Code == http.StatusForbidden && strings.Contains(rec.Body.String(), "verified_device_required"); refused == proofless[pattern] {
-			t.Errorf("%s without a proof: %d %s", pattern, rec.Code, rec.Body.String())
+		_, open := withoutDeviceProof[pattern]
+		delete(listed, pattern)
+		for _, method := range methods {
+			// A session of its own each time: one of the routes signs out.
+			rec := e2eeReq(t, w.srv, makeE2EESession(t, w.st, w.env.cfg, w.alice.user), method, fill.Replace(path), "{}", nil)
+			asks := rec.Code == http.StatusForbidden && strings.Contains(rec.Body.String(), "verified_device_required")
+			if asks == open {
+				t.Errorf("%s %s without a proof: %d %.200s; listed in withoutDeviceProof: %v", method, path, rec.Code, rec.Body, open)
+			}
 		}
-		delete(proofless, pattern)
-		writes++
+		if !open {
+			signed++
+		}
 	}
-	if len(proofless) != 0 || writes < 26 {
-		t.Errorf("%d writes were tried, not there: %v", writes, proofless)
+	if len(listed) != 0 {
+		t.Errorf("listed, but no such route: %v", listed)
+	}
+	if signed < 22 {
+		t.Errorf("only %d writes ask for the proof", signed)
 	}
 }
 
