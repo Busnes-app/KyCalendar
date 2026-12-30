@@ -40,6 +40,7 @@ func TestWriteProof(t *testing.T) {
 		{contentkey.DeviceRequest{Method: "PUT", Path: calendar + "/metadata"}, "{}"},
 		{contentkey.DeviceRequest{Method: "PUT", Path: calendar + "/objects/a.ics/guests", IfMatch: `"e1"`}, "{}"},
 		{contentkey.DeviceRequest{Method: "DELETE", Path: "/api/e2ee/v1/accounts/me/inbox/inb_1"}, ""},
+		{contentkey.DeviceRequest{Method: "PUT", Path: "/api/e2ee/v1/accounts/me/keyring"}, `{"replaces":"x"}`},
 		{contentkey.DeviceRequest{Method: "POST", Path: "/api/subscriptions"}, `{"calendar_id":"c1","url":"https://feeds.example/a.ics"}`},
 		{contentkey.DeviceRequest{Method: "PATCH", Path: "/api/subscriptions/c1"}, `{"url":"https://feeds.example/b.ics"}`},
 		{contentkey.DeviceRequest{Method: "DELETE", Path: "/api/subscriptions/c1"}, ""},

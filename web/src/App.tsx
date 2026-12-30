@@ -41,6 +41,9 @@ const ExportOnly = __KY_HOSTED_WEB__
 const HostedTasksPage = __KY_HOSTED_WEB__
   ? lazy(() => import('./pages/HostedTasksPage').then(m => ({ default: m.HostedTasksPage })))
   : () => null;
+const StoreKeyAgain = __KY_HOSTED_WEB__
+  ? lazy(() => import('./components/StoreKeyAgain').then(m => ({ default: m.StoreKeyAgain })))
+  : () => null;
 const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
 const TasksPage = lazy(() => import('./pages/TasksPage').then((m) => ({ default: m.TasksPage })));
 // The capture box parses and formats with the calendar's formatter: loaded on first use.
@@ -271,7 +274,7 @@ export const App: React.FC = () => {
 
   if (keyringUser && keyring.state !== 'open') {
     return shown(<CalendarKeyScreen issuer={settings?.keyring_issuer} signOut={handleLogout}
-      checking={keyring.state === 'checking'} exporting={keyringUser.exportOnly === true} ended={keyring.state === 'ended'} unaddressed={keyring.state === 'unaddressed'} />);
+      checking={keyring.state === 'checking'} exporting={keyringUser.exportOnly === true} ended={keyring.state === 'ended'} unaddressed={keyring.state === 'unaddressed'} mismatch={keyring.state === 'mismatch'} />);
   }
 
   // An unlocked hosted member gets the same calendar over sealed collections; Tasks, booking
@@ -305,13 +308,14 @@ export const App: React.FC = () => {
       />
 
       <main className="ky-content">
+        {sealed?.fresh && <Suspense fallback={null}><StoreKeyAgain session={sealed} issuer={settings?.keyring_issuer} /></Suspense>}
         {activeTab === 'calendar' && sealed && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><HostedCalendarPage session={sealed} sidebarSlot={sidebarSlot} invitations={settings?.invitations === true && (settings.invitations_outside !== true || 'outside')} me={user.email ?? ''} mailCell={typeof settings?.mail_cell === 'string' ? settings.mail_cell : undefined} sharing={settings?.sharing === true} /></Suspense>}
         {activeTab === 'calendar' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading calendar…</p>}><CalendarPage scheduling={settings?.scheduling === true} meetings={settings?.meetings === true && apps.some((a) => a.id === 'kymessage')} chat={settings?.meetings === true && apps.some((a) => a.id === 'kymessage-chat')} status={settings?.meetings === true} me={user.email ?? ''} drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
         {activeTab === 'tasks' && sealed && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><HostedTasksPage session={sealed} sidebarSlot={sidebarSlot} /></Suspense>}
         {activeTab === 'tasks' && !__KY_HOSTED_WEB__ && <Suspense fallback={<p className="app-loading">Loading tasks…</p>}><TasksPage drive={driveOrigin(apps)} sidebarSlot={sidebarSlot} /></Suspense>}
         {capturing && !__KY_HOSTED_WEB__ && <Suspense fallback={null}><CaptureBox onClose={() => setCapturing(false)} /></Suspense>}
         {activeTab.startsWith('settings/') && (
-          <PersonalSettings section={activeTab.slice('settings/'.length)} user={user} onPasswordChanged={passwordChanged} hosted={!!sealed} session={sealed ?? undefined} />
+          <PersonalSettings section={activeTab.slice('settings/'.length)} user={user} onPasswordChanged={passwordChanged} hosted={!!sealed} session={sealed ?? undefined} issuer={settings?.keyring_issuer} />
         )}
         {activeTab === 'dashboard' && <Dashboard settings={settings} user={user} onNavigate={go} />}
         {activeTab === 'people' && <People me={user.id} />}

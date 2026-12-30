@@ -12,7 +12,7 @@ import (
 )
 
 // writePaths are the hosted writes the page may have signed: a sealed object's PUT or DELETE, the PUT of
-// one with guests, a calendar's sealed name, the DELETE of a message in the inbox, and what is done with an
+// one with guests, a calendar's sealed name, the DELETE of a message in the inbox, the account's keyring copy, and what is done with an
 // outside calendar: subscribe, change its link, refresh and unsubscribe. Path is the decoded request path the server verifies.
 var (
 	objectPath       = regexp.MustCompile(`^/api/e2ee/v1/calendars/[^/?#]+/objects/[^/?#]+$`)
@@ -43,6 +43,7 @@ func writeProof(in [][]byte) (any, error) {
 	case (req.Method == "PUT" || req.Method == "DELETE") && objectPath.MatchString(req.Path):
 	case req.Method == "PUT" && (metadataPath.MatchString(req.Path) || guestsPath.MatchString(req.Path)):
 	case req.Method == "DELETE" && inboxPath.MatchString(req.Path):
+	case req.Method == "PUT" && req.Path == "/api/e2ee/v1/accounts/me/keyring":
 	case req.Method == "POST" && (req.Path == "/api/subscriptions" || refreshPath.MatchString(req.Path)):
 	case (req.Method == "PATCH" || req.Method == "DELETE") && subscriptionPath.MatchString(req.Path):
 	default:

@@ -11,6 +11,10 @@ const ExportCalendars = __KY_HOSTED_WEB__
   ? lazy(() => import('./ExportCalendars').then((m) => ({ default: m.ExportCalendars })))
   : () => null;
 
+const NewKey = __KY_HOSTED_WEB__
+  ? lazy(() => import('../components/StoreKeyAgain').then((m) => ({ default: m.NewKey })))
+  : () => null;
+
 const SECTIONS = [
   { id: 'account', label: 'Account' },
   { id: 'booking', label: 'Booking pages', everyday: true },
@@ -26,8 +30,8 @@ export const settingsSections = (user: any, hosted = false) => SECTIONS.filter((
 const ROLE: Record<string, string> = { admin: 'Administrator' };
 
 /** Settings: the page head, one tab per section, then the open section. */
-export function PersonalSettings({ section, user, onPasswordChanged, hosted = false, session }: {
-  section: string; user: any; onPasswordChanged: () => void; hosted?: boolean; session?: CalendarSession;
+export function PersonalSettings({ section, user, onPasswordChanged, hosted = false, session, issuer }: {
+  section: string; user: any; onPasswordChanged: () => void; hosted?: boolean; session?: CalendarSession; issuer?: string;
 }) {
   const safetyNumber = session?.identity?.safetyNumber;
   const sections = settingsSections(user, hosted);
@@ -76,6 +80,7 @@ export function PersonalSettings({ section, user, onPasswordChanged, hosted = fa
                 <p className="field-hint">{WRITER_TEXT}</p>
               </div>
             )}
+            {session && <Suspense fallback={null}><NewKey issuer={issuer} /></Suspense>}
             {local && (
               <div className="card">
                 <h2 className="section-title">Change password</h2>

@@ -13,6 +13,7 @@ import (
 // single-tenant-only routes are absent and never registered on the hosted mux.
 var hostedRouteAllowlist = map[string]bool{
 	enrollWebPattern:                                         true,
+	keyringCopyPattern:                                       true,
 	"GET /healthz":                                           true,
 	"GET /livez":                                             true,
 	"GET /readyz":                                            true,

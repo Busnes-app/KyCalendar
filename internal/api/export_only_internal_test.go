@@ -26,21 +26,23 @@ import (
 
 // exportWorld is a hosted server with org-a's member alice.
 type exportWorld struct {
-	t         *testing.T
-	s         *Server
-	idp       *signingIdP
-	pk        string // the key the last sign-in was started with
-	noMailbox bool   // the token names no mailbox address yet
+	t   *testing.T
+	s   *Server
+	idp *signingIdP
+	pk  string // the key the last sign-in was started with
+	// home is the organisation of who signs in next.
+	home      string
+	noMailbox bool // the token names no mailbox address yet
 }
 
 func newExportWorld(t *testing.T) *exportWorld {
-	base, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-staff": "active"})
+	base, idp := multiTenantSignIn(t, "org-staff", map[string]string{"org-a": "active", "org-b": "active", "org-staff": "active"})
 	cfg := *base.config
 	cfg.Tenancy.Multi, cfg.Tenancy.StaffOrg = true, "org-staff"
 	s := NewServer(&cfg, base.store)
 	t.Cleanup(s.Close)
 	s.signin.Store(sso.NewProvider(sso.KindKyIdentity, "KyIdentity", idp.URL, "kycalendar", "", idp.Client()))
-	return &exportWorld{t: t, s: s, idp: idp}
+	return &exportWorld{t: t, s: s, idp: idp, home: "org-a"}
 }
 
 func (w *exportWorld) org(set string) {
@@ -81,8 +83,8 @@ func (w *exportWorld) signInAs(sub string, exportOnly, stepUp bool) (*httptest.R
 		w.t.Fatal(err)
 	}
 	w.idp.sub, w.idp.nonce, w.idp.roles = sub, target.Query().Get("nonce"), nil
-	w.idp.extra = map[string]any{"aud": "kycalendar", "email": sub + "@private.test", "mailbox_address": sub + "@example.test", "auth_time": time.Now().Unix(), "org_id": "org-a",
-		"keyring_handoff": map[string]any{"org_id": "org-a", "delivered": true, "key_version": 1}}
+	w.idp.extra = map[string]any{"aud": "kycalendar", "email": sub + "@private.test", "mailbox_address": sub + "@example.test", "auth_time": time.Now().Unix(), "org_id": w.home,
+		"keyring_handoff": map[string]any{"org_id": w.home, "delivered": true, "key_version": 1}}
 	if w.noMailbox {
 		delete(w.idp.extra, "mailbox_address")
 	}

@@ -1,11 +1,11 @@
 // Create real signed enrollment records with the same Wasm binary the browser loads.
 // The route fixtures below stand in for storage and KyIdentity's session response.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { sealEnvelope } from '../src/ky-ui/keyring.js';
+import { handoffTranscript, sealEnvelope } from '../src/ky-ui/keyring.js';
 
 const issuer = 'https://id.calendar.test';
 const scope = { Org: 'tenant', Account: 'member', Subject: 'subject', Email: 'member@example.test',
@@ -84,6 +84,16 @@ async function sharedByAnn(wasm, key, member, { role, events = [] }) {
     chain: [c.create, share.record], grants: [grant.record], wrap_record: wrap.wrap_record, wrapped_seed: wrap.wrapped_seed } };
 }
 
+/** The fragment KyIdentity sends a page back with: the account's key, sealed for the page's one-time public key. */
+function handoffFragment(binding, { key, version }) {
+  const coordinates = { kh_kv: 1, kh_rv: version };
+  const { info, aad } = handoffTranscript(binding, coordinates);
+  const input = JSON.stringify({ public: Buffer.from(binding.keyring_pk, 'base64url').toString('base64'),
+    info: Buffer.from(info).toString('base64'), aad: Buffer.from(aad).toString('base64'), secret: Buffer.from(key).toString('base64') });
+  const kh = execFileSync('go', ['run', './e2e/sealhandoff'], { cwd: new URL('../../', import.meta.url), input, encoding: 'utf8' });
+  return '#' + new URLSearchParams({ kh, kh_pk: 'xwing:1', ...coordinates });
+}
+
 /** contentkey.Record.Hash. */
 const recordHash = (record) => {
   const label = Buffer.from('kycalendar/e2ee/v2/hash'), size = Buffer.alloc(4);
@@ -112,6 +122,8 @@ const exportOnlyReads = /^\/api\/(settings|auth\/(me|session)|e2ee\/v1\/(calenda
 // other up, and one's messages arrive in another's inbox. With `town.outside` guests by mail are on. With
 // `town.sharing` sharing is open, and what one shares the others are served; `town.leaks` is a server that goes on
 // serving a calendar to somebody it is no longer shared with.
+// Every browser can sign in again and gets the key KyIdentity has: `session.newKey()` replaces that one.
+// `session.join` opens the same account in another browser, with the first key in it or none.
 // `exportOnly` is the sign-in of an organisation not paid for, or with `leaving` due for deletion: only its reads are answered.
 export async function enrolledBrowserAccount(context, setupPage, { events = [], shared, as: who = scope, town, exportOnly = false, leaving = false } = {}) {
   const rawKey = crypto.getRandomValues(new Uint8Array(32));
@@ -126,16 +138,19 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     ['tasks', { create: batch.tasks.create, wrap_record: batch.tasks.wrap_record, wrapped_seed: batch.tasks.wrapped_seed, metadata: batch.tasks.metadata, component: 'VTODO' }],
   ]);
 
-  // Seed the fixture origin once. Opens and wipes after this point use the production app.
-  await setupPage.route('**/fixture-setup', route => route.fulfill({ contentType: 'text/html', body: '<title>Setup</title>' }));
-  await setupPage.goto('/fixture-setup');
-  const helper = await readFile(new URL('../src/ky-ui/keyring.js', import.meta.url), 'utf8');
-  await setupPage.route('**/fixture-keyring.js', route => route.fulfill({ contentType: 'text/javascript', body: helper }));
-  await setupPage.evaluate(async ({ bytes, scope }) => {
-    const { openKeyringStore } = await import('/fixture-keyring.js');
-    const kek = await crypto.subtle.importKey('raw', Uint8Array.from(bytes), 'HKDF', false, ['deriveKey']);
-    await openKeyringStore('calendar').putKek({ kek, scope, key_version: 1, keyring_version: 'fixture' });
-  }, { bytes: [...rawKey], scope: [issuer, who.Org, who.Subject, 'kycalendar'] });
+  // Seed the fixture origin once in each browser. Opens and wipes after this point use the production app.
+  const seedKey = async setupPage => {
+    await setupPage.route('**/fixture-setup', route => route.fulfill({ contentType: 'text/html', body: '<title>Setup</title>' }));
+    await setupPage.goto('/fixture-setup');
+    const helper = await readFile(new URL('../src/ky-ui/keyring.js', import.meta.url), 'utf8');
+    await setupPage.route('**/fixture-keyring.js', route => route.fulfill({ contentType: 'text/javascript', body: helper }));
+    await setupPage.evaluate(async ({ bytes, scope }) => {
+      const { openKeyringStore } = await import('/fixture-keyring.js');
+      const kek = await crypto.subtle.importKey('raw', Uint8Array.from(bytes), 'HKDF', false, ['deriveKey']);
+      await openKeyringStore('calendar').putKek({ kek, scope, key_version: 1, keyring_version: 'fixture' });
+    }, { bytes: [...rawKey], scope: [issuer, who.Org, who.Subject, 'kycalendar'] });
+  };
+  await seedKey(setupPage);
 
   const identity = unlock(wasm, who, enrolled);
   if (!/^\d{5}( \d{5}){5}$/.test(identity.safetyNumber) || identity.defaultCalendarID !== 'personal') throw new Error('Invalid identity safety number.');
@@ -306,72 +321,112 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
     }
   }
 
-  await context.route('**/api/**', route => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname;
-    // The organisation stopped after this browser signed in: the server keeps the session and refuses it.
-    if (session.stopped && path !== '/api/settings') return route.fulfill({ status: 403, json: { error: 'Your organisation is not active on this service', code: 'org_not_active' } });
-    if (path === '/api/auth/logout') return route.fulfill({ json: {} });
-    // The server was updated while this page was open: it takes nothing the page signs.
-    if (session.updated && request.headers()['x-ky-device-proof']) {
-      session.refused.push(request.method() + ' ' + path);
-      return route.fulfill({ status: 401, json: { error: 'Calendar was updated. Reload the page', code: 'reload_required' } });
+  let keyring = { key: rawKey, version: randomUUID() };
+  session.newKey = () => { keyring = { key: crypto.getRandomValues(new Uint8Array(32)), version: randomUUID() }; };
+  // One browser. `confirmed`: its sign-in is fresh enough for a step-up. A test sets `outage` for one failed PUT.
+  async function serve(context) {
+    const browser = { confirmed: false, outage: false };
+    let binding;
+    await context.route(issuer + '/authorize?*', route => route.fulfill({ status: 302,
+      headers: { location: new URL('/', binding.redirect_uri) + handoffFragment(binding, keyring) } }));
+    function signIn(route, request, path) {
+      if (path === '/api/sso/kysignon/login') {
+        const { keyring_pk } = request.postDataJSON();
+        binding = { issuer, org_id: who.Org, user_id: who.Subject, client_id: 'kycalendar', code: randomUUID(), nonce: randomUUID(), keyring_pk,
+          redirect_uri: new URL(request.url()).origin + '/api/sso/kysignon/callback', handoff_expected: true, delivered: true };
+        return route.fulfill({ json: { authorizeUrl: issuer + '/authorize?keyring_pk=' + keyring_pk } });
+      }
+      const claimed = binding;
+      binding = undefined;
+      browser.confirmed = !!claimed;
+      return route.fulfill(claimed ? { json: claimed } : { status: 404, json: {} });
     }
-    if (exportOnly && (request.method() !== 'GET' || !exportOnlyReads.test(path))) {
-      session.refused.push(request.method() + ' ' + path);
-      return route.fulfill({ status: 403, json: { error: 'This sign-in can only export your calendars', code: 'export_only' } });
+    // The sealed copy of the account's seeds, replaced only by whoever has seen the one stored now.
+    function storeCopy(route, request) {
+      session.writes.push({ method: 'PUT', path: request.url(), body: request.postData(), headers: request.headers() });
+      if (browser.outage) { browser.outage = false; return route.fulfill({ status: 503, json: {} }); }
+      if (!browser.confirmed) return route.fulfill({ status: 403, json: { code: 'reauth_required' } });
+      const { replaces, wrapped } = request.postDataJSON();
+      const [slot] = responses.get(account + '/slots').slots;
+      if (replaces !== createHash('sha256').update(Buffer.from(slot.wrapped, 'base64')).digest('base64')) return route.fulfill({ status: 409, json: { code: 'keyring_changed' } });
+      slot.wrapped = wrapped;
+      return route.fulfill({ status: 204, body: '' });
     }
-    if (path === '/api/auth/session' && session.revoked) return route.fulfill({ status: 401, json: { code: 'session_revoked' } });
-    if (path === '/api/e2ee/v1/calendars' && request.method() === 'POST') {
-      const body = request.postDataJSON();
-      session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });
-      if (collections.has(body.id)) return route.fulfill({ status: 409, json: {} });
-      collections.set(body.id, { create: body.chain_record, wrap_record: body.wrap_record, wrapped_seed: body.wrapped_seed,
-        metadata: body.sealed_metadata, component: body.components[0] });
-      objects.set(body.id, new Map());
-      return route.fulfill({ status: 201, json: { id: body.id } });
-    }
-    if (path === account + '/inbox') return route.fulfill({ json: { items: inbox } });
-    if (path.startsWith(account + '/inbox/')) {
-      if (!request.headers()['x-ky-device-proof']) return route.fulfill({ status: 403, json: { code: 'verified_device_required' } });
-      const i = inbox.findIndex(m => m.id === decodeURIComponent(path.slice(account.length + '/inbox/'.length)));
-      if (i >= 0) inbox.splice(i, 1);
-      return route.fulfill(i < 0 ? { status: 404, json: {} } : { status: 204, body: '' });
-    }
-    // What Krotri Mail says of an address nobody in this organisation has: `town.outside` maps it to a class.
-    if (town?.outside && path === '/api/e2ee/v1/mail/recipients') {
-      return route.fulfill({ json: { recipients: request.postDataJSON().recipients.map(address => ({ address, class: town.outside.get(address) ?? 'outside' })), left: 20 } });
-    }
-    if (path === '/api/e2ee/v1/outbox/states') {
-      return route.fulfill({ json: { states: request.postDataJSON().message_ids.filter(id => states.has(id)).map(id => ({ message_id: id, ...states.get(id) })) } });
-    }
-    const chain = town && /^\/api\/e2ee\/v1\/accounts\/([^/]+)\/chains\/(bundle|device)$/.exec(path);
-    const other = chain && [...town.people.values()].find(p => p.id === decodeURIComponent(chain[1]));
-    if (other) return route.fulfill({ json: { records: [{ seq: 1, record: other[chain[2]] }] } });
-    if (town && path === '/api/e2ee/v1/accounts/lookup') {
-      const found = town.people.get(new URL(request.url()).searchParams.get('email'));
-      return route.fulfill(found ? { json: { user_id: found.id } } : { status: 404, json: {} });
-    }
-    if (path === '/api/e2ee/v1/accounts/lookup') {
-      return theirs && new URL(request.url()).searchParams.get('email') === ann.Email ? route.fulfill({ json: { user_id: ann.Account } }) : route.fulfill({ status: 404, json: {} });
-    }
-    if (path === '/api/e2ee/v1/calendars') return route.fulfill({ json: calendars() });
-    if (path === '/api/calendars' || path.startsWith('/api/subscriptions') || /^\/api\/calendars\/[^/]+\/refresh$/.test(path)) {
-      return subscription(route, request, path);
-    }
-    if (path === account + '/chains/pins' && request.method() === 'POST') {
-      const { records } = responses.get(path);
-      // As the server does: a record names the one before it, or another page of this account was first.
-      if (!Buffer.from(request.postDataJSON().record, 'base64').includes(recordHash(records.at(-1).record))) return route.fulfill({ status: 409, json: {} });
-      session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });
-      records.push({ seq: records.length + 1, ...request.postDataJSON() });
-      return route.fulfill({ status: 201, json: {} });
-    }
-    if (path === account + '/wraps') return route.fulfill({ json: wraps() });
-    const m = /^\/api\/e2ee\/v1\/calendars\/([^/]+)(\/.*)$/.exec(path);
-    if (m) return collection(route, request, decodeURIComponent(m[1]), m[2]);
-    if (responses.has(path)) return route.fulfill({ json: responses.get(path) });
-    return route.fulfill({ status: 404, json: {} });
-  });
+    await context.route('**/api/**', route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      // The organisation stopped after this browser signed in: the server keeps the session and refuses it.
+      if (session.stopped && path !== '/api/settings') return route.fulfill({ status: 403, json: { error: 'Your organisation is not active on this service', code: 'org_not_active' } });
+      if (path === '/api/auth/logout') return route.fulfill({ json: {} });
+      // The server was updated while this page was open: it takes nothing the page signs.
+      if (session.updated && request.headers()['x-ky-device-proof']) {
+        session.refused.push(request.method() + ' ' + path);
+        return route.fulfill({ status: 401, json: { error: 'Calendar was updated. Reload the page', code: 'reload_required' } });
+      }
+      if (exportOnly && (request.method() !== 'GET' || !exportOnlyReads.test(path))) {
+        session.refused.push(request.method() + ' ' + path);
+        return route.fulfill({ status: 403, json: { error: 'This sign-in can only export your calendars', code: 'export_only' } });
+      }
+      if (path === '/api/sso/kysignon/login' || path === '/api/auth/sso/keyring-binding') return signIn(route, request, path);
+      if (path === account + '/keyring') return storeCopy(route, request);
+      if (path === '/api/auth/session' && session.revoked) return route.fulfill({ status: 401, json: { code: 'session_revoked' } });
+      if (path === '/api/e2ee/v1/calendars' && request.method() === 'POST') {
+        const body = request.postDataJSON();
+        session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });
+        if (collections.has(body.id)) return route.fulfill({ status: 409, json: {} });
+        collections.set(body.id, { create: body.chain_record, wrap_record: body.wrap_record, wrapped_seed: body.wrapped_seed,
+          metadata: body.sealed_metadata, component: body.components[0] });
+        objects.set(body.id, new Map());
+        return route.fulfill({ status: 201, json: { id: body.id } });
+      }
+      if (path === account + '/inbox') return route.fulfill({ json: { items: inbox } });
+      if (path.startsWith(account + '/inbox/')) {
+        if (!request.headers()['x-ky-device-proof']) return route.fulfill({ status: 403, json: { code: 'verified_device_required' } });
+        const i = inbox.findIndex(m => m.id === decodeURIComponent(path.slice(account.length + '/inbox/'.length)));
+        if (i >= 0) inbox.splice(i, 1);
+        return route.fulfill(i < 0 ? { status: 404, json: {} } : { status: 204, body: '' });
+      }
+      // What Krotri Mail says of an address nobody in this organisation has: `town.outside` maps it to a class.
+      if (town?.outside && path === '/api/e2ee/v1/mail/recipients') {
+        return route.fulfill({ json: { recipients: request.postDataJSON().recipients.map(address => ({ address, class: town.outside.get(address) ?? 'outside' })), left: 20 } });
+      }
+      if (path === '/api/e2ee/v1/outbox/states') {
+        return route.fulfill({ json: { states: request.postDataJSON().message_ids.filter(id => states.has(id)).map(id => ({ message_id: id, ...states.get(id) })) } });
+      }
+      const chain = town && /^\/api\/e2ee\/v1\/accounts\/([^/]+)\/chains\/(bundle|device)$/.exec(path);
+      const other = chain && [...town.people.values()].find(p => p.id === decodeURIComponent(chain[1]));
+      if (other) return route.fulfill({ json: { records: [{ seq: 1, record: other[chain[2]] }] } });
+      if (town && path === '/api/e2ee/v1/accounts/lookup') {
+        const found = town.people.get(new URL(request.url()).searchParams.get('email'));
+        return route.fulfill(found ? { json: { user_id: found.id } } : { status: 404, json: {} });
+      }
+      if (path === '/api/e2ee/v1/accounts/lookup') {
+        return theirs && new URL(request.url()).searchParams.get('email') === ann.Email ? route.fulfill({ json: { user_id: ann.Account } }) : route.fulfill({ status: 404, json: {} });
+      }
+      if (path === '/api/e2ee/v1/calendars') return route.fulfill({ json: calendars() });
+      if (path === '/api/calendars' || path.startsWith('/api/subscriptions') || /^\/api\/calendars\/[^/]+\/refresh$/.test(path)) {
+        return subscription(route, request, path);
+      }
+      if (path === account + '/chains/pins' && request.method() === 'POST') {
+        const { records } = responses.get(path);
+        // As the server does: a record names the one before it, or another page of this account was first.
+        if (!Buffer.from(request.postDataJSON().record, 'base64').includes(recordHash(records.at(-1).record))) return route.fulfill({ status: 409, json: {} });
+        session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });
+        records.push({ seq: records.length + 1, ...request.postDataJSON() });
+        return route.fulfill({ status: 201, json: {} });
+      }
+      if (path === account + '/wraps') return route.fulfill({ json: wraps() });
+      const m = /^\/api\/e2ee\/v1\/calendars\/([^/]+)(\/.*)$/.exec(path);
+      if (m) return collection(route, request, decodeURIComponent(m[1]), m[2]);
+      if (responses.has(path)) return route.fulfill({ json: responses.get(path) });
+      return route.fulfill({ status: 404, json: {} });
+    });
+    return browser;
+  }
+  session.browser = await serve(context);
+  session.join = async (context, page, { withKey = false } = {}) => {
+    if (withKey) await seedKey(page);
+    return serve(context);
+  };
   return session;
 }

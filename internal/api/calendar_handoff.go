@@ -115,3 +115,48 @@ func (s *Server) handleEnrollWebAccount(w http.ResponseWriter, r *http.Request) 
 	}
 	s.writeJSON(w, http.StatusCreated, map[string]string{"status": "enrolled"})
 }
+
+const keyringCopyPattern = "PUT /api/e2ee/v1/accounts/me/keyring"
+
+// handleReplaceKeyringCopy stores the account's seeds sealed under the keyring key of a new sign-in, for a
+// browser that still opens the copy here with the key before it. The proof covers which copy it replaces and
+// with what, and the web device's signing key is in that copy: a session alone can't replace it.
+func (s *Server) handleReplaceKeyringCopy(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	device := proofDevice(r.Context())
+	if !hasSessionCookie(r) || r.Header.Get("Authorization") != "" || device.kind != contentkey.ClientWebKeyring {
+		s.writeError(w, http.StatusForbidden, "Browser session required")
+		return
+	}
+	const what = "store your key again"
+	if !s.requireStepUp(w, r, what) {
+		return
+	}
+	var request struct {
+		Replaces []byte `json:"replaces"` // SHA-256 of the copy this one was made from
+		Wrapped  []byte `json:"wrapped"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, e2eeMaxBody))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || len(request.Replaces) != sha256.Size {
+		s.writeError(w, http.StatusBadRequest, "Invalid keyring copy")
+		return
+	}
+	user := sessionUser(r.Context())
+	err := s.store.E2EE().ReplaceKeyringCopy(r.Context(), store.OrgOf(user), store.KeyringCopy{
+		UserID: user.ID, SessionID: sessionOf(r.Context()).TokenHash, SignerDevice: device.id,
+		SignedInSince: time.Now().Add(-stepUpWindow), Replaces: [sha256.Size]byte(request.Replaces), Wrapped: request.Wrapped,
+	})
+	switch {
+	case errors.Is(err, store.ErrSignInAgain):
+		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Sign in again to " + what, "code": "reauth_required"})
+	case errors.Is(err, store.ErrKeyringMoved):
+		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "Your key was stored again meanwhile", "code": "keyring_changed"})
+	case err != nil:
+		s.writeE2EEStoreError(w, err)
+	default:
+		_ = s.store.Audit().LogAudit(r.Context(), &store.AuditRecord{UserID: user.ID, Action: "e2ee.keyring_stored_again",
+			Resource: user.ID, IPAddress: s.hashIP(r), CreatedAt: time.Now().UTC()})
+		w.WriteHeader(http.StatusNoContent)
+	}
+}

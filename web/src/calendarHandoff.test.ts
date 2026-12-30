@@ -129,11 +129,13 @@ it.each([{ delivered: true, enrollment_cap_sealed: undefined }, { delivered: fal
   expect(await f.store.getSeed(f.binding.keyring_pk)).toBeUndefined();
 });
 
-it.each([true, false])('keeps the opened key in the browser only when told to (keepKey=%s)', async keepKey => {
+it('leaves the key this browser keeps alone', async () => {
   const f = fixture();
+  vi.mocked(f.store.getKek).mockResolvedValue({ keyring_version: 'old' } as never);
   const useKey = vi.fn();
-  await withCalendarHandoff(f.session, f.binding, f.fragment, f.adapter, f.store, useKey, keepKey);
+  await withCalendarHandoff(f.session, f.binding, f.fragment, f.adapter, f.store, useKey);
   expect(useKey).toHaveBeenCalledOnce();
-  expect(f.store.putKek).toHaveBeenCalledTimes(keepKey ? 1 : 0);
+  expect(f.store.putKek).not.toHaveBeenCalled();
+  expect(f.store.deleteKek).not.toHaveBeenCalled();
   expect(await f.store.getSeed('pk')).toBeUndefined();
 });
