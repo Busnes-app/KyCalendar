@@ -29,8 +29,11 @@ func (s *Server) healthHandler() http.Handler {
 }
 
 // backupHealth is degraded while the schedule is on and its last run failed. A schedule that
-// is off reports ok: nothing was promised.
+// is off reports ok: nothing was promised. Nor is anything on a multi-tenant server, whatever is stored.
 func (s *Server) backupHealth(ctx context.Context) error {
+	if s.hosted() {
+		return nil
+	}
 	if _, on, err := recoveryclient.NextRun(s.config.Backup.DepositInterval, backup.Settings(ctx, s.store.Settings())); err != nil || !on {
 		return err
 	}

@@ -43,6 +43,9 @@ const DatabaseMember = "data/kycalendar.db"
 // sealed capsule (the encryption key, the pinned recovery public key). Nothing that returns
 // from here may leave the process except through a Sealer.
 func Collect(ctx context.Context, cfg *config.Config, st store.Store, appVersion string) (recoveryclient.Payload, error) {
+	if err := Refused(ctx, cfg, st); err != nil {
+		return recoveryclient.Payload{}, err
+	}
 	var dbBytes []byte
 	var counts calendarCounts
 	var err error
