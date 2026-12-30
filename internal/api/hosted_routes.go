@@ -92,6 +92,7 @@ var hostedRouteAllowlist = map[string]bool{
 	"GET /api/e2ee/v1/accounts/{userId}/chains/{kind}":       true,
 	"POST /api/e2ee/v1/accounts/me/chains/{kind}":            true,
 	"POST /api/e2ee/v1/accounts/me/reset":                    true,
+	phoneWriterPattern:                                       true,
 	"GET /api/e2ee/v1/accounts/me/slots":                     true,
 	"PUT /api/e2ee/v1/accounts/me/slots/{slotId}":            true,
 	"GET /api/e2ee/v1/accounts/me/previous-keys":             true,

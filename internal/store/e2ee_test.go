@@ -711,21 +711,21 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 	ctx := context.Background()
 
 	// Update sealed calendar metadata (empty, plaintext and an unknown key version refused, EE3).
-	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, nil); !errors.Is(err, store.ErrPlaintextRefused) {
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, nil, nil); !errors.Is(err, store.ErrPlaintextRefused) {
 		t.Fatalf("empty sealed metadata: got %v, want ErrPlaintextRefused", err)
 	}
-	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, []byte("new-sealed-meta")); !errors.Is(err, store.ErrPlaintextRefused) {
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, []byte("new-sealed-meta"), nil); !errors.Is(err, store.ErrPlaintextRefused) {
 		t.Fatalf("plaintext sealed metadata: got %v, want ErrPlaintextRefused", err)
 	}
 	v2, err := contentkey.CalendarKeyFromSeed(cal.ID, 2, bytes.Repeat([]byte{0x31}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta, _ := v2.SealCalendarMeta(string(store.DefaultOrg), "n", ""); !errors.Is(st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, meta), store.ErrInvalidParts) {
+	if meta, _ := v2.SealCalendarMeta(string(store.DefaultOrg), "n", ""); !errors.Is(st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, meta, nil), store.ErrInvalidParts) {
 		t.Fatal("metadata under a version the calendar lacks was stored")
 	}
 	newMeta := testMeta(t, cal.ID)
-	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, newMeta); err != nil {
+	if err := st.E2EE().UpdateSealedCalendarMetadata(ctx, store.DefaultOrg, cal.ID, newMeta, nil); err != nil {
 		t.Fatalf("UpdateSealedCalendarMetadata: %v", err)
 	}
 	gotCal, err := st.Calendars().GetCalendarByID(ctx, cal.ID)
@@ -786,11 +786,11 @@ func TestE2EESyncFeedDeletesWrapsAndInbox(t *testing.T) {
 		t.Fatalf("cross-org listing: %v %v", names, err)
 	}
 	wrongPV := obj1.PartsVersion + 5
-	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &wrongPV); !errors.Is(err, store.ErrPreconditionFailed) {
+	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &wrongPV, nil); !errors.Is(err, store.ErrPreconditionFailed) {
 		t.Fatalf("delete wrong pv: got %v, want ErrPreconditionFailed", err)
 	}
 	pv := obj1.PartsVersion
-	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &pv); err != nil {
+	if err := st.E2EE().DeleteSealedObject(ctx, store.DefaultOrg, cal.ID, obj1.Name, obj1.ETag, &pv, nil); err != nil {
 		t.Fatalf("DeleteSealedObject: %v", err)
 	}
 

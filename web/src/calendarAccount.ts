@@ -2,6 +2,7 @@ import type { CalendarSession } from './calendarSession';
 import { secureFetch } from './api';
 import { calendarCrypto, wipeCalendarAccount, type CalendarMember, type ChangedMember, type ShareStep } from './calendarWasm';
 import { shownText } from './calendarApi';
+import { sawGrant, seenGrant } from './grantMarks';
 import { inTime, sharedLoads, sharedMost, sharedOpenLimit, sideBySide, unless } from './sideBySide';
 import { openEnvelope, sealEnvelope, type CachedKek } from './ky-ui/keyring';
 
@@ -192,6 +193,9 @@ export type PersonalCalendar = {
   keyDue?: true;
   // The owner of an unreadable shared calendar, not accepted by this account yet.
   newOwner?: ChangedMember;
+  // The newest grant record in `snapshot`, '' without one. Once this browser has seen a newer one, Wasm
+  // refuses `snapshot`, and the calendar is read again.
+  mark?: string;
   snapshot: {
     ID: string; Chain: string[]; WrapRecord: string; WrappedSeed: string; Older: Wrap[]; Metadata: string;
     Grants: string[]; Contacts: Contacts;
@@ -270,9 +274,9 @@ export const closedName = (shared: boolean) => (shared ? 'Shared calendar' : "Ca
 
 /** The account's calendars. Its own are handed to `ownReady` as soon as they are open, with how many
  * calendars of others stay unopened (over `sharedMost`), so nobody else's calendar holds them up.
- * With `only`, just the calendar with that ID is read. */
+ * With `only`, just the calendar with that ID is read; with `last`, not once more when it was overtaken. */
 export async function personalCalendars(signal: AbortSignal, guard: () => Promise<void>,
-    ownReady?: (own: PersonalCalendar[], unopened: number) => void, only?: string) {
+    ownReady?: (own: PersonalCalendar[], unopened: number) => void, only?: string, last = false): Promise<PersonalCalendar[]> {
   await guard();
   const [calendars, wraps] = await Promise.all([
     get('/api/e2ee/v1/calendars', signal), get(api + '/wraps', signal),
@@ -298,12 +302,12 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
     const common = <T,>(work: (signal: AbortSignal) => Promise<T>) => (shared ? inTime(signal, sharedOpenLimit, work) : work(signal));
     let members: Contacts = {};
     let snapshot: PersonalCalendar['snapshot'] | undefined;
+    let served: PersonalCalendar['snapshot'] | undefined;
+    const before = seenGrant(id);
     try {
       if (!Array.isArray(calendar.components)) throw new Error('Invalid Calendar collection.');
       const keys = keyWraps(calendarWraps, id);
-      // Another person's malformed calendar stays closed; it never keeps this account's own from opening.
-      if (!base64(calendar.sealed_metadata)) throw new Error('Calendar name unavailable.');
-      if (!keys) throw new Error('Calendar key unavailable.');
+      const named = base64(calendar.sealed_metadata) ? calendar.sealed_metadata : undefined;
       const path = '/api/e2ee/v1/calendars/' + encodeURIComponent(id) + '/chains/';
       let chain: string[], sharing: { grants: string[]; contacts: Contacts };
       if (shared) {
@@ -315,22 +319,25 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
       } else {
         ({ chain, ...sharing } = await readSharing(id, signal, [], contacts));
       }
-      members = sharing.contacts;
+      if (keys && named !== undefined) members = sharing.contacts;
       if (Object.keys(sharing.contacts).length > 0) {
         await unless(limited, () => (pinsLoaded ??= common((s) => readPins(s).then(pins => calendarCrypto.loadPins(pins)))));
       }
       await unless(limited, () => guard().catch((error) => { throw new Unanswered('Calendar session unavailable.', { cause: error }); }));
-      snapshot = {
-        ID: id, Chain: chain, ...keys, Metadata: calendar.sealed_metadata,
-        Grants: sharing.grants, Contacts: sharing.contacts,
-      };
+      served = { ID: id, Chain: chain, WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: sharing.grants, Contacts: sharing.contacts };
+      // Another person's malformed calendar stays closed; it never keeps this account's own from opening.
+      if (named === undefined) throw new Error('Calendar name unavailable.');
+      if (!keys) throw new Error('Calendar key unavailable.');
+      snapshot = { ...served, ...keys, Metadata: named };
       const meta = shared ? await calendarCrypto.sharedMetadata(snapshot) : undefined;
       const own = meta ? undefined : await calendarCrypto.personalMetadata(snapshot);
+      const { grant } = meta ?? own!;
+      if (grant) sawGrant(id, grant);
       // A name nobody with the right to give one vouches for isn't shown.
       const given = shownText((meta ?? own!).name);
       const name = given || (shared ? 'Shared calendar' : 'Unnamed calendar');
       const due = calendar.rotate_required === true && calendar.role !== 'reader' || (meta ?? own!).due;
-      return { id, name, ...(given ? { named: true as const } : {}), snapshot, components, keyVersion: (meta ?? own!).version,
+      return { id, name, ...(given ? { named: true as const } : {}), snapshot, mark: grant?.hash ?? '', components, keyVersion: (meta ?? own!).version,
         ...(typeof calendar.sync_token === 'string' ? { head: calendar.sync_token } : {}),
         readOnly: calendar.rotate_required === true || calendar.subscribed === true || meta?.writable === false || due,
         ...(due ? { due: true as const } : {}),
@@ -345,6 +352,15 @@ export async function personalCalendars(signal: AbortSignal, guard: () => Promis
         if (limited.aborted) throw late;
         return otherwise;
       });
+      // A newer grant record was seen while these were on their way: they are asked for once more.
+      if (!last && seenGrant(id) !== before) {
+        const [again] = await ask([], () => personalCalendars(limited, guard, undefined, id, true));
+        return again ?? closed(r);
+      }
+      // What ended somebody's access is remembered even when the calendar doesn't open, or never does again.
+      const newest = served;
+      const grant = newest && await ask(null, () => calendarCrypto.grantHead(newest));
+      if (grant) sawGrant(id, grant);
       // A member's unconfirmed key change keeps it closed: say who, so the owner can confirm.
       const known = Object.keys(members).length > 0;
       const changedMembers = known ? await ask([], () => calendarCrypto.contactStatus(members)) : [];
@@ -478,6 +494,7 @@ export async function postSteps(session: CalendarSession, steps: ShareStep[], st
     });
     if (response.status === 409) throw new StepConflict(words(stored));
     if (!response.ok) throw new Error(words(stored, await fullMessage(response)));
+    if (step.grant) sawGrant(step.grant.calendar, step.grant);
   }
 }
 
