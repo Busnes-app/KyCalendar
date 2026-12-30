@@ -5,7 +5,7 @@ import { Appearance } from './Appearance';
 import BookingPages from './BookingPages';
 import { PasswordForm } from './ChangePassword';
 import { StatusSettings } from './StatusSettings';
-import { names, profile, TRUST_TEXT } from '../brand';
+import { names, profile, TRUST_TEXT, WRITER_TEXT } from '../brand';
 
 const ExportCalendars = __KY_HOSTED_WEB__
   ? lazy(() => import('./ExportCalendars').then((m) => ({ default: m.ExportCalendars })))
@@ -73,6 +73,7 @@ export function PersonalSettings({ section, user, onPasswordChanged, hosted = fa
                 <h2 className="section-title">Your safety number</h2>
                 <p className="safety-number">{safetyNumber}</p>
                 <p className="field-hint">People you share calendars with see this number for you. Compare it with them in person or by phone to know a share reached the right person.</p>
+                <p className="field-hint">{WRITER_TEXT}</p>
               </div>
             )}
             {local && (

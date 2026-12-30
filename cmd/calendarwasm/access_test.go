@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -845,4 +847,114 @@ func TestOlderGrantsAreRefused(t *testing.T) {
 	if list(mark(true)) == nil {
 		t.Error("members listed from older records")
 	}
+}
+
+// A calendar that doesn't open still tells which verified grant record is its newest, so the one that ended
+// somebody's access isn't forgotten because it did.
+func TestGrantHeadOfAClosedCalendar(t *testing.T) {
+	defer wipeAccount()
+	s := newServed(t)
+	ask := func(snap personalSnapshot) any {
+		t.Helper()
+		switch out := invokeAccount(t, grantHead, mustJSON(t, snap)); {
+		case out == nil:
+			return nil
+		case out["error"] != nil:
+			return "refused"
+		default:
+			return fmt.Sprint(out["sequence"], " ", out["hash"])
+		}
+	}
+	head := func(records [][]byte) string {
+		r, err := contentkey.DecodeRecord(records[len(records)-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := r.Hash()
+		return fmt.Sprint(len(records), " ", base64.StdEncoding.EncodeToString(h[:]))
+	}
+	if got := ask(s.snapshot("alice")); got != nil {
+		t.Fatalf("a calendar never shared: %v", got)
+	}
+	s.shareTo("bob", "editor")
+	s.shareTo("carol", "editor")
+	older := s.snapshot("bob")
+	s.as("bob") // accepts alice while she shares with him
+	s.as("alice")
+	stopped, other := s.changed("bob", ""), s.changed("carol", "")
+	fork := append(slices.Clone(s.cals[cal].grants), grantIn(t, stopped), grantIn(t, other))
+	s.commit(stopped)
+	want := head(s.cals[cal].grants)
+
+	// Bob's access ended: the calendar stays closed to him, and he learns by which record.
+	s.who["bob"].unlock(t)
+	if _, err := loadPins([][]byte{mustJSON(t, s.pins["bob"])}); err != nil {
+		t.Fatal(err)
+	}
+	closed := s.snapshot("bob")
+	if _, err := sharedMetadata([][]byte{mustJSON(t, closed)}); err == nil {
+		t.Fatal("a calendar opened to somebody whose access ended")
+	}
+	if got := ask(closed); got != want {
+		t.Errorf("somebody removed is told of %v, want %s", got, want)
+	}
+	r, _ := contentkey.DecodeRecord(s.cals[cal].grants[2])
+	h := r.Hash()
+	older.SeenGrant = h[:]
+	if got := ask(older); got != "refused" {
+		t.Errorf("older records than were seen: %v", got)
+	}
+
+	for _, id := range []string{"carol", "alice"} {
+		s.as(id)
+		bare := s.snapshot(id)
+		bare.WrapRecord, bare.WrappedSeed, bare.Older, bare.Metadata = nil, nil, nil, nil
+		if got := ask(bare); got != want {
+			t.Errorf("%s, without a key or a name, is told of %v, want %s", id, got, want)
+		}
+		// A record that doesn't verify hides none that does, and never counts.
+		damaged := bytes.Clone(s.cals[cal].grants[2])
+		damaged[len(damaged)-1] ^= 1
+		more := bare
+		more.Grants = append(slices.Clone(bare.Grants), damaged)
+		if got := ask(more); got != want {
+			t.Errorf("%s, with a damaged record, is told of %v, want %s", id, got, want)
+		}
+		more.Grants = fork
+		if got := ask(more); got != nil {
+			t.Errorf("%s, with two newest records, is told of %v", id, got)
+		}
+		more.Grants = nil
+		if got := ask(more); got != nil {
+			t.Errorf("%s, without records, is told of %v", id, got)
+		}
+	}
+
+	// Only an owner this account confirmed counts, under the identity it confirmed.
+	s.as("carol")
+	swapped := s.snapshot("carol")
+	swapped.Contacts = map[string]contactChains{"alice": enrollMember(t, "alice").chains()}
+	if got := ask(swapped); got != nil {
+		t.Errorf("an owner with another identity: %v", got)
+	}
+	s.who["bob"].unlock(t)
+	if got := ask(s.snapshot("bob")); got != nil {
+		t.Errorf("an owner never accepted: %v", got)
+	}
+}
+
+// grantIn is the grant record among signed steps.
+func grantIn(t *testing.T, all []wireStep) []byte {
+	t.Helper()
+	for _, st := range all {
+		if strings.HasSuffix(st.Path, "/grant") {
+			var body struct{ Record []byte }
+			if err := json.Unmarshal([]byte(st.Body), &body); err != nil {
+				t.Fatal(err)
+			}
+			return body.Record
+		}
+	}
+	t.Fatal("no grant record")
+	return nil
 }

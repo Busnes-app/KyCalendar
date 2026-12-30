@@ -22,8 +22,7 @@ function newest(calendar: string) {
   return here && there ? (there.sequence > here.sequence ? there : here) : here ?? there;
 }
 
-/** The hash of the newest grant record seen of a calendar, '' without one. Read it before the grants are
- * fetched: another page may see a newer record while they are on their way. */
+/** The hash of the newest grant record seen of a calendar, '' without one. */
 export const seenGrant = (calendar: string) => newest(calendar)?.hash ?? '';
 
 /** Remember a grant record that was verified here, or signed here and stored by the server. */

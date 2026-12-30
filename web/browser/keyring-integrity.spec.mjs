@@ -288,6 +288,7 @@ for (const settings of [{ sso_required: false }, {}]) {
 async function expectSafetyNumber(page, number) {
   await page.goto('/#/settings/account');
   await expect(page.locator('.safety-number')).toHaveText(number);
+  await expect(page.getByText(/can't prove who wrote an entry/)).toBeVisible();
   await page.goto('/#/calendar');
 }
 
@@ -1158,14 +1159,18 @@ test('a calendar is shared, edited by the other person and taken back; who stays
   expect(sent(anna)).toEqual(['grant', 'calendar', 'calendar']);
 
   // The owner still opens it, adds to it and renames it. The confirmed name went with the record that
-  // wasn't stored, and a name under the old key could be Ben's, so none is shown until then.
+  // wasn't stored, and a name under the old key could be Ben's, so none is shown until then. The page
+  // that still knows it offers it; one loaded anew asks her for it, and nobody else.
+  await expect(row(anna, 'Private choir').getByRole('button', { name: 'Keep this name' })).toBeVisible();
+  await again(cleo);
+  await expect(row(cleo, 'Shared calendar')).toBeVisible();
+  await expect(cleo.page.getByRole('button', { name: /^(Keep this name|Save name|Edit Shared calendar)$/ })).toHaveCount(0);
   await again(anna);
   await expect(event(anna, 'Private rehearsal at eight').first()).toBeVisible();
   const named = choir.metadata;
   await shot(anna, 'stopped');
-  await row(anna, 'Unnamed calendar').getByRole('button', { name: 'Edit Unnamed calendar' }).click();
-  await anna.page.getByRole('textbox', { name: 'Name', exact: true }).fill('Private band');
-  await anna.page.getByRole('button', { name: 'Save', exact: true }).click();
+  await row(anna, 'Unnamed calendar').getByRole('textbox', { name: 'Name', exact: true }).fill('Private band');
+  await row(anna, 'Unnamed calendar').getByRole('button', { name: 'Save name' }).click();
   await expect(row(anna, 'Private band')).toBeVisible();
   expect(choir.metadata).not.toBe(named);
   await add(anna, 'Private band', 'Private concert');

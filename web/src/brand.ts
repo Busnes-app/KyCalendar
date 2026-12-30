@@ -23,3 +23,6 @@ export const brandLine = (operated: boolean) => operated ? brand.strings.operato
 
 /** What a browser user trusts, said once in a hosted member's Settings → Account (owner decision 2026-12-27). */
 export const TRUST_TEXT = [brand.strings.browserTrustLine, brand.strings.phoneAppsLine, brand.strings.phoneSignInLine].filter(Boolean).join(' ');
+
+/** What a shared calendar doesn't prove, said beside the safety number (docs/CONTENT-ENCRYPTION-FORMAT.md). */
+export const WRITER_TEXT = "In a calendar you share, or that is shared with you, the app can't prove who wrote an entry: everybody who can edit it holds the same key, and the server decides whose changes it takes.";

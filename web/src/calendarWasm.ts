@@ -1,5 +1,5 @@
 import { checkedWasm } from './assetPin';
-import type { GrantMark } from './grantMarks';
+import { seenGrant, type GrantMark } from './grantMarks';
 import { assertWorkerFree } from './hostedWorker';
 
 type Failure = { error: string };
@@ -137,6 +137,7 @@ interface Exports extends GuestExports {
   personalMetadata(snapshot: Uint8Array): Result<{ name: string; due: boolean; unfinished: boolean; version: number; grant?: GrantMark }>;
   sharedMetadata(snapshot: Uint8Array): Result<SharedMetadata>;
   chainOwner(chain: Uint8Array): Result<string>;
+  grantHead(snapshot: Uint8Array): Result<GrantMark | null>;
   shareCalendar(request: Uint8Array): Result<ShareResult>;
   changeAccess(request: Uint8Array): Result<{ steps: ShareStep[] }>;
   calendarMembers(request: Uint8Array): Result<CalendarMember[]>;
@@ -223,6 +224,18 @@ function isFailure(value: unknown): value is Failure {
 
 const utf8 = new TextEncoder();
 const json = (value: object) => utf8.encode(JSON.stringify(value));
+/** A calendar's records with the newest grant record this browser saw of it. It is asked for here, inside the
+ * call that uses them, so records opened or fetched before a newer one was seen are refused. */
+const marked = <T extends object>(calendar: T) => {
+  const { ID } = calendar as { ID?: unknown };
+  return { ...calendar, SeenGrant: typeof ID === 'string' ? seenGrant(ID) : '' };
+};
+const jsonOf = (snapshot: object) => json(marked(snapshot));
+/** A request about the calendar in its field `at`. */
+const jsonWith = (request: object, at: 'Calendar' | 'Shared') => {
+  const calendar = (request as Record<string, unknown>)[at];
+  return json(typeof calendar === 'object' && calendar ? { ...request, [at]: marked(calendar) } : request);
+};
 function scopeBytes(scope: CalendarObjectScope): Uint8Array {
   return utf8.encode(JSON.stringify({ ...scope, sequence: scope.sequence.toString() }));
 }
@@ -235,44 +248,46 @@ export const calendarXWing = {
 
 export const calendarCrypto = {
   createPersonalCalendar: (input: object) => invoke(wasm => wasm.createPersonalCalendar(json(input))),
-  readPersonalItem: (snapshot: object, item: object) => invoke(wasm => wasm.readPersonalItem(json(snapshot), json(item))),
+  readPersonalItem: (snapshot: object, item: object) => invoke(wasm => wasm.readPersonalItem(jsonOf(snapshot), json(item))),
   /** The parts of an item that are new under a key known to be replaced (clientcore.LateParts). */
   lateParts: (item: { Sealed: string; Before: string; Late: number[]; Newest: number }) => invoke(wasm => wasm.lateParts(json(item))),
   writePersonalItem: (snapshot: object, item: object, draft: object) =>
-    invoke(wasm => wasm.writePersonalItem(json(snapshot), json(item), json(draft))),
+    invoke(wasm => wasm.writePersonalItem(jsonOf(snapshot), json(item), json(draft))),
   newPersonalEvent: (snapshot: object, item: object, fields: object) =>
-    invoke(wasm => wasm.newPersonalEvent(json(snapshot), json(item), json(fields))),
+    invoke(wasm => wasm.newPersonalEvent(jsonOf(snapshot), json(item), json(fields))),
   editPersonalEvent: (snapshot: object, item: object, edit: object) =>
-    invoke(wasm => wasm.editPersonalEvent(json(snapshot), json(item), json(edit))),
+    invoke(wasm => wasm.editPersonalEvent(jsonOf(snapshot), json(item), json(edit))),
   deletePersonalOccurrence: (snapshot: object, item: object, recurrenceID: string) =>
-    invoke(wasm => wasm.deletePersonalOccurrence(json(snapshot), json(item), utf8.encode(recurrenceID))),
+    invoke(wasm => wasm.deletePersonalOccurrence(jsonOf(snapshot), json(item), utf8.encode(recurrenceID))),
   newPersonalTask: (snapshot: object, item: object, body: object) =>
-    invoke(wasm => wasm.newPersonalTask(json(snapshot), json(item), json(body))),
+    invoke(wasm => wasm.newPersonalTask(jsonOf(snapshot), json(item), json(body))),
   editPersonalTask: (snapshot: object, item: object, edit: object) =>
-    invoke(wasm => wasm.editPersonalTask(json(snapshot), json(item), json(edit))),
+    invoke(wasm => wasm.editPersonalTask(jsonOf(snapshot), json(item), json(edit))),
   guests: (op: GuestOperation, snapshot: object, item: object, request: object) =>
-    invoke(wasm => wasm[op](json(snapshot), json(item), json(request))),
-  sealPersonalMetadata: (snapshot: object, name: string) => invoke(wasm => wasm.sealPersonalMetadata(json(snapshot), utf8.encode(name))),
+    invoke(wasm => wasm[op](jsonOf(snapshot), json(item), json(request))),
+  sealPersonalMetadata: (snapshot: object, name: string) => invoke(wasm => wasm.sealPersonalMetadata(jsonOf(snapshot), utf8.encode(name))),
   parseImport: (file: Uint8Array, zone: string, order: string) =>
     invoke(wasm => wasm.parseImport(file, utf8.encode(zone), utf8.encode(order))).then((out) => JSON.parse(out) as ParsedImport),
   sealImportedObject: (snapshot: object, item: object, ics: string) =>
-    invoke(wasm => wasm.sealImportedObject(json(snapshot), json(item), utf8.encode(ics))),
+    invoke(wasm => wasm.sealImportedObject(jsonOf(snapshot), json(item), utf8.encode(ics))),
   /** One calendar's .ics: exportBegin, each item in turn (its bytes follow the last one's), then
    * exportEnd for the rest. One calendar at a time. */
   exportBegin: () => invoke(wasm => wasm.exportBegin()),
-  exportItem: (snapshot: object, item: object) => invoke(wasm => wasm.exportItem(json(snapshot), json(item))),
+  exportItem: (snapshot: object, item: object) => invoke(wasm => wasm.exportItem(jsonOf(snapshot), json(item))),
   exportEnd: () => invoke(wasm => wasm.exportEnd()),
-  personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(utf8.encode(JSON.stringify(snapshot)))),
-  sharedMetadata: (snapshot: object) => invoke(wasm => wasm.sharedMetadata(json(snapshot))),
+  personalMetadata: (snapshot: object) => invoke(wasm => wasm.personalMetadata(jsonOf(snapshot))),
+  sharedMetadata: (snapshot: object) => invoke(wasm => wasm.sharedMetadata(jsonOf(snapshot))),
   chainOwner: (chain: string[]) => invoke(wasm => wasm.chainOwner(json(chain))),
-  confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(json(request))),
-  shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(json(request))),
-  changeAccess: (request: object) => invoke(wasm => wasm.changeAccess(json(request))),
-  calendarMembers: (request: object) => invoke(wasm => wasm.calendarMembers(json(request))),
+  /** The newest grant record that holds of a calendar that didn't open (clientcore.ServedHead). */
+  grantHead: (snapshot: object) => invoke(wasm => wasm.grantHead(jsonOf(snapshot))),
+  confirmContact: (request: object) => invoke(wasm => wasm.confirmContact(jsonWith(request, 'Shared'))),
+  shareCalendar: (request: object) => invoke(wasm => wasm.shareCalendar(jsonWith(request, 'Calendar'))),
+  changeAccess: (request: object) => invoke(wasm => wasm.changeAccess(jsonWith(request, 'Calendar'))),
+  calendarMembers: (request: object) => invoke(wasm => wasm.calendarMembers(jsonWith(request, 'Calendar'))),
   writeProof: (request: object) => invoke(wasm => wasm.writeProof(json(request))),
   loadPins: (pins: object[]) => invoke(wasm => wasm.loadPins(json(pins))),
   contactStatus: (contacts: object) => invoke(wasm => wasm.contactStatus(json(contacts))),
-  newSharedOwner: (snapshot: object) => invoke(wasm => wasm.newSharedOwner(json(snapshot))),
+  newSharedOwner: (snapshot: object) => invoke(wasm => wasm.newSharedOwner(jsonOf(snapshot))),
   grantTargets: (grants: string[], chain: string[]) => invoke(wasm => wasm.grantTargets(json(grants), json(chain)))
     .then(ids => ids ? ids.split('\n') : []),
   enrollmentIdentity: (identity: Uint8Array) => invoke(wasm => wasm.enrollmentIdentity(identity)),

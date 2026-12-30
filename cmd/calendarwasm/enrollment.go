@@ -150,6 +150,19 @@ func sharedMetadata(in [][]byte) (any, error) {
 		"due": collection.Due && collection.Role != "reader", "version": float64(collection.Key.Version())}), nil
 }
 
+// grantHead answers the newest verified grant record of a served calendar that didn't open, else null.
+func grantHead(in [][]byte) (any, error) {
+	var row personalSnapshot
+	if json.Unmarshal(in[0], &row) != nil {
+		return nil, errInput
+	}
+	mark, err := activeAccount.ServedHead(row)
+	if err != nil || mark == nil {
+		return nil, err
+	}
+	return grantMark(mark), nil
+}
+
 // withGrant adds the calendar's newest grant record to what the page is told of it, if it has one.
 func withGrant(c *clientcore.Collection, out map[string]any) map[string]any {
 	if c.Granted != nil {

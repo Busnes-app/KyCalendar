@@ -323,6 +323,30 @@ func (a *UnlockedAccount) grants(owner string, row CollectionSnapshot, dir conte
 	return grants, role, nil
 }
 
+// ServedHead marks the newest served grant record that was verified, also of a calendar that doesn't open:
+// the record that ends this account's own access, or one served without its key. It is nil when none was.
+// Only people whose identity this account confirmed count as signers, so nobody else can move the mark.
+func (a *UnlockedAccount) ServedHead(row CollectionSnapshot) (*GrantMark, error) {
+	owner, err := ChainOwner(row.Chain)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := ServedGrants(row.Grants, row.SeenGrant)
+	if err != nil || a.Account == "" || row.ID == "" {
+		return nil, errInput
+	}
+	dir, _ := a.Contacts(row.Contacts)
+	for id, ac := range dir {
+		if id != a.Account && ConfirmContacts(contentkey.Directory{id: ac}, a.Pins, a.Account, "") != nil {
+			delete(dir, id)
+		}
+	}
+	if dir[owner] == nil || len(recs) == 0 {
+		return nil, nil
+	}
+	return NewestGrant(contentkey.VerifyGrants(a.Org, contentkey.Grants{Calendar: row.ID, Owner: owner, Dir: dir}, recs)), nil
+}
+
 // SharedBy names the account that shares a served calendar with this one: its owner, once grants
 // signed with the keys the owner is served with give this account a role. The owner may be someone
 // this account never accepted, so it says who asks, never that the calendar may open.

@@ -88,9 +88,10 @@ Each claim says what it covers, what it does not, and where it is tested.
    calendar's name counts only under the new key, where it stays only as the owner confirmed it. They may keep what they opened before, and what was
    written before is not sealed again: somebody with their old key and a copy of the server's data can
    read that part. A browser that saw the end of somebody's access refuses the records from before it.
-   *Tests:* `TestStopSharing`, `TestNameWithANewKey`, `TestHostedStopSharing`, `TestOlderGrantsAreRefused`.
+   *Tests:* `TestStopSharing`, `TestNameWithANewKey`, `TestHostedStopSharing`, `TestOlderGrantsAreRefused`,
+   `TestGrantHeadOfAClosedCalendar`, `TestHostedWriterRole`.
    **Not claimed:** which of its people wrote an entry in a shared calendar. All of them hold its key and entries
-   carry no signature of their writer, so that only editors change it is the server's word.
+   carry no signature of their writer, so that only editors change it is the server's word. The settings page says so (`PersonalSettings.test.tsx`).
 5. **Keys are trusted on first sight and pinned.** A later change to a pinned identity key blocks
    sharing and sealing to that account, and opening calendars it shares, until the user confirms the
    new safety number (`TestSharedCalendarOwnerKeyChange`). Comparing

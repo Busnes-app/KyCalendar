@@ -9,6 +9,7 @@ import { filterTasks } from './taskFilter';
 import type { CalendarData, Late } from './calendarData';
 import { closedName, createCollection, finishAccess, listedCalendars, otherCalendars, personalCalendars, type PersonalCalendar } from './calendarAccount';
 import type { CalendarSession } from './calendarSession';
+import { seenGrant } from './grantMarks';
 import { secureFetch } from './api';
 import { calendarCrypto, type ImportRow, type Occurrence, type ParsedImport, type PersonalItemView, type SealedWrite } from './calendarWasm';
 import { deletePersonalObject, encodeBase64, errorCode, ItemConflict, ItemWriteFailed, keyChanged, keyChangedText, putPersonalObject, syncPersonalItems,
@@ -28,6 +29,7 @@ import { inTime, sharedCheck, sharedLoads, sharedMost, sharedOpenLimit, sharedRe
 const MAX_INSTANCES = 5000;
 // What the Wasm module answers when it refuses an input (cmd/calendarwasm bounded).
 const WASM_REFUSAL = 'Calendar operation failed';
+const ACCESS_CHANGED = "Who has access to this calendar changed, so this wasn't saved. The calendar is being read again; then try once more.";
 const EXPAND_BATCH = 32;
 const COLORS_KEY = 'kycalendar.calendarColors';
 export const UNREADABLE_TITLE = "Can't be opened here";
@@ -223,7 +225,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   // The user's own whose unfinished key change was tried since it was last seen done.
   const tried = new Set<string>();
   // The last name each of the user's own calendars showed. A key change nobody was asked about leaves a
-  // calendar that was shared without a name, since a member could have sealed it; its row then offers this one.
+  // calendar that was shared without a name, since a member could have sealed it; its row then offers this
+  // one, or asks for one when this page never showed it.
   const names = new Map<string, string>();
 
   const listeners = new Set<(what: Late) => void>();
@@ -273,6 +276,18 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     return c;
   }
   const sameKeys = (a: PersonalCalendar, b: PersonalCalendar) => JSON.stringify(a.snapshot) === JSON.stringify(b.snapshot);
+  /** Whether a newer grant record of `c` was seen since it was opened. */
+  const overtaken = (c: PersonalCalendar) => (c.mark ?? '') !== seenGrant(c.id);
+  /** `c`, or as it is now when who has access to it changed since it was opened. Nothing is sealed in one
+   * that can't be read again. */
+  async function current(c: PersonalCalendar): Promise<PersonalCalendar> {
+    if (!overtaken(c)) return c;
+    await reopen(c.id);
+    const now = find(c.id);
+    if (now && !now.unreadable && !overtaken(now)) return now;
+    readAgain();
+    throw new ApiError(409, 'access_changed', ACCESS_CHANGED);
+  }
   function sync(calendar: PersonalCalendar): Promise<ItemSnapshot> {
     const same = waiting.get(calendar.id);
     if (same) return same;
@@ -320,8 +335,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   }
 
   /** Reads one calendar's keys and chain once more and keeps them, unless a newer listing has. False when
-   * they couldn't be asked for; a calendar that doesn't open with them stays as it was, and one that comes
-   * back with an older key is closed. */
+   * they couldn't be asked for; a calendar that doesn't open with them stays as it was, unless a newer grant
+   * record was seen since; then, or when it comes back with an older key, it is closed. */
   async function reopen(id: string): Promise<boolean> {
     const n = ++listings, half = find(id)?.shared ? 'theirs' : 'own';
     const work = (signal: AbortSignal) => personalCalendars(signal, () => session.guard(), undefined, id);
@@ -335,7 +350,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     signal.throwIfAborted();
     if (again?.unanswered) return false;
     const known = find(id);
-    if (known && again && !again.unreadable && n >= arranged[half] && (older(again) ? !known.unreadable : known.unreadable || !sameKeys(known, again))) {
+    const behind = !!known && !known.unreadable && overtaken(known);
+    if (known && again && n >= arranged[half] && (again.unreadable ? behind : older(again) ? !known.unreadable : known.unreadable || behind || !sameKeys(known, again))) {
       const row = accepted(again);
       collections = collections.map((c) => (c === known ? row : c));
       tell('calendars');
@@ -409,13 +425,13 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     );
   }
 
-  function LostName({ id, was, onChanged }: { id: string; was: string; onChanged: () => void }) {
+  function LostName({ id, was, onChanged }: { id: string; was?: string; onChanged: () => void }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string>();
-    async function keep() {
+    async function keep(name: string) {
       setBusy(true);
       let failed: string | undefined;
-      try { await calendar.patchCalendar!(id, { name: was }); }
+      try { await calendar.patchCalendar!(id, { name }); }
       catch (e) { failed = e instanceof Error ? e.message : 'Could not save the calendar'; }
       if (signal.aborted) return;
       setBusy(false);
@@ -424,10 +440,18 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     }
     return (
       <div className="kc-sub">
-        <span role="status">Its key was replaced and it needs its name again. It was “<bdi>{was}</bdi>”.</span>
-        <div className="kc-actions">
-          <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void keep()}>Keep this name</button>
-        </div>
+        <span role="status">Its key was replaced and it needs its name again.{was && <> It was “<bdi>{was}</bdi>”.</>}</span>
+        {was ? (
+          <div className="kc-actions">
+            <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void keep(was)}>Keep this name</button>
+          </div>
+        ) : (
+          <form className="kc-form" onSubmit={(e) => { e.preventDefault(); void keep(String(new FormData(e.currentTarget).get('name')).trim()); }}>
+            <label htmlFor={`lost-${id}`}>Name</label>
+            <input id={`lost-${id}`} name="name" maxLength={255} required pattern=".*\S.*" />
+            <div className="kc-actions"><button type="submit" className="btn-secondary btn-sm" disabled={busy}>Save name</button></div>
+          </form>
+        )}
         {error && <span role="alert">{error}</span>}
       </div>
     );
@@ -443,8 +467,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     if (c?.shared && !c.unreadable && reading.has(c.id) && !good.has(c.id)) return <div className="kc-sub"><span role="status">Still loading…</span></div>;
     if (c?.shared && crowded.has(c.id)) return <div className="kc-sub"><span role="status">Holds too much to show here. Choose a shorter range.</span></div>;
     if (c?.shared && missing.has(c.id)) return <div className="kc-sub"><span role="status">Can't be read right now.{good.has(c.id) ? ' This is how it was last read.' : ''}</span></div>;
-    const was = c && names.get(c.id);
-    if (c && was && !c.named && !c.unreadable && !c.shared && !c.due) return <LostName id={c.id} was={was} onChanged={onChanged} />;
+    if (c && !c.named && !c.unreadable && !c.shared && !c.due) return <LostName id={c.id} was={names.get(c.id)} onChanged={onChanged} />;
     if (!c?.unreadable) return c?.shared ? <div className="kc-sub"><span>From <bdi>{c.shared.owner}</bdi>{c.due ? ' · view only until its encryption key is replaced' : c.readOnly ? ' · view only' : ''}</span></div>
       : c?.due ? <div className="kc-sub"><span role="status">View only until its new key is saved. Reload the page to try again.</span></div> : null;
     if (c.newOwner) {
@@ -543,7 +566,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   // be somebody else's event, or a cancelled one, which no ordinary write changes; to `remove`, one that holds
   // text of others, as long as it has no guests, who are asked about first.
   async function itemOf(ev: Pick<EventInfo, 'calendar_id' | 'uid' | 'etag'>, to: 'change' | 'guests' | 'remove' = 'change') {
-    const c = find(ev.calendar_id);
+    let c = find(ev.calendar_id);
+    if (c && !c.unreadable) c = await current(c);
     if (c) await syncs.get(c.id)?.catch(() => undefined);
     const snapshot = c && good.get(c.id);
     const item = snapshot && [...snapshot.items.values()].find((i) => (i.wire.uid || i.name) === ev.uid);
@@ -617,7 +641,8 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
   async function writable(id: string, kind: Component) {
     // A calendar made since the list was read (an import's new calendar) is read in first.
     if (!find(id)) await calendar.listCalendars();
-    const c = find(id);
+    let c = find(id);
+    if (c && !c.readOnly && !c.unreadable) c = await current(c);
     if (!c || c.readOnly || c.unreadable || !c.components.includes(kind)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
     return c;
   }
@@ -710,6 +735,11 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       // session, an abort) is not this row's fault and stops the import.
       if (signal.aborted) throw error;
       if (!(error instanceof Error) || error.message !== WASM_REFUSAL) return 'this browser could not seal it. Reload the page and import the file again';
+      // Then every row is refused, whatever it holds.
+      if (overtaken(c)) {
+        readAgain();
+        return 'who has access to this calendar changed. Import the file again to finish; rows already imported are not duplicated';
+      }
       seals.refused++;
       skips.push({ row: row.row, reason: 'it could not be read as an event' });
       return '';
@@ -873,10 +903,13 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
       return { id, name: b.name, color: b.color ?? '', description: '', kind: 'personal', role: 'owner', components: [kinds[0]] };
     },
     async patchCalendar(id, b) {
-      const c = find(id);
+      let c = find(id);
       if (!c || c.unreadable) throw new ApiError(404, 'not_found', 'This calendar is no longer here.');
       if (b.name !== undefined && b.name !== c.name) {
-        if (c.shared || c.due || (c.readOnly && !c.subscribed)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
+        // Only its owner names a calendar, whatever somebody else may do in it.
+        const fixed = (x: PersonalCalendar) => x.shared || x.due || (x.readOnly && !x.subscribed);
+        if (!fixed(c)) c = await current(c);
+        if (fixed(c)) throw new ApiError(403, 'forbidden', 'This calendar is read-only.');
         await session.guard(true);
         const meta = await calendarCrypto.sealPersonalMetadata(c.snapshot, b.name);
         const proof = await session.writeProof('PUT', '/api/e2ee/v1/calendars/' + id + '/metadata');
@@ -1125,6 +1158,7 @@ export function sealedCalendarData(session: CalendarSession): SealedData {
     own: () => collections.filter((c) => !c.shared && !c.unreadable && !c.subscribed && c.components.includes('VEVENT')),
     sync,
     item: (ev) => itemOf(ev, 'guests'),
+    current,
     fields: eventFields,
     view: eventView,
     conflict,

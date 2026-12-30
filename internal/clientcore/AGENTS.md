@@ -47,6 +47,7 @@ the formats and their checks.
   `CollectionSnapshot.SeenGrant` is the hash of the newest grant record the browser saw: `ServedGrants`, the only way
   served grants are decoded, refuses a list without it, so what a server serves from before an ended share opens and signs
   nothing. `NewestGrant` (`Collection.Granted`) is the mark to keep next, nil for a forked chain.
+  `ServedHead` answers it for a collection that doesn't open; only confirmed people count as signers there.
   `OpenItem` opens the parts the holder sealed and, by `workerSource`, three kinds the server or a visitor adds under a worker
   key: a feed's base alone in a subscribed collection, a booking page's base as an event's first and only base (never beside a calendar-key part), and the link of a
   meeting's room. Those, and parts under a doubted version (made by an ended key), read as their source and never as the holder's:

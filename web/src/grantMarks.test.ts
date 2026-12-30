@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { CalendarSession } from './calendarSession';
 
 vi.mock('./calendarWasm', () => ({
-  calendarCrypto: { grantTargets: vi.fn(async () => []), loadPins: vi.fn(async () => true), personalMetadata: vi.fn(), sharedMetadata: vi.fn(), calendarMembers: vi.fn(async () => []),
+  calendarCrypto: { grantTargets: vi.fn(async () => []), loadPins: vi.fn(async () => true), personalMetadata: vi.fn(), sharedMetadata: vi.fn(), grantHead: vi.fn(async () => null),
     chainOwner: vi.fn(async () => 'usr_ann'), contactStatus: vi.fn(async () => []), newSharedOwner: vi.fn(async () => null) },
   wipeCalendarAccount: vi.fn(),
 }));
@@ -60,55 +60,84 @@ it('works without a store, and takes nothing damaged from it', async () => {
   expect(a.seenGrant('cal')).toBe(hash('A'));
 });
 
-function server(role: string, during = () => {}) {
+type Meta = { name: string; owner: string; writable: boolean; due: boolean; unfinished: boolean; version: number; grant?: { sequence: number; hash: string } };
+const opened = (sequence: number, h: string): Meta =>
+  ({ name: 'Work', owner: 'ann@example.test', writable: true, due: false, unfinished: false, version: 1, grant: { sequence, hash: hash(h) } });
+const refused = new Error('Calendar operation failed');
+
+function server(role: string, { during = () => {}, name = 'AQ==' as string | undefined, keys = true } = {}) {
+  const asked = { grants: 0 };
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method === 'POST') return new Response(null, { status: path.endsWith('/refused') ? 403 : 201 });
-    if (path === '/api/e2ee/v1/calendars') return Response.json({ calendars: [{ id: 'cal', role, kind: 'personal', components: ['VEVENT'], sealed_metadata: 'AQ==' }] });
-    if (path.endsWith('/wraps')) return Response.json({ calendar_wraps: [{ calendar_id: 'cal', version: 1, wrap_record: 'AQ==', wrapped_seed: 'AQ==' }] });
+    if (path === '/api/e2ee/v1/calendars') return Response.json({ calendars: [{ id: 'cal', role, kind: 'personal', components: ['VEVENT'], sealed_metadata: name }] });
+    if (path.endsWith('/wraps')) return Response.json({ calendar_wraps: keys ? [{ calendar_id: 'cal', version: 1, wrap_record: 'AQ==', wrapped_seed: 'AQ==' }] : [] });
     if (path.startsWith('/api/e2ee/v1/accounts/lookup')) return Response.json({ user_id: 'usr_ann' });
-    if (path.includes('/chains/grant')) during();
+    if (path.includes('/chains/grant')) { asked.grants++; during(); }
     return Response.json({ records: [{ seq: 1, record: 'AQ==', sealed: 'AQ==', account_key_version: 1 }] });
   }));
+  return asked;
 }
+const load = (a: Awaited<ReturnType<typeof page>>) => a.personalCalendars(new AbortController().signal, async () => {});
+const sides = [['owner', 'personalMetadata'], ['editor', 'sharedMetadata']] as const;
 
-it.each([['owner', 'personalMetadata'], ['editor', 'sharedMetadata']] as const)('opens a calendar as its %s with what was seen before its records came', async (role, open) => {
+it.each(sides)('opens a calendar as its %s and keeps which grant record it has', async (role, open) => {
   const a = await page();
-  a.sawGrant('cal', { sequence: 1, hash: hash('A') });
-  // Another tab sees a newer record while this one's request is on its way.
-  server(role, () => localStorage.setItem(key, '2:' + hash('B')));
-  const meta = { name: 'Work', owner: 'ann@example.test', writable: true, due: false, unfinished: false, version: 1, grant: { sequence: 3, hash: hash('C') } };
-  vi.mocked(a.crypto[open]).mockResolvedValueOnce(meta).mockRejectedValueOnce(new Error('Calendar operation failed'));
-  const load = () => a.personalCalendars(new AbortController().signal, async () => {});
-  const [row] = await load();
-  expect(vi.mocked(a.crypto[open]).mock.calls[0][0]).toMatchObject({ SeenGrant: hash('A') });
-  // What a page keeps of a calendar says nothing of the mark: it would look changed with every new one.
-  expect([row.unreadable, 'SeenGrant' in row.snapshot, a.seenGrant('cal')]).toEqual([undefined, false, hash('C')]);
-  // Records without it are refused: the calendar is closed, and the mark stays.
-  const [closed] = await load();
-  expect(vi.mocked(a.crypto[open]).mock.calls[1][0]).toMatchObject({ SeenGrant: hash('C') });
-  expect([closed.unreadable, a.seenGrant('cal')]).toEqual([true, hash('C')]);
-  if (role === 'editor') expect(vi.mocked(a.crypto.newSharedOwner).mock.calls.at(-1)![0]).toMatchObject({ SeenGrant: hash('C') });
+  server(role);
+  vi.mocked(a.crypto[open]).mockResolvedValueOnce(opened(3, 'C')).mockResolvedValueOnce({ ...opened(0, ''), grant: undefined });
+  const [row] = await load(a);
+  expect([row.unreadable, row.mark, a.seenGrant('cal')]).toEqual([undefined, hash('C'), hash('C')]);
+  // The row says what its own records hold, not what was seen elsewhere.
+  expect((await load(a))[0].mark).toBe('');
 });
 
-it('sends the mark with every request about a calendar, and takes the new one once it is stored', async () => {
+it.each(sides)('asks once more as its %s when a newer record was seen while the records were on their way', async (role, open) => {
   const a = await page();
   a.sawGrant('cal', { sequence: 1, hash: hash('A') });
+  let n = 1;
+  const asked = server(role, { during: () => { if (n === 1) localStorage.setItem(key, `${++n}:` + hash('B')); } });
+  vi.mocked(a.crypto[open]).mockRejectedValueOnce(refused).mockResolvedValueOnce(opened(2, 'B'));
+  expect((await load(a)).map((r) => [r.unreadable, r.mark])).toEqual([[undefined, hash('B')]]);
+  expect(asked.grants).toBe(2);
+  // Only once: a server that keeps answering with older ones leaves it closed.
+  const again = server(role, { during: () => localStorage.setItem(key, `${++n}:` + hash(String.fromCharCode(65 + n))) });
+  vi.mocked(a.crypto[open]).mockRejectedValue(refused);
+  localStorage.setItem(key, `${++n}:` + hash('C'));
+  expect((await load(a)).map((r) => r.unreadable)).toEqual([true]);
+  expect(again.grants).toBe(2);
+  // Nor when nothing newer was seen meanwhile.
+  const same = server(role);
+  expect((await load(a)).map((r) => r.unreadable)).toEqual([true]);
+  expect(same.grants).toBe(1);
+});
+
+it.each([
+  ['the records end this account\'s access', 'editor', {}],
+  ['it has no key', 'editor', { keys: false }],
+  ['it has no name', 'editor', { name: undefined }],
+  ['its owner has no key', 'owner', { keys: false }],
+] as const)('remembers the newest record of a calendar that stays closed: %s', async (_why, role, served) => {
+  const a = await page();
+  server(role, served);
+  vi.mocked(a.crypto.sharedMetadata).mockRejectedValue(refused);
+  vi.mocked(a.crypto.personalMetadata).mockRejectedValue(refused);
+  vi.mocked(a.crypto.grantHead).mockResolvedValueOnce({ sequence: 2, hash: hash('B') });
+  expect((await load(a))[0].unreadable).toBe(true);
+  expect(vi.mocked(a.crypto.grantHead).mock.calls[0][0]).toMatchObject({ ID: 'cal', Chain: ['AQ=='], Grants: ['AQ=='], Contacts: role === 'owner' ? {} : { usr_ann: {} } });
+  expect(a.seenGrant('cal')).toBe(hash('B'));
+  // Nothing verified, or no answer about it: what was seen stays.
+  vi.mocked(a.crypto.grantHead).mockResolvedValueOnce(null).mockRejectedValueOnce(refused);
+  for (let i = 0; i < 2; i++) expect((await load(a))[0].unreadable).toBe(true);
+  expect(a.seenGrant('cal')).toBe(hash('B'));
+});
+
+it('takes the new record as seen once it is stored, and none the server refused', async () => {
+  const a = await page();
   server('owner');
   const grant = (path: string, sequence: number) => ({ path, body: '{}', proof: 'p', grant: { calendar: 'cal', sequence, hash: hash(String(sequence)) } });
-  const requests: Record<string, unknown>[] = [];
-  let steps = [grant('/stored', 2), grant('/refused', 3)];
-  const answer = async (r: object) => { requests.push(r as Record<string, unknown>); return { steps, safetyNumber: '1' }; };
-  const s = { lifetime: new AbortController(), guard: async () => {}, shareRequest: answer, accessRequest: answer, confirmRequest: answer } as unknown as CalendarSession;
+  const answer = async () => ({ steps: [grant('/stored', 2), grant('/refused', 3)], safetyNumber: '1' });
+  const s = { lifetime: new AbortController(), guard: async () => {}, shareRequest: answer, accessRequest: answer } as unknown as CalendarSession;
   const calendar = { id: 'cal', name: 'Work', components: ['VEVENT' as const], readOnly: false,
     snapshot: { ID: 'cal', Chain: [], WrapRecord: '', WrappedSeed: '', Older: [], Metadata: '', Grants: [], Contacts: {} } };
   await expect(a.shareCalendar(s, calendar, 'ann@example.test', 'reader')).rejects.toThrow('stopped');
-  expect(a.seenGrant('cal')).toBe(hash('2')); // the refused one is not in any chain
-  steps = [];
-  await a.changeAccess(s, calendar, 'usr_bob', '');
-  await a.finishAccess(s, calendar);
-  expect(requests.map((r) => (r.Calendar as { SeenGrant: string }).SeenGrant)).toEqual([hash('A'), hash('2'), hash('2')]);
-  await a.confirmMember(s, 'usr_ann', 'ab', { shared: 'cal' });
-  expect(requests[3].Shared).toMatchObject({ SeenGrant: hash('2') });
-  await a.calendarMembers(s, calendar);
-  expect(vi.mocked(a.crypto.calendarMembers).mock.calls[0][0]).toMatchObject({ Calendar: { SeenGrant: hash('2') } });
+  expect(a.seenGrant('cal')).toBe(hash('2'));
 });
