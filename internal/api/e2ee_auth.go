@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -33,7 +35,6 @@ const (
 	// device's hybridsig key (EE13).
 	HeaderDeviceProof = "X-Ky-Device-Proof"
 
-	dpopLabel     = contentkey.DeviceProofLabel
 	dpopSkew      = 60 * time.Second
 	dpopMaxHeader = 16 << 10 // hybridsig ML-DSA-65 + Ed25519 signature is ~3.4 KiB raw, ~5 KiB base64
 	e2eeMaxBody   = 2 << 20  // 2 MiB JSON cap (1 MiB sealed object base64-encoded fits cleanly)
@@ -63,10 +64,18 @@ type DeviceProof struct {
 	Sig      []byte `json:"sig"`
 }
 
-// DeviceProofMessage is the canonical bytes signed by a verified device's hybridsig key under
-// label "kycalendar/e2ee/v2/dpop" for X-Ky-Device-Proof (EE13).
-func DeviceProofMessage(orgID, userID, deviceID, method, path, sessionBinding string, ts int64, nonce string) []byte {
-	return contentkey.DeviceProofMessage(orgID, userID, deviceID, method, path, sessionBinding, ts, nonce)
+// signedBody reads the body a proof covers and puts the same bytes back for the handler. A status other
+// than 0 is the refusal to answer.
+func signedBody(r *http.Request) (body []byte, status int, code, msg string) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, e2eeMaxBody+1))
+	if len(body) > e2eeMaxBody || errors.As(err, new(*http.MaxBytesError)) {
+		return nil, http.StatusRequestEntityTooLarge, "too_large", "Object exceeds maximum size bound"
+	}
+	if err != nil {
+		return nil, http.StatusBadRequest, "bad_body", "The body didn't arrive whole"
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return body, 0, "", ""
 }
 
 // webProofBinding uses the authenticated session row's primary key, which is the
@@ -147,17 +156,28 @@ func peekDeviceID(hdr string) string {
 	return proof.DeviceID
 }
 
+// hostedProofless are the sealed routes with an unsafe method that a hosted server answers without a
+// device proof. The enrollment is what makes the device, a phone writer's registration carries its own
+// proof, and the other two only read.
+var hostedProofless = map[string]bool{
+	enrollWebPattern:                    true,
+	phoneWriterPattern:                  true,
+	"POST /api/e2ee/v1/outbox/states":   true,
+	"POST /api/e2ee/v1/mail/recipients": true,
+}
+
 // requireE2EE authenticates the session, checks active org + served KY_CELLS, rejects XML bodies
 // (EE13), and validates X-Ky-Device-Proof when present (refusing revoked devices immediately,
 // EE9(1)). If requireDevice is true, requests without a valid verified-device proof are refused
-// with 403 verified_device_required (P2 L1507-1510).
+// with 403 verified_device_required (P2 L1507-1510). On a hosted server so is every request that
+// changes something, except hostedProofless: a session alone can't write there.
 func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if isXMLContentType(r.Header.Get("Content-Type")) {
 			s.writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "XML bodies are not accepted", "code": "xml_refused"})
 			return
 		}
-		if s.hosted() && (isUnsafeMethod(r.Method) || requireDevice || r.Header.Get(HeaderDeviceProof) != "") && mixedSigningCredentials(r) {
+		if s.hosted() && (isUnsafeMethod(r.Method) || requireDevice || r.Header.Get(HeaderDeviceProof) != "" || r.Header.Get(HeaderPhoneWriterProof) != "") && mixedSigningCredentials(r) {
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Use one session credential", "code": "mixed_credentials"})
 			return
 		}
@@ -166,16 +186,31 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			return
 		}
 		hdr := strings.TrimSpace(r.Header.Get(HeaderDeviceProof))
+		phoneHdr := strings.TrimSpace(r.Header.Get(HeaderPhoneWriterProof))
 		if sess.ExportOnly {
 			r = r.WithContext(store.ForExportOnly(r.Context()))
-			hdr = "" // its reads need no proof, and spending one would store it
+			hdr, phoneHdr = "", "" // its reads need no proof, and spending one would store it
 		}
 		org := store.OrgOf(user)
 		if s.hosted() && string(org) == s.config.Tenancy.StaffOrg {
 			s.writeError(w, http.StatusForbidden, "This account cannot use this Calendar route")
 			return
 		}
-		authState, err := s.store.E2EE().AccountAuthState(r.Context(), org, user.ID, peekDeviceID(hdr))
+		signer := peekDeviceID(hdr)
+		var writer *store.PhoneWriter
+		if phoneHdr != "" {
+			if !s.hosted() || !sess.Native || hdr != "" || !phoneWritePatterns[r.Pattern] {
+				s.refusePhoneWriter(w, store.ErrPhoneWriterScope)
+				return
+			}
+			var err error
+			if writer, err = s.store.E2EE().PhoneWriterOf(r.Context(), sess.TokenHash); err != nil {
+				s.refusePhoneWriter(w, err)
+				return
+			}
+			signer = writer.SignerDevice
+		}
+		authState, err := s.store.E2EE().AccountAuthState(r.Context(), org, user.ID, signer)
 		if err != nil {
 			s.writeUnavailable(w, err)
 			return
@@ -186,7 +221,8 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 		}
 		// A native session writes only with a device proof (Android design §5.1, C-1): a stolen
 		// bearer token alone can't write. Proof-less writes stay a cookie session's.
-		if sess.Native && isUnsafeMethod(r.Method) && hdr == "" {
+		// The one other key it writes with is a phone writer's, whose registration carries its own proof.
+		if sess.Native && isUnsafeMethod(r.Method) && hdr == "" && writer == nil && r.Pattern != phoneWriterPattern {
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
 			return
 		}
@@ -197,10 +233,22 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			}
 		}
 		r = withSessionUser(r, user, sess)
+		if writer != nil {
+			by, ok := s.verifyPhoneWrite(w, r, writer, phoneHdr, authState)
+			if ok {
+				h(w, r.WithContext(context.WithValue(r.Context(), phoneWriteKey{}, by)))
+			}
+			return
+		}
 		protectIdentity := s.hosted() && (r.Pattern == "POST /api/e2ee/v1/accounts/me/reset" || r.Pattern == "PUT /api/e2ee/v1/accounts/me/slots/{slotId}")
 		if hdr == "" {
-			if requireDevice || protectIdentity {
+			if requireDevice {
 				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Verified device proof required", "code": "verified_device_required"})
+				return
+			}
+			// Of the pages only one from before the update leaves it out here, and some show this text to the person.
+			if s.hosted() && isUnsafeMethod(r.Method) && !hostedProofless[r.Pattern] {
+				s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Calendar was updated. Reload the page", "code": "verified_device_required"})
 				return
 			}
 			h(w, r)
@@ -211,7 +259,7 @@ func (s *Server) requireE2EE(requireDevice bool, h http.HandlerFunc) http.Handle
 			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This session has no device yet", "code": "device_binding_required"})
 			return
 		}
-		device, status, code, msg := s.verifyDeviceProofWithState(r.Context(), org, user.ID, sess.TokenHash, sess.Native, r.Method, r.URL.Path, hdr, &authState)
+		device, status, code, msg := s.verifyDeviceProof(r, org, user.ID, sess, hdr, authState)
 		if status != 0 {
 			s.writeJSON(w, status, map[string]string{"error": msg, "code": code})
 			return
@@ -246,7 +294,10 @@ func (s *Server) forbidWebSigner(w http.ResponseWriter) {
 	s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "This action requires a verified client", "code": "web_keyring_forbidden"})
 }
 
-func (s *Server) verifyDeviceProofWithState(ctx context.Context, org store.OrgID, userID, sessHash string, native bool, method, path, hdr string, prefetched *store.AccountAuthState) (device verifiedProofDevice, status int, code, msg string) {
+// verifyDeviceProof checks hdr against the whole request. st is the account's state with the proof's device as
+// the one looked up.
+func (s *Server) verifyDeviceProof(r *http.Request, org store.OrgID, userID string, sess *store.Session, hdr string, st store.AccountAuthState) (device verifiedProofDevice, status int, code, msg string) {
+	ctx := r.Context()
 	if len(hdr) > dpopMaxHeader {
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Device proof too large"
 	}
@@ -258,31 +309,23 @@ func (s *Server) verifyDeviceProofWithState(ctx context.Context, org store.OrgID
 	if err := json.Unmarshal(raw, &proof); err != nil || proof.DeviceID == "" || len(proof.Nonce) < 16 || len(proof.Nonce) > 128 || len(proof.Sig) == 0 {
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Malformed device proof"
 	}
+	// The proof has room for one value of each, and a handler reads only the first.
+	if len(r.Header.Values("If-Match")) > 1 || len(r.Header.Values("If-None-Match")) > 1 {
+		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "More than one precondition of a kind"
+	}
 	now := time.Now().UTC()
 	ts := time.Unix(proof.TS, 0).UTC()
 	if math.Abs(now.Sub(ts).Seconds()) > dpopSkew.Seconds() {
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Expired device proof"
 	}
 	// EE9(1): check pre-commit revoked_devices BEFORE verifying or committing anything else.
-	var acct *cachedAcctChains
-	if prefetched != nil {
-		if !prefetched.OrgActive || !prefetched.UserInOrg {
-			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
-		}
-		if prefetched.DeviceRevoked {
-			return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
-		}
-		acct, err = s.verifiedAccountChainsWithHeads(ctx, org, userID, prefetched.BundleSeq, prefetched.BundleHash, prefetched.DeviceSeq, prefetched.DeviceHash)
-	} else {
-		revoked, rerr := s.store.E2EE().IsDeviceRevoked(ctx, org, userID, proof.DeviceID)
-		if rerr != nil {
-			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
-		}
-		if revoked {
-			return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
-		}
-		acct, err = s.verifiedAccountChains(ctx, org, userID)
+	if !st.OrgActive || !st.UserInOrg {
+		return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 	}
+	if st.DeviceRevoked {
+		return verifiedProofDevice{}, http.StatusForbidden, "device_revoked", "Device has been revoked"
+	}
+	acct, err := s.verifiedAccountChainsWithHeads(ctx, org, userID, st.BundleSeq, st.BundleHash, st.DeviceSeq, st.DeviceHash)
 	if err != nil {
 		return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 	}
@@ -292,19 +335,31 @@ func (s *Server) verifyDeviceProofWithState(ctx context.Context, org store.OrgID
 	// A web-keyring device and any device on a native session sign over the derived binding
 	// that the session or the native exchange handed out (webProofBinding); other sessions sign
 	// over the raw session hash.
-	binding := sessHash
+	binding := sess.TokenHash
 	webKeyring := acct.devices.Devices[proof.DeviceID].Kind == contentkey.ClientWebKeyring
 	if webKeyring && (!s.hosted() || string(org) == s.config.Tenancy.StaffOrg) {
 		return verifiedProofDevice{}, http.StatusForbidden, "web_keyring_forbidden", "Calendar keyring unavailable"
 	}
-	if webKeyring || native {
-		binding, err = s.webProofBinding(sessHash)
+	if webKeyring || sess.Native {
+		binding, err = s.webProofBinding(sess.TokenHash)
 		if err != nil {
 			return verifiedProofDevice{}, http.StatusServiceUnavailable, "unavailable", "Try again in a moment"
 		}
 	}
-	msgBytes := DeviceProofMessage(string(org), userID, proof.DeviceID, method, path, binding, proof.TS, proof.Nonce)
-	if err := acct.pubKeys[proof.DeviceID].Verify(dpopLabel, msgBytes, proof.Sig); err != nil {
+	body, status, code, msg := signedBody(r)
+	if status != 0 {
+		return verifiedProofDevice{}, status, code, msg
+	}
+	signed := contentkey.DeviceRequest{
+		Org: string(org), Account: userID, Device: proof.DeviceID, Binding: binding, Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+		IfMatch: r.Header.Get("If-Match"), IfNoneMatch: r.Header.Get("If-None-Match"),
+		Body: sha256.Sum256(body), TS: proof.TS, Nonce: proof.Nonce,
+	}
+	if err := acct.pubKeys[proof.DeviceID].Verify(contentkey.DeviceProofLabel, signed.Message(), proof.Sig); err != nil {
+		// Refused either way: a page that was open during the update only hears what helps.
+		if acct.pubKeys[proof.DeviceID].Verify(contentkey.FormerDeviceProofLabel, signed.FormerMessage(), proof.Sig) == nil {
+			return verifiedProofDevice{}, http.StatusUnauthorized, "reload_required", "Calendar was updated. Reload the page"
+		}
 		return verifiedProofDevice{}, http.StatusUnauthorized, "bad_device_proof", "Invalid device proof signature"
 	}
 	// Replay guard on (userID, deviceID, nonce) after signature check so invalid junk cannot
@@ -765,6 +820,24 @@ func (s *Server) resolveE2EECalendarRole(ctx context.Context, org store.OrgID, c
 		return nil, access.None, err
 	}
 	return cal, access.ResolveE2EE(caller, cal, grants, acctGrants), nil
+}
+
+// writerCheck is user's right to write to cal, for the store to decide again inside the write: a body
+// can take its time to arrive, and cal is from before it. An owner is asked too: an erasure hands
+// their calendar over.
+func writerCheck(user *store.User, cal *store.Calendar, may func(*store.Calendar, access.Role) bool) *store.WriterCheck {
+	return &store.WriterCheck{UserID: user.ID, CalendarID: cal.ID, Allow: func(ownerKind, ownerID string, grants []store.CalendarGrant, accounts []store.CalendarAccountGrant) error {
+		stored := *cal
+		stored.OwnerKind, stored.OwnerID = ownerKind, ownerID
+		now := access.ResolveE2EE(user, &stored, grants, accounts)
+		switch {
+		case !now.CanRead():
+			return store.ErrNotFound
+		case !may(&stored, now):
+			return store.ErrForbidden
+		}
+		return nil
+	}}
 }
 
 func decodeE2EEJSON(w http.ResponseWriter, r *http.Request, dst any) bool {

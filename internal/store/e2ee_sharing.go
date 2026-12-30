@@ -258,7 +258,12 @@ WHERE h.group_id = ? AND h.former = FALSE`), groupID)
 	return nil
 }
 
+// markGroupMemberRemovedTx is what every way out of a group does to its keys. The caller holds the org's
+// write lock since before its first read or write, as whoever adds a key does: either sees the other's rows.
 func (e *e2eeStore) markGroupMemberRemovedTx(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
+	if err := e.exposeGroupCalendarsTx(ctx, tx, groupID, userID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, e.q(`UPDATE group_key_holders SET former = TRUE WHERE group_id = ? AND user_id = ?`), groupID, userID); err != nil {
 		return err
 	}
@@ -272,6 +277,67 @@ func (e *e2eeStore) markGroupMemberRemovedTx(ctx context.Context, tx *sql.Tx, gr
 		return err
 	}
 	return nil
+}
+
+// exposeGroupCalendarsTx marks the newest key of each calendar that is sealed to a version of the group's key
+// userID holds: they may have opened it (afterRemoval). That counts too if the calendar has been taken from the
+// group since, because giving it back makes the same wrap valid again.
+func (e *e2eeStore) exposeGroupCalendarsTx(ctx context.Context, tx *sql.Tx, groupID, userID string) error {
+	held := map[uint64]bool{}
+	if err := scanRows(ctx, tx, func(rows *sql.Rows) error {
+		var v uint64
+		err := rows.Scan(&v)
+		held[v] = true
+		return err
+	}, e.q(`SELECT version FROM group_key_holders WHERE group_id = ? AND user_id = ?`), groupID, userID); err != nil || len(held) == 0 {
+		return err
+	}
+	type key struct {
+		calendar string
+		version  uint64
+	}
+	var opened []key
+	if err := scanRows(ctx, tx, func(rows *sql.Rows) error {
+		var k key
+		var wrap []byte
+		err := rows.Scan(&k.calendar, &k.version, &wrap)
+		if held[wrapTargetKeyVersion(wrap)] {
+			opened = append(opened, k)
+		}
+		return err
+	}, e.q(`SELECT h.calendar_id, h.version, h.wrap_record FROM calendar_group_key_holders h
+WHERE h.group_id = ? AND h.version = (SELECT MAX(k.version) FROM calendar_keys k WHERE k.calendar_id = h.calendar_id)`), groupID); err != nil {
+		return err
+	}
+	for _, k := range opened {
+		if _, err := tx.ExecContext(ctx, e.q(`UPDATE calendar_keys SET exposed = TRUE WHERE calendar_id = ? AND version = ?`), k.calendar, k.version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// exposeToFormerTx marks a calendar's key that wrap seals to a group's key somebody who left has: it is theirs
+// too, although it is newer (afterRemoval).
+func (e *e2eeStore) exposeToFormerTx(ctx context.Context, tx *sql.Tx, calendarID string, version uint64, groupID string, wrap []byte) error {
+	_, err := tx.ExecContext(ctx, e.q(`UPDATE calendar_keys SET exposed = TRUE WHERE calendar_id = ? AND version = ?
+ AND EXISTS (SELECT 1 FROM group_key_holders h WHERE h.group_id = ? AND h.version = ? AND h.former = TRUE)`),
+		calendarID, version, groupID, wrapTargetKeyVersion(wrap))
+	return err
+}
+
+func scanRows(ctx context.Context, tx *sql.Tx, scan func(*sql.Rows) error, query string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }
 
 func (e *e2eeStore) markCalendarGroupRevokedTx(ctx context.Context, tx *sql.Tx, calID, groupID string) error {
@@ -301,6 +367,14 @@ func (e *e2eeStore) markCalendarAccountRevokedTx(ctx context.Context, tx *sql.Tx
 		return err
 	}
 	return nil
+}
+
+// hasKeyTx reports whether userID has an account key, whatever the account's state is now.
+func (e *e2eeStore) hasKeyTx(ctx context.Context, tx *sql.Tx, org OrgID, userID string) (bool, error) {
+	var n int
+	err := tx.QueryRowContext(ctx, e.q(`SELECT COUNT(1) FROM users u WHERE u.id = ? AND u.org_id = ?
+  AND EXISTS (SELECT 1 FROM account_chain_records b WHERE b.user_id = u.id AND b.chain = 'bundle')`), userID, org).Scan(&n)
+	return n == 1, err
 }
 
 func (e *e2eeStore) isUserEnrolledAndActiveTx(ctx context.Context, tx *sql.Tx, org OrgID, userID string) (bool, error) {
@@ -550,7 +624,13 @@ func (e *e2eeStore) validateAndCommitWrapsTx(ctx context.Context, tx *sql.Tx, or
 		if !granted {
 			return ErrShareRefused
 		}
+		// A new version goes to everybody the signed grants name, also to a member who is switched
+		// off for now: the signer can't know that, and refusing would leave the calendar without
+		// its new key. They are served nothing until they are active again.
 		enrolled, err := e.isUserEnrolledAndActiveTx(ctx, tx, org, w.UserID)
+		if err == nil && !enrolled && isNewVer && w.Version == recVer {
+			enrolled, err = e.hasKeyTx(ctx, tx, org, w.UserID)
+		}
 		if err != nil {
 			return err
 		}
@@ -633,6 +713,9 @@ ON CONFLICT (calendar_id, version, user_id) DO UPDATE SET wrapped_seed = exclude
 VALUES (?, ?, ?, ?, ?, ?, ?, FALSE)
 ON CONFLICT (calendar_id, version, group_id) DO UPDATE SET wrapped_seed = excluded.wrapped_seed, wrapper_id = excluded.wrapper_id, wrapper_device = excluded.wrapper_device, wrap_record = excluded.wrap_record, former = FALSE`),
 			w.CalendarID, w.Version, w.GroupID, w.WrappedSeed, w.WrapperID, w.WrapperDevice, w.WrapRecord); err != nil {
+			return err
+		}
+		if err := e.exposeToFormerTx(ctx, tx, w.CalendarID, w.Version, w.GroupID, w.WrapRecord); err != nil {
 			return err
 		}
 		// Delete ONLY this exact version's pending row.
@@ -971,7 +1054,7 @@ func (e *e2eeStore) applyRosterSideEffectsTx(ctx context.Context, tx *sql.Tx, or
 // record naming that roster record's hash in one transaction (EE21, round 5, round 16 Neon F2).
 // When requireEmptyLocal is true (non-admin callers under confirm), groupID must be an active
 // local group with no directory/existing members and no existing calendar grants.
-func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string, requireEmptyLocal bool) error {
+func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, groupID string, rosterRaw, grantRaw []byte, actorID string, requireEmptyLocal bool, writer *WriterCheck) error {
 	tx, err := e.store.beginTx(ctx)
 	if err != nil {
 		return err
@@ -984,6 +1067,9 @@ func (e *e2eeStore) BootstrapGroupGrant(ctx context.Context, org OrgID, calID, g
 		return err
 	}
 	if err := e.checkCalendarOrg(ctx, tx, org, calID); err != nil {
+		return err
+	}
+	if err := writer.ask(ctx, e.store, tx, org); err != nil {
 		return err
 	}
 	if err := e.checkActiveGroupOrg(ctx, tx, org, groupID); err != nil {
@@ -1093,10 +1179,17 @@ func (e *e2eeStore) queueResetPendingSharesTx(ctx context.Context, tx *sql.Tx, u
 }
 
 func (e *e2eeStore) UserAccountGrants(ctx context.Context, org OrgID, userID string) ([]CalendarAccountGrant, error) {
-	if err := e.checkUserOrg(ctx, e.store.db, org, userID); err != nil {
+	return e.userAccountGrants(ctx, e.store.db, org, userID)
+}
+
+func (e *e2eeStore) userAccountGrants(ctx context.Context, db interface {
+	queryer
+	rowQuerier
+}, org OrgID, userID string) ([]CalendarAccountGrant, error) {
+	if err := e.checkUserOrg(ctx, db, org, userID); err != nil {
 		return nil, err
 	}
-	rows, err := e.store.db.QueryContext(ctx, e.q(`SELECT g.calendar_id, g.user_id, g.role
+	rows, err := db.QueryContext(ctx, e.q(`SELECT g.calendar_id, g.user_id, g.role
 FROM calendar_account_grants g JOIN calendars c ON c.id = g.calendar_id
 WHERE g.user_id = ? AND c.org_id = ? ORDER BY g.calendar_id`), userID, org)
 	if err != nil {

@@ -14,6 +14,6 @@ export function originNotes(origin?: Origin): string[] {
   return [
     ...(origin.booked ? [`Booked on a booking page by ${who}.`] : []),
     ...(origin.room ? ['The server added the video link.'] : []),
-    ...(origin.ended ? ['Written by somebody whose access had ended.'] : []),
+    ...(origin.ended ? ["Saved with a key that people whose access had ended may still have. The app can't tell who wrote it."] : []),
   ];
 }

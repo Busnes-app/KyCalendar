@@ -99,7 +99,7 @@ var ErrOrgUnknown = errors.New("org state unknown until KyIdentity answers")
 var ErrOrgNotActive = errors.New("org is not active")
 
 // nativeWriteRoute is an unsafe route a native session may reach: sign-out, the keyring-binding
-// claim, and the E2EE sync API, where requireE2EE refuses any native write without a proof.
+// claim, and the E2EE sync API, where requireE2EE refuses any native write without a proof (a device's, or a phone writer's).
 func nativeWriteRoute(r *http.Request) bool {
 	p := r.URL.Path
 	return p == "/api/auth/logout" || p == "/api/auth/sso/keyring-binding" || strings.HasPrefix(p, "/api/e2ee/v1/")

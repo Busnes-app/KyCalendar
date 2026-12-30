@@ -255,12 +255,13 @@ export class ItemConflict extends Error {
 /** PUT one sealed object: a new one only where none exists, an existing one only as read. */
 export async function putPersonalObject(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal,
     name: string, sealed: { skeleton: string; sealed: Uint8Array }, prior?: PersonalItem) {
-  const proof = await session.writeProof('PUT', objectPath(calendar, name));
+  const body = JSON.stringify({ skeleton: sealed.skeleton, sealed: encodeBase64(sealed.sealed), expect_parts_version: prior?.partsVersion });
+  const proof = await session.writeProof('PUT', objectPath(calendar, name), { body, ...(prior ? { ifMatch: prior.etag } : { ifNoneMatch: '*' }) });
   signal.throwIfAborted();
   const response = await secureFetch(collection(calendar) + '/objects/' + segment(name), {
     method: 'PUT', signal, cache: 'no-store', mode: 'same-origin', redirect: 'error',
     headers: { 'Content-Type': 'application/json', 'X-Ky-Device-Proof': proof, ...(prior ? { 'If-Match': prior.etag } : { 'If-None-Match': '*' }) },
-    body: JSON.stringify({ skeleton: sealed.skeleton, sealed: encodeBase64(sealed.sealed), expect_parts_version: prior?.partsVersion }),
+    body,
   });
   // Only 412 means the object is there or changed; a 409 is another refusal (a key rotation, a
   // UID under another name), never a sign that a lost create landed.
@@ -289,9 +290,10 @@ export async function errorCode(response: Response) {
 /** DELETE one object as it was read. */
 export async function deletePersonalObject(calendar: PersonalCalendar, session: CalendarSession, signal: AbortSignal, item: PersonalItem) {
   if (calendar.readOnly || calendar.unreadable || item.unreadable) throw new Error('Calendar is read-only.');
-  const proof = await session.writeProof('DELETE', objectPath(calendar, item.name));
+  const query = 'expect_parts_version=' + item.partsVersion;
+  const proof = await session.writeProof('DELETE', objectPath(calendar, item.name), { query, ifMatch: item.etag });
   signal.throwIfAborted();
-  const response = await secureFetch(collection(calendar) + '/objects/' + segment(item.name) + '?expect_parts_version=' + item.partsVersion, {
+  const response = await secureFetch(collection(calendar) + '/objects/' + segment(item.name) + '?' + query, {
     method: 'DELETE', signal, cache: 'no-store', mode: 'same-origin', redirect: 'error', headers: { 'If-Match': item.etag, 'X-Ky-Device-Proof': proof },
   });
   if (response.status === 412) throw new ItemConflict();

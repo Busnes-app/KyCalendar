@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -36,7 +37,8 @@ func (w *p6World) opens(c, owner *p4Client, calID string, others ...*p4Client) *
 			w.t.Fatal("opened with an earlier key as the newest")
 		}
 	}
-	if name, _, err := col.Metadata(); err != nil || name == "" || col.Owner != owner.user.ID {
+	v, _ := contentkey.CalendarMetaVersion(row.Metadata)
+	if name, err := col.Name(); err != nil || (name != "") != (v == uint64(col.Key.Version())) || col.Owner != owner.user.ID {
 		w.t.Fatalf("name %q of %s's calendar: %v", name, col.Owner, err)
 	}
 	return col
@@ -217,7 +219,7 @@ func sealEvent(t *testing.T, org string, key *contentkey.CalendarKey, uid, title
 	return skel, sealed
 }
 
-// rotate gives calID a new key made by c.
+// rotate gives calID a new key made by c, and its name again under it if c is who names it.
 func (w *p6World) rotate(c, owner *p4Client, calID string) *contentkey.CalendarKey {
 	w.t.Helper()
 	gc := c.fetchGrants(calID, owner.user.ID, nil, nil, w.dir)
@@ -226,7 +228,13 @@ func (w *p6World) rotate(c, owner *p4Client, calID string) *contentkey.CalendarK
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if res := c.postCalPlan(calID, plan); res.StatusCode != http.StatusCreated {
+	var name []byte
+	if c == owner {
+		if name, err = plan.CalendarKey.SealCalendarMeta(string(w.env.org), "Work", ""); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	if res := c.postCalPlan(calID, plan, name...); res.StatusCode != http.StatusCreated {
 		w.t.Fatalf("rotate: %d", res.StatusCode)
 	}
 	return plan.CalendarKey
@@ -238,7 +246,7 @@ func TestBookingOpensForItsHost(t *testing.T) {
 	b := newP6Booking(t)
 	v := newVisitor()
 	p := b.page(v)
-	_, sec, id, confirm := b.hold(v, p, p.Slots[0].Start)
+	_, sec, id, confirm := b.hold(v, p, lasting(t, p.Slots)[0].Start)
 	b.rotate(b.alice, b.alice, b.calID)
 	if rec := b.visit(v, "POST", "/api/book/confirm", map[string]string{"id": id, "token": confirm}); rec.Code != http.StatusOK {
 		t.Fatalf("confirm: %d %s", rec.Code, rec.Body.String())
@@ -256,7 +264,7 @@ func TestBookingOpensForItsHost(t *testing.T) {
 		Copy  []byte `json:"copy"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &mv)
-	to := p.Slots[2].Start
+	to := lasting(t, p.Slots)[1].Start
 	if rec := b.visit(v, "POST", "/api/book/manage/reschedule", map[string]any{"id": sec.UID, "token": sec.Token, "start": to,
 		"mail": must2(remail(b, mv.OrgID, sec.Link, mv.Copy)), "mail_key_version": 3}); rec.Code != http.StatusOK {
 		t.Fatalf("reschedule: %d %s", rec.Code, rec.Body.String())
@@ -497,18 +505,20 @@ func TestEntriesUnderEarlierKeysOpen(t *testing.T) {
 	}
 	w.reads(col, first, "First", "bring the form", true)
 	closed(col, "an entry under a key that isn't there", third)
-	// The marker of an outside calendar means nothing once somebody else held a key, whichever it is under.
+	// A name under a replaced key, which a former member may hold, doesn't count, nor does its marker. The
+	// marker means nothing under the newest either once somebody else held a key.
 	for _, key := range []*contentkey.CalendarKey{v1, v2, v4} {
 		row := named(key, "Work", clientcore.FeedMarker)
-		if older := row.ForName().Older; len(row.Older) != 3 || (len(older) == 1) != (key != v4) || len(older) > 1 {
-			t.Fatalf("key %d: %d of %d older wraps for the name", key.Version(), len(older), len(row.Older))
+		want := ""
+		if key == v4 {
+			want = "Work"
 		}
 		for _, row := range []clientcore.CollectionSnapshot{row, row.ForName()} {
 			col, err := w.openRow(w.alice, row)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if name, err := col.Name(); err != nil || name != "Work" || col.Feed() {
+			if name, err := col.Name(); err != nil || name != want || col.Feed() {
 				t.Fatalf("key %d: name %q, feed %v: %v", key.Version(), name, col.Feed(), err)
 			}
 			renamed(col)
@@ -524,4 +534,27 @@ func TestEntriesUnderEarlierKeysOpen(t *testing.T) {
 
 func remail(b *p6Booking, org, link string, copied []byte) ([]byte, error) {
 	return clientbooking.Remail(org, link, copied, b.mailKey())
+}
+
+// A new entry is served byte for byte as it was sent, whatever the order of its properties: a page that got no
+// clear answer compares it with what it sent, to tell its own entry from another one of that name.
+func TestNewEntryIsServedAsItWasSent(t *testing.T) {
+	w := newP6World(t)
+	calID := api.CalendarIDForTest("cal_as_sent")
+	key := w.createFeedCalendar(w.alice, calID, "Work", "")
+	skel, sealed := sealEvent(t, string(w.env.org), key, "sent-1", "Planning")
+	for uid, sent := range map[string]string{
+		"sent-1": skel,
+		"sent-2": strings.Replace(strings.Replace(skel, "UID:sent-1\r\n", "", 1), "END:VEVENT\r\n", "UID:sent-2\r\nEND:VEVENT\r\n", 1),
+	} {
+		if !strings.Contains(sent, "UID:"+uid+"\r\n") {
+			t.Fatalf("%s isn't in its skeleton: %s", uid, sent)
+		}
+		if rec := w.write(w.alice, calID, uid, sent, sealed, "If-None-Match", "*"); rec.Code != http.StatusCreated {
+			t.Fatalf("PUT %s: %d %s", uid, rec.Code, rec.Body)
+		}
+		if got := w.item(w.alice, calID, uid+".ics"); got.Skeleton != sent || !bytes.Equal(got.Sealed, sealed) {
+			t.Errorf("%s came back changed:\n%q\nsent\n%q", uid, got.Skeleton, sent)
+		}
+	}
 }

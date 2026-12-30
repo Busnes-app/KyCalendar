@@ -4,6 +4,14 @@ function cookieValue(name: string): string {
   return item ? decodeURIComponent(item.slice(prefix.length)) : '';
 }
 
+/** The server was updated while this page was open and takes nothing more that this page signs. An error and not a
+ * banner over the page: a form keeps what was typed and shows this in its own dialog. */
+export class ReloadRequired extends Error {
+  constructor() {
+    super("Calendar was updated, so this wasn't saved. Copy anything you typed, then reload this page.");
+  }
+}
+
 export async function secureFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   const csrf = cookieValue('ky_csrf');
@@ -12,6 +20,7 @@ export async function secureFetch(input: RequestInfo | URL, init: RequestInit = 
   if (__KY_HOSTED_WEB__ && response.status === 401) {
     const body = await response.clone().json().catch(() => null);
     if (body?.code === 'session_revoked') window.dispatchEvent(new Event('ky-calendar-session-revoked'));
+    if (body?.code === 'reload_required') throw new ReloadRequired();
   }
   await announceOrgNotActive(response);
   return response;

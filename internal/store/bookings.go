@@ -393,7 +393,7 @@ func (s *bookingStore) Confirm(ctx context.Context, id string, now, from, to int
 			return err
 		}
 	}
-	if _, err := s.c.putObjectPlanned(ctx, o, "", true, lim, plan, tx, putOpts{}); err != nil {
+	if _, err := s.c.putObjectPlanned(ctx, o, "", true, lim, plan, tx, putOpts{serverParts: b.Sealed()}); err != nil {
 		return err
 	}
 	// The row forgets the visitor: email, name and note, and the hold's sealed copies, which

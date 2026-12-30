@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
@@ -234,12 +235,14 @@ func TestKeyringEnrollmentAndReload(t *testing.T) {
 	if !ok {
 		t.Fatal("no signer")
 	}
-	check := func(binding string) error {
-		msg := contentkey.DeviceProofMessage("org-a", "local-member", proof.Device, "POST", "/api/e2ee/v1/calendars", binding, proof.TS, proof.Nonce)
-		return pub.Verify(contentkey.DeviceProofLabel, msg, proof.Sig)
+	check := func(binding, body string) error {
+		signed := contentkey.DeviceRequest{Org: "org-a", Account: "local-member", Device: proof.Device, Binding: binding, Method: "POST",
+			Path: "/api/e2ee/v1/calendars", Body: sha256.Sum256([]byte(body)), TS: proof.TS, Nonce: proof.Nonce}
+		return pub.Verify(contentkey.DeviceProofLabel, signed.Message(), proof.Sig)
 	}
-	if check(binding) != nil || check(strings.Repeat("b", 64)) == nil {
-		t.Fatal("collection create proof did not bind its session")
+	sent := requestFields["body"].(string)
+	if check(binding, sent) != nil || check(strings.Repeat("b", 64), sent) == nil || check(binding, "{}") == nil {
+		t.Fatal("collection create proof did not bind its session and body")
 	}
 	accountSeed := activeAccount.AccountSeed
 	if len(accountSeed) != 32 || bytes.Equal(accountSeed, payload[1:33]) {

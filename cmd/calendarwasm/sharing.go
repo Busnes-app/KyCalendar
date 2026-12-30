@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -42,23 +43,24 @@ func (a *unlockedAccount) device() (*contentkey.VerifiedDevice, error) {
 		ClientKind: contentkey.ClientWebKeyring, DeviceID: webDeviceID, DeviceSign: signer}, nil
 }
 
-// proof signs one POST for the current session binding.
-func (a *unlockedAccount) proof(dev *contentkey.VerifiedDevice, path, binding string) (string, error) {
-	return a.signRequest(dev, "POST", path, binding)
+// signPost signs the POST of body for the current session binding.
+func (a *unlockedAccount) signPost(dev *contentkey.VerifiedDevice, path, binding string, body []byte) (string, error) {
+	return a.signRequest(dev, contentkey.DeviceRequest{Method: "POST", Path: path, Binding: binding, Body: sha256.Sum256(body)})
 }
 
-// signRequest signs one request (X-Ky-Device-Proof) for the current session binding.
-func (a *unlockedAccount) signRequest(dev *contentkey.VerifiedDevice, method, path, binding string) (string, error) {
+// signRequest signs one request (X-Ky-Device-Proof) of this account, now.
+func (a *unlockedAccount) signRequest(dev *contentkey.VerifiedDevice, r contentkey.DeviceRequest) (string, error) {
 	var n [16]byte
 	if _, err := rand.Read(n[:]); err != nil {
 		return "", err
 	}
-	nonce, ts := base64.RawURLEncoding.EncodeToString(n[:]), time.Now().Unix()
-	sig, err := dev.DeviceSign.Sign(contentkey.DeviceProofLabel, contentkey.DeviceProofMessage(a.Org, a.Account, webDeviceID, method, path, binding, ts, nonce))
+	r.Org, r.Account, r.Device = a.Org, a.Account, webDeviceID
+	r.Nonce, r.TS = base64.RawURLEncoding.EncodeToString(n[:]), time.Now().Unix()
+	sig, err := dev.DeviceSign.Sign(contentkey.DeviceProofLabel, r.Message())
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(map[string]any{"device_id": webDeviceID, "ts": ts, "nonce": nonce, "sig": sig})
+	raw, err := json.Marshal(map[string]any{"device_id": webDeviceID, "ts": r.TS, "nonce": r.Nonce, "sig": sig})
 	return base64.RawURLEncoding.EncodeToString(raw), err
 }
 
@@ -69,12 +71,30 @@ func (a *unlockedAccount) step(dev *contentkey.VerifiedDevice, path, binding str
 	if err != nil {
 		return nil, err
 	}
-	proof, err := a.proof(dev, path, binding)
+	proof, err := a.signPost(dev, path, binding, raw)
 	return map[string]any{"path": path, "body": string(raw), "proof": proof}, err
 }
 
-// shareCalendar signs everything that gives Target the calendar's current key at Role: a
-// first-use pin of Target's bundle, the grant, and the wrap. It refuses a contact under a
+// grantStep is the step that stores a new grant record. It names the record, so the page remembers it as
+// the newest it saw once the server has it.
+func (a *unlockedAccount) grantStep(dev *contentkey.VerifiedDevice, calendar, binding string, g contentkey.Record) (any, error) {
+	s, err := a.step(dev, "/api/e2ee/v1/calendars/"+url.PathEscape(calendar)+"/chains/grant", binding, map[string]any{"record": g.Encode()})
+	if err != nil {
+		return nil, err
+	}
+	mark := grantMark(&clientcore.GrantMark{Sequence: g.FieldInt("grant sequence"), Hash: g.Hash()})
+	mark["calendar"] = calendar
+	s.(map[string]any)["grant"] = mark
+	return s, nil
+}
+
+// grantMark is what the page keeps of a grant record, and gives back as SeenGrant.
+func grantMark(m *clientcore.GrantMark) map[string]any {
+	return map[string]any{"sequence": float64(m.Sequence), "hash": base64.StdEncoding.EncodeToString(m.Hash[:])}
+}
+
+// shareCalendar signs everything that gives Target the calendar's keys at Role: a first-use pin of
+// Target's bundle, the grant, the key change the calendar is due, and the wraps. It refuses a contact under a
 // key-change block (Launch trust) and returns that contact's safety number instead.
 func shareCalendar(in [][]byte) (any, error) {
 	a := &activeAccount
@@ -131,8 +151,7 @@ func shareCalendar(in [][]byte) (any, error) {
 	}
 
 	id := req.Calendar.ID
-	base := "/api/e2ee/v1/calendars/" + url.PathEscape(id) + "/chains/"
-	grantRecs, err := clientcore.DecodeOptional(req.Grants, contentkey.TypeGrant)
+	grantRecs, err := clientcore.ServedGrants(req.Grants, req.Calendar.SeenGrant)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +172,7 @@ func shareCalendar(in [][]byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		s, err := a.step(dev, base+"grant", req.Binding, map[string]any{"record": g.Encode()})
+		s, err := a.grantStep(dev, id, req.Binding, g)
 		if err != nil {
 			return nil, err
 		}
@@ -167,57 +186,29 @@ func shareCalendar(in [][]byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys, _, err := a.OpenCalendarKeys(req.Calendar, dir, chain)
+	opened, err := a.OpenToChange(req.Calendar, dir, grants, chain)
 	if err != nil {
 		return nil, err
 	}
-	defer keys.Wipe()
-	key := keys[clientcore.HeadVersion(chain)]
-	// Nobody gets a key that must be replaced first.
-	if a.Due(chain, dir, state, grants) {
-		return nil, errInput
-	}
-	shared, err := contentkey.CalendarSharedWith(a.Account, grants, chain, nil, nil, state, a.Account)
-	if err != nil {
+	defer opened.Wipe()
+	kw := &keyWrites{a: a, dev: dev, id: id, binding: req.Binding, dir: dir, pins: state, grants: grants, chain: chain,
+		row: req.Calendar, opened: opened, keys: opened.Keys()}
+	// Nobody gets a key that must be replaced first: a stop that broke off is finished here.
+	if err := kw.rotate(false); err != nil {
 		return nil, err
 	}
+	if err := kw.share(req.Target); err != nil {
+		return nil, err
+	}
+	steps = append(steps, kw.steps...)
 	// Every result that carries writes passes the same budget.
-	done := func() (any, error) {
-		if !completing && !withinBudget(len(in[0]), steps) {
-			return map[string]any{"full": true, "safetyNumber": safety}, nil
-		}
-		if len(w.signed) > 0 || len(w.gone) > 0 {
-			w.keep() // a new contact's trust holds from now on, before the server has the pin
-		}
-		return map[string]any{"steps": steps, "safetyNumber": safety}, nil
+	if !completing && !withinBudget(len(in[0]), steps) {
+		return map[string]any{"full": true, "safetyNumber": safety}, nil
 	}
-	if slices.ContainsFunc(shared, func(e contentkey.SharedWithEntry) bool {
-		return e.Kind == "account" && e.ID == req.Target && !e.Pending
-	}) {
-		return done()
+	if len(w.signed) > 0 || len(w.gone) > 0 {
+		w.keep() // a new contact's trust holds from now on, before the server has the pin
 	}
-	version := uint64(key.Version())
-	plan, err := contentkey.PlanCalendarShare(contentkey.CalendarShareIn{Dev: dev, CalendarID: id, Owner: a.Account, Chain: chain, Grants: grants,
-		Dir: dir, Pins: state, HeldKeys: map[uint64]*contentkey.CalendarKey{version: key}, AccountTargets: map[string][]uint64{req.Target: {version}}})
-	if err != nil {
-		return nil, err
-	}
-	if plan != nil {
-		wraps := make([]map[string]any, 0, len(plan.Wraps))
-		for _, w := range plan.Wraps {
-			if w.TargetKind != "account" || w.TargetID != req.Target {
-				return nil, errInput
-			}
-			wraps = append(wraps, map[string]any{"calendar_id": id, "version": w.Version, "user_id": w.TargetID,
-				"wrapped_seed": w.Ciphertext, "wrap_record": w.Record.Encode()})
-		}
-		s, err := a.step(dev, base+"calendar", req.Binding, map[string]any{"record": plan.Record.Encode(), "calendar_wraps": wraps})
-		if err != nil {
-			return nil, err
-		}
-		steps = append(steps, s)
-	}
-	return done()
+	return map[string]any{"steps": steps, "safetyNumber": safety}, nil
 }
 
 // maxContacts bounds the members one account pins. Every operation folds the whole pin
@@ -256,20 +247,38 @@ func chainOwner(in [][]byte) (any, error) {
 	return clientcore.ChainOwner(rows)
 }
 
-// grantTargets lists the accounts a calendar's grant records name. The IDs are unverified:
-// they only choose which public chains to fetch, and shareCalendar verifies everything.
+// grantTargets lists the accounts whose public chains the owner's calendar needs: those its grant
+// records leave with access, and those who signed one of its key records (in[1]). Somebody whose
+// access ended and who signed nothing is not needed, so their later key change closes nothing. The
+// IDs are unverified: they only choose which chains to fetch, and every use verifies them.
 func grantTargets(in [][]byte) (any, error) {
-	var rows [][]byte
-	if json.Unmarshal(in[0], &rows) != nil {
+	var rows, chain [][]byte
+	if json.Unmarshal(in[0], &rows) != nil || json.Unmarshal(in[1], &chain) != nil {
 		return nil, errInput
 	}
 	recs, err := clientcore.DecodeOptional(rows, contentkey.TypeGrant)
 	if err != nil {
 		return nil, err
 	}
-	ids := []string{}
+	keys, err := clientcore.DecodeOptional(chain, contentkey.TypeChain)
+	if err != nil {
+		return nil, err
+	}
+	need := map[string]bool{}
 	for _, r := range recs {
-		if id := string(r.Field("target ID")); string(r.Field("target kind")) == "account" && id != "" && !slices.Contains(ids, id) {
+		if id := string(r.Field("target ID")); string(r.Field("target kind")) == "account" && id != "" {
+			need[id] = string(r.Field("action")) == "grant"
+		}
+	}
+	for _, r := range keys {
+		for _, sig := range r.Sigs {
+			need[sig.Signer.ID] = true
+		}
+	}
+	delete(need, activeAccount.Account)
+	ids := []string{}
+	for id, ok := range need {
+		if ok && id != "" {
 			ids = append(ids, id)
 		}
 	}

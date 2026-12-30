@@ -22,7 +22,7 @@ import (
 // copying so the copied rows land cleanly. TestMigrationTablesCoverTheSchema fails when a table is missing.
 var migrationTables = []string{
 	"orgs", // first: every org-owned row names one
-	"users", "sessions", "calendar_handoff", "calendar_initial_key_setup", "native_session_tombstones",
+	"users", "sessions", "calendar_handoff", "calendar_initial_key_setup", "native_phone_writers", "native_session_tombstones",
 	"mfa_challenges", "device_pairings",
 	"groups", "group_members", "audit_records", "server_settings",
 	"calendars", "calendar_meta", "calendar_objects", "org_usage_buckets", "owner_usage", "calendar_changes",

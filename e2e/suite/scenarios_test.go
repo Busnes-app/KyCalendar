@@ -80,7 +80,7 @@ func TestScenarios(t *testing.T) {
 		p.browser = b
 	}
 	// KyIdentity gives the holder the apps the org is created with, and each new member too: the
-	// driver assigns nobody anything. A holder adds a member while signed in to the billing portal.
+	// driver assigns only KyDrive, which comes later. A holder adds a member while signed in to the billing portal.
 	activate(people["a1"])
 	portal.holder = s.portalToken(people["a1"].browser)
 	a2 := people["a2"]
@@ -169,7 +169,7 @@ func TestScenarios(t *testing.T) {
 			}
 		}
 		notRun(t, "KyPost cell isolation and booking page of a slug made on Y: KyPost runs as one deployment serving both cells (e2e-1,e2e-2)")
-		notRun(t, "backup and attachment keys under cells/<cell>/: only KyNotes uses the run's S3, under orgs/<org>/ or, from KyNotes-server #213, cells/<cell>/orgs/<org>/, and KyRecovery is not in the run")
+		notRun(t, "object keys under cells/<cell>/: only KyNotes uses the run's S3, under orgs/<org>/ or, from KyNotes-server #213, cells/<cell>/orgs/<org>/")
 	})
 
 	t.Run("S3 encrypted event in the shipped web app", func(t *testing.T) {
@@ -324,8 +324,11 @@ func TestScenarios(t *testing.T) {
 		if !s.driveUp {
 			t.Fatal("S5 did not start KyDrive")
 		}
+		if admin3 == nil {
+			t.Fatal("there is no third staff administrator")
+		}
 		defer s.delivered(t)
-		orgD, d1 = s.newOrgWhileRunning(t, billing, portal, sink)
+		orgD, d1 = s.newOrgWhileRunning(t, admin3, billing, portal, sink)
 	})
 
 	// KyNotes' data for S6 and S7: a1's and b1's notebook, page, attachment, sealed link and device.
@@ -775,7 +778,7 @@ FROM account_sync_events e JOIN paired_systems p ON p.id = e.system_id WHERE e.u
 		}
 		notRun(t, "KyMessages MarkTenantPurged and S3 attachment prefix deletion: S3/SeaweedFS is not in the run")
 		notRun(t, "KyPost address_tombstones for deleted native mailboxes: not checked yet")
-		notRun(t, "KyRecovery backup deletion: KyRecovery is not in the run")
+		notRun(t, "org B in a database backup taken before its deletion (S6b and S8): the run takes no backup")
 	})
 }
 

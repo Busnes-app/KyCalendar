@@ -33,12 +33,12 @@ type Refresher struct {
 // errSeal is a feed version that could not be sealed; it names nothing from the feed.
 var errSeal = userError("the calendar could not be stored")
 
-// Replace makes objs calendarID's whole content in one write: sealed to its newest key version
+// Replace makes objs the whole content of ownerID's calendarID in one write: sealed to its newest key version
 // when r.Sealed (sealed again once if a rotation lands in between), else as they are.
-func (r *Refresher) Replace(ctx context.Context, calendarID string, objs []*store.CalendarObject) error {
+func (r *Refresher) Replace(ctx context.Context, ownerID, calendarID string, objs []*store.CalendarObject) error {
 	if !r.Sealed {
 		return store.RetryStorageRefresh(ctx, func() error {
-			return r.Store.Calendars().ReplaceSubscriptionObjects(ctx, calendarID, objs, r.Limits, ChangeKey(r.Key))
+			return r.Store.Calendars().ReplaceSubscriptionObjects(ctx, ownerID, calendarID, objs, r.Limits, ChangeKey(r.Key))
 		})
 	}
 	for attempt := 0; ; attempt++ {
@@ -59,7 +59,7 @@ func (r *Refresher) Replace(ctx context.Context, calendarID string, objs []*stor
 			return err
 		}
 		err = store.RetryStorageRefresh(ctx, func() error {
-			return r.Store.Calendars().ReplaceSealedSubscription(ctx, calendarID, sealed, r.Limits, wrap, r.mark(calendarID, wrap.Version, objs))
+			return r.Store.Calendars().ReplaceSealedSubscription(ctx, ownerID, calendarID, sealed, r.Limits, wrap, r.mark(calendarID, wrap.Version, objs))
 		})
 		if errors.Is(err, store.ErrRotateRequired) && attempt == 0 {
 			continue
@@ -144,7 +144,8 @@ func backoff(n int) time.Duration {
 // Check fetches sub's link once and mirrors it. The outcome is recorded on sub and in the
 // store whether it succeeds or not; the error returned is the failure, recorded if it is the fetch's. If the
 // owner isn't active, before the fetch or during it, it is store.ErrOwnerPaused; then, and when that
-// can't be read, the stored subscription stays as it was, and due.
+// can't be read, the stored subscription stays as it was, and due. So it does, with store.ErrNotFound, if the
+// calendar has another owner by then: the next check is theirs.
 func (r *Refresher) Check(ctx context.Context, sub *store.Subscription, now time.Time) error {
 	var unread error // the owner's state
 	admit := func() error {
@@ -216,7 +217,7 @@ func (r *Refresher) mirror(ctx context.Context, admit func() error, sub *store.S
 	if f.Body == nil {
 		return nil
 	}
-	if err := r.Replace(ctx, sub.CalendarID, objs); err != nil {
+	if err := r.Replace(ctx, sub.OwnerID, sub.CalendarID, objs); err != nil {
 		return err
 	}
 	sub.ETag, sub.LastModified = f.ETag, f.LastModified

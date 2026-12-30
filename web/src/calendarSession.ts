@@ -1,5 +1,6 @@
 import { liveCalendarSession } from './calendarHandoff';
 import { calendarCrypto, wipeCalendarAccount, type GuestOperation } from './calendarWasm';
+import { keepGrantMarks } from './grantMarks';
 import { openKeyringStore, KeyringError, loadCachedKek, type CachedKek } from './ky-ui/keyring';
 
 const epochKey = 'ky-calendar-revocation-epoch';
@@ -59,6 +60,10 @@ export async function dropEndedKey(kept: CachedKek) {
   channel?.close();
 }
 
+/** What a write sends beside its method and path. */
+export type SignedMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type SignedWrite = { body?: string; query?: string; ifMatch?: string; ifNoneMatch?: string };
+
 // A single document owns the Wasm instance. Aborting its lifetime also fences
 // pending fetches and late crypto results before another account can use them.
 export class CalendarSession {
@@ -67,6 +72,8 @@ export class CalendarSession {
   readonly lifetime = new AbortController();
   /** The Krotri Mail cell of the user's organization: mail to and from people outside is sealed for it. */
   mailCell?: string;
+  /** The server takes new shares of the user's own calendars, as its settings say. */
+  sharing = false;
   private readonly channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(channelName);
   private readonly initialEpoch: number | null;
   private checkedAt = 0;
@@ -159,7 +166,7 @@ export class CalendarSession {
   }
 
   /** With kept false the key is in this page's memory only, and the browser's store says nothing about it. */
-  use(kek: CachedKek, kept = true) { this.checkEpoch(); this.cached = kek; this.kept = kept; }
+  use(kek: CachedKek, kept = true) { this.checkEpoch(); this.cached = kek; this.kept = kept; keepGrantMarks(kept); }
 
   private async refresh() {
     this.checkedAt = 0;
@@ -201,6 +208,12 @@ export class CalendarSession {
     return calendarCrypto.shareCalendar({ ...request, Binding: this.session.proofBinding });
   }
 
+  async accessRequest(request: object) {
+    await this.guard(true);
+    if (!this.session) throw new Error('Calendar locked.');
+    return calendarCrypto.changeAccess({ ...request, Binding: this.session.proofBinding });
+  }
+
   /** An operation on an event with guests. The ones that only read don't ask for the session again. */
   async guestRequest(op: GuestOperation, snapshot: object, item: object, request: object) {
     await this.guard(op !== 'openInboxItem' && op !== 'guestPeople');
@@ -208,12 +221,13 @@ export class CalendarSession {
     return calendarCrypto.guests(op, snapshot, item, { ...request, Binding: this.session.proofBinding, ...(this.mailCell ? { Cell: this.mailCell } : {}) });
   }
 
-  /** A device proof over the method and path (decoded, as the server reads it) of one sealed object
-   * or metadata write. It does not sign the body. */
-  async writeProof(method: 'PUT' | 'DELETE', path: string) {
+  /** A device proof of one whole write, of a sealed object, its calendar's name, an inbox message or an outside calendar: `path` decoded,
+   * as the server reads it, and the rest exactly as it is sent. */
+  async writeProof(method: SignedMethod, path: string, { body = '', query = '', ifMatch = '', ifNoneMatch = '' }: SignedWrite = {}) {
     await this.guard(true);
     if (!this.session) throw new Error('Calendar locked.');
-    return calendarCrypto.writeProof({ Method: method, Path: path, Binding: this.session.proofBinding });
+    return calendarCrypto.writeProof({ Method: method, Path: path, Query: query, IfMatch: ifMatch, IfNoneMatch: ifNoneMatch,
+      Binding: this.session.proofBinding }, body);
   }
 
   async guard(force = false) {

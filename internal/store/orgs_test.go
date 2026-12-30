@@ -22,7 +22,7 @@ import (
 // its parent, p is platform-wide and off is a business feature off in multi-tenant mode.
 var tableClass = map[string]string{
 	"orgs": "p", "org_usage_buckets": "o", "owner_usage": "d",
-	"calendar_handoff": "d", "calendar_initial_key_setup": "d", // owned by the session
+	"calendar_handoff": "d", "calendar_initial_key_setup": "d", "native_phone_writers": "d", // owned by the session
 	"users": "o", "sessions": "d", "mfa_challenges": "d", "device_pairings": "o",
 	"groups": "o", "group_members": "o", "audit_records": "o", "server_settings": "p",
 	"calendars": "o", "calendar_meta": "p", "calendar_objects": "o", "calendar_changes": "d",
@@ -333,7 +333,7 @@ func TestNewRowsJoinTheirParentsOrg(t *testing.T) {
 		if err := cs.CreateSubscribedCalendar(ctx, &Calendar{ID: "fb", OwnerKind: "user", OwnerID: "ub", Slug: "feed", Name: "F"}, &Subscription{URLSealed: "x", URLHost: "example.com"}, 0, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := cs.ReplaceSubscriptionObjects(ctx, "fb", []*CalendarObject{{CalendarID: "fb", Name: "f1.ics", Component: "VEVENT", UID: "f1", ETag: "1", Data: ics}}, OwnerLimits{}, nil); err != nil {
+		if err := cs.ReplaceSubscriptionObjects(ctx, "ub", "fb", []*CalendarObject{{CalendarID: "fb", Name: "f1.ics", Component: "VEVENT", UID: "f1", ETag: "1", Data: ics}}, OwnerLimits{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, q := range []string{

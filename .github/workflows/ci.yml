@@ -227,7 +227,7 @@ jobs:
             unzip -l "$aar" | grep -q "jni/$abi/libgojni.so" || { echo "no $abi library" >&2; exit 1; }
           done
           unzip -p "$aar" classes.jar > "$RUNNER_TEMP/classes.jar"
-          for class in Mobile Account Calendar GeneratedKey KeyHandle Split; do
+          for class in Mobile Account Calendar GeneratedKey KeyHandle SealedEntry Split ToSign; do
             unzip -l "$RUNNER_TEMP/classes.jar" | grep -q "org/kysecurity/calendar/gocore/mobile/$class.class" || { echo "no $class" >&2; exit 1; }
           done
           # Compiling a consumer checks every method the app calls, with its Java signature.
@@ -438,7 +438,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     container:
-      image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
       options: --user 1001
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

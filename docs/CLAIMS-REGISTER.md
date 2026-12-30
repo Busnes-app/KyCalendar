@@ -14,8 +14,8 @@ exists and has passed review: owner decision D2, `sealedModeComplete` in
 `internal/config/hosted.go`, opened by the owner on 15 Dec 2026. The server side of sealing is
 built and tested: sealed objects, signed chains, wraps, sharing, scheduling, booking, feeds,
 meetings. The web client covers personal calendars and tasks, calendars other members share and
-sealed booking pages; sharing one's own calendar (built, switched off in the browser and on hosted servers until it
-can be stopped there), group calendars and scheduling in the browser, the desktop bridge and the Android app are separate work. Claims below about those parts
+sealed booking pages; sharing one's own calendar and stopping it is built and waits for the server's switch
+(`KYCALENDAR_SHARING`, off by default); group calendars and scheduling in the browser, the desktop bridge and the Android app are separate work. Claims below about those parts
 describe what the hosted build promises and what its tests pin, not something a hosted user can
 use yet.
 
@@ -82,7 +82,16 @@ Each claim says what it covers, what it does not, and where it is tested.
    calendar shared with a member opens in the browser only with its owner's signed chain, a grant the
    owner signed for that member and an identity of the owner the member accepted; the owner and the
    right to write come from those signatures, not from the server's list. *Tests:*
-   `TestSharedCalendarOpensForItsMember`, `TestSharedCalendarRefusesTampering`.
+   `TestSharedCalendarOpensForItsMember`, `TestSharedCalendarRefusesTampering`. When the owner stops
+   a share, the server closes the calendar to that person at once and takes no write until a new key
+   was made for those who stay; the person's old key opens nothing written from then on, and the
+   calendar's name counts only under the new key, where it stays only as the owner confirmed it. They may keep what they opened before, and what was
+   written before is not sealed again: somebody with their old key and a copy of the server's data can
+   read that part. A browser that saw the end of somebody's access refuses the records from before it.
+   *Tests:* `TestStopSharing`, `TestNameWithANewKey`, `TestHostedStopSharing`, `TestOlderGrantsAreRefused`,
+   `TestGrantHeadOfAClosedCalendar`, `TestHostedWriterRole`.
+   **Not claimed:** which of its people wrote an entry in a shared calendar. All of them hold its key, readers too, and
+   entries carry no signature of their writer, so that only editors change it is the server's word. The settings page says so (`PersonalSettings.test.tsx`).
 5. **Keys are trusted on first sight and pinned.** A later change to a pinned identity key blocks
    sharing and sealing to that account, and opening calendars it shares, until the user confirms the
    new safety number (`TestSharedCalendarOwnerKeyChange`). Comparing
@@ -90,8 +99,8 @@ Each claim says what it covers, what it does not, and where it is tested.
 6. **Verified clients and unverified web sessions differ.** The bridge, the native apps and Krotri
    Verify-pinned sessions run code that was checked. An unverified web session trusts the code the
    server serves, so a compromised server could take the keys that session unlocks. The claim is
-   "verified with Krotri Verify or our apps", and the web app shows a "not verified" notice
-   otherwise.
+   "verified with Krotri Verify or our apps". For everyone else the hosted web app says in
+   Settings → Account what someone using a browser trusts; it shows no notice on the pages.
 7. **Booking pages protect from data theft only.** A visitor's name and note are sealed in the
    visitor's browser against a stolen database or backup. A malicious running server could serve a
    modified page. The page says exactly this under the booking form (`web/src/pages/BookingPublic.tsx`).
@@ -142,7 +151,9 @@ Findings in these classes are accepted, not fixed, unless the owner reopens them
   changed by the server; only a device that saw the earlier skeleton notices.
 - **Old seeds cannot authenticate creation time.** A former holder who kept a calendar seed can
   forge a base claiming to predate a rotation. This is an integrity limit, not a confidentiality
-  one for content written under a clean version.
+  one for content written under a clean version. The server refuses new content under a replaced
+  version, so the former holder needs the server's help; a browser that hadn't seen the entry before
+  can't tell the difference.
 - **Plaintext on devices.** Desktop calendar apps behind the bridge hold plaintext in their own
   stores, as any calendar app does.
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Busnes-app/ky-primitives/suitedir"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/sso"
 	"github.com/Busnes-app/kycalendar/internal/store"
 )
@@ -107,7 +108,7 @@ func loopbackHost(host string) bool {
 const erasedAfter = "after:"
 
 // eraseAfterRestore deletes every account KyIdentity lists as erased, as user.erased does for
-// one (an account of another org than the entry's is left alone), and keeps the deletion of whoever has
+// one (an account of another org than the entry's only loses its access, for good), and keeps the deletion of whoever has
 // none here, then clears the pending mark.
 // Any failure leaves the mark, so the restored orgs stay unserved and the next poll goes on after the last
 // one that is done: a poll's time is too short for a long list.
@@ -159,11 +160,174 @@ func (s *Server) eraseSubject(ctx context.Context, bound string, e erasedSubject
 			u, err = s.directoryAccount(ctx, bound, e.Sub)
 		}
 	}
-	if err != nil || u == nil || store.OrgOf(u) != store.OrgID(e.OrgID) {
+	if err != nil || u == nil {
 		return err
 	}
-	if err := s.eraseAccount(ctx, u.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if store.OrgOf(u) == store.OrgID(e.OrgID) {
+		err = s.eraseAccount(ctx, u.ID)
+	} else { // KyIdentity uses no subject twice, so the person is gone; what is another org's stays, as for user.erased
+		err = s.store.Users().RevokeErasedSSOUser(ctx, u.ID)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// The routine read of the list repeats every erasure whose message never came. Once a day it starts over, for an
+// entry that KyIdentity shows only later, as when an organisation gets Calendar back.
+const (
+	erasedAgain   = 24 * time.Hour
+	erasedRunMost = 30 * time.Second
+	erasedWaitMax = 30 * time.Minute
+)
+
+// erasedPosition is store.ErasedPositionSetting: everybody up to this entry of the issuer's list is done. The
+// entry is named too, so that another list is noticed: one that starts again, or goes back to older numbers,
+// doesn't have the same entry there.
+type erasedPosition struct {
+	Issuer   string `json:"issuer"`
+	Revision int64  `json:"revision"` // 0: nobody yet
+	Entry    string `json:"entry"`    // SHA-256 of the person and their organisation
+	Began    int64  `json:"began"`    // when this pass left the start of the list
+}
+
+func (p erasedPosition) after(e erasedSubject) erasedPosition {
+	p.Revision, p.Entry = e.Revision, crypto.SHA256Hex([]byte(e.OrgID+" "+e.Sub))
+	return p
+}
+
+// erasedRetry is store.ErasedRetrySetting: it spaces the runs after one that failed without getting further,
+// whichever server is elected by then.
+type erasedRetry struct {
+	Wait int64 `json:"wait"` // in seconds; 0: the last run didn't fail
+	At   int64 `json:"at"`   // no run before this time
+}
+
+func (r erasedRetry) after(now time.Time) erasedRetry {
+	wait := min(max(2*time.Duration(r.Wait)*time.Second, 2*OrgsInterval), erasedWaitMax)
+	return erasedRetry{Wait: int64(wait.Seconds()), At: now.Add(wait - OrgsInterval/2).Unix()} // before the run it lets through
+}
+
+// SyncErased applies KyIdentity's list of erased people (GET /api/suite/erased) as it grows, so that an erasure
+// whose message was lost is made up for. Multi-tenant installs with a live KyIdentity provider only.
+//
+// Two servers may do this at once: an erasure can be repeated, and each writes only a position whose people it
+// found done, so the worst is that some are read again.
+func (s *Server) SyncErased(ctx context.Context) {
+	// With ctx over, this server stops, or isn't the elected one any more.
+	if err := s.syncErased(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("suite: erased: %s", store.LogText(err))
+	}
+}
+
+func (s *Server) syncErased(ctx context.Context) error {
+	ten, err := s.store.Tenancy(ctx)
+	if err != nil || !ten.Multi {
 		return err
 	}
-	return nil
+	p := s.signin.Load()
+	if p == nil || p.Kind != sso.KindKyIdentity {
+		return nil
+	}
+	v, err := s.store.Settings().GetSettings(ctx, sso.KeyBound, store.ErasedPendingSetting, store.ErasedPositionSetting, store.ErasedRetrySetting)
+	if err != nil {
+		return err
+	}
+	if v[sso.KeyBound] != p.Binding || v[store.ErasedPendingSetting] != "" { // eraseAfterRestore reads all of it first
+		return nil
+	}
+	var retry, next erasedRetry
+	_ = json.Unmarshal([]byte(v[store.ErasedRetrySetting]), &retry) // none or unreadable: run now
+	if wait := time.Until(time.Unix(retry.At, 0)); wait > 0 && wait <= erasedWaitMax {
+		return nil
+	}
+	further, err := s.readErased(ctx, p, v[store.ErasedPositionSetting])
+	if err != nil && !further {
+		next = retry.after(time.Now())
+	}
+	if next != retry {
+		err = errors.Join(err, s.saveErased(ctx, store.ErasedRetrySetting, next))
+	}
+	return err
+}
+
+// saveErased stores what a run found, also when ctx ended it.
+func (s *Server) saveErased(ctx context.Context, key string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.store.Settings().SetSetting(ctx, key, string(raw))
+}
+
+// readErased reads the list from its position to its end, as far as erasedRunMost allows, and says whether the
+// position got further. Whoever can't be erased now holds the position, not the people behind them.
+func (s *Server) readErased(ctx context.Context, p *sso.Provider, position string) (further bool, err error) {
+	bound := p.Binding
+	dir, err := p.SuiteDirectory()
+	if err != nil {
+		return false, err
+	}
+	var stored erasedPosition
+	_ = json.Unmarshal([]byte(position), &stored) // none or unreadable: read all
+	now := time.Now()
+	start := erasedPosition{Issuer: bound, Began: now.Unix()}
+	at := stored
+	if age := now.Sub(time.Unix(at.Began, 0)); at.Issuer != bound || at.Revision <= 0 || age < 0 || age >= erasedAgain {
+		at = start
+	}
+	runCtx, cancel := context.WithTimeout(ctx, erasedRunMost)
+	defer cancel()
+	defer func() {
+		if at == stored || at.Revision == 0 && stored.Revision == 0 {
+			return
+		}
+		if serr := s.saveErased(ctx, store.ErasedPositionSetting, at); serr != nil {
+			further, err = false, errors.Join(err, serr)
+		}
+	}()
+	since, check := max(at.Revision-1, 0), at.Revision > 0
+	var held error
+	stop := func(err error) (bool, error) {
+		if further && runCtx.Err() != nil { // out of time: the next run goes on from here
+			err = nil
+		}
+		return further, errors.Join(held, err)
+	}
+	for {
+		page, more, err := suiteErased(runCtx, dir, since)
+		if err != nil {
+			return stop(err)
+		}
+		if check { // the page begins with the entry of the position, if it is still the same list
+			check = false
+			if len(page) == 0 || at.after(page[0]) != at {
+				at, since = start, 0
+				continue
+			}
+		}
+		for _, e := range page {
+			since = e.Revision
+			if e.Revision == at.Revision {
+				continue
+			}
+			if err := s.eraseSubject(runCtx, bound, e); err != nil {
+				if runCtx.Err() != nil {
+					return stop(err)
+				}
+				if held == nil {
+					held = fmt.Errorf("the erasure at revision %d waits: %w", e.Revision, err)
+				}
+			}
+			if held == nil {
+				at, further = at.after(e), true
+			}
+		}
+		if !more {
+			return further, held
+		}
+	}
 }
