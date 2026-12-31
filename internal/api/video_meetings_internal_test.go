@@ -196,9 +196,10 @@ func (r *meetRig) object(t *testing.T, uid string) *store.CalendarObject {
 	return o
 }
 
+// view lists the two months from the event's own start, so a test may date it from today.
 func (r *meetRig) view(t *testing.T, uid string) eventView {
 	t.Helper()
-	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	from := time.Unix(r.object(t, uid).FirstStart, 0).UTC()
 	out, apiErr := r.s.expandEvents(context.Background(), r.org, []*store.Calendar{r.cal}, nil, from, from.AddDate(0, 2, 0), time.UTC)
 	if apiErr != nil {
 		t.Fatal(apiErr.msg)
