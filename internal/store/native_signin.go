@@ -216,9 +216,14 @@ const (
 	EndRevoked LoginEnd = iota // NativeSessionRevoked
 	EndExpired                 // NativeSessionExpired
 	EndByHand                  // NativeSignedOutByHand
+	// EndRestored is EndExpired for a login that ended only because the provider was restored: it notes the
+	// live web sign-ins whose browsers keep their calendar key (SignInRestored). Any other end takes the note away.
+	EndRestored
+	endExport // EndExpired for export-only sign-ins, which keep no key: the notes of ordinary ones stay
 )
 
-// end ends the sessions that match where: deleted, or with EndExpired put past their deadline. EndByHand
+// end ends the sessions that match where: deleted, or with EndExpired put past their deadline. where also
+// has to fit restored_sign_ins, but for endExport. EndByHand
 // also counts for the sign-ins that had ended before, the tombstones that match earlier: a lost phone's may
 // have expired; only org's, if it is not "". Nothing takes it back. However the login ends, those tombstones
 // are kept for NativeTombstoneTTL from now at least: another logout may follow, and the phone has to ask. So is
@@ -231,8 +236,13 @@ func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where s
 	defer func() { _ = tx.Rollback() }()
 	now := time.Now().UTC()
 	keep := `UPDATE native_session_tombstones SET ` + keepLonger
+	if how == EndRestored {
+		if err := s.noteRestored(ctx, tx, where, args, now); err != nil {
+			return err
+		}
+	}
 	switch how {
-	case EndExpired:
+	case EndExpired, EndRestored, endExport:
 		if _, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ?, `+keepLonger+` WHERE `+where), append([]any{now.Add(-time.Hour), now, now}, args...)...); err != nil {
 			return err
 		}
@@ -256,11 +266,44 @@ func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where s
 			return err
 		}
 	}
+	if how != EndRestored && how != endExport {
+		if err := s.store.forgetRestored(ctx, tx, where, args); err != nil {
+			return err
+		}
+	}
 	endedArgs := append(append([]any{now, now}, earlierArgs...), string(org), string(org))
 	if _, err := tx.ExecContext(ctx, s.store.rebind(keep+` WHERE `+earlier+` AND (? = '' OR org_id = ?)`), endedArgs...); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// noteRestored notes the sign-ins that match where, before they end. One that is over already ended for another
+// reason, and an app or an export keeps no key in a browser. PostgreSQL locks the sessions first: a stricter
+// end beside this one either deleted them before, or waits and then finds the notes (forgetRestored).
+func (s *sessionStore) noteRestored(ctx context.Context, tx *sql.Tx, where string, args []any, now time.Time) error {
+	q := `INSERT INTO restored_sign_ins (token_hash, user_id, sso_sid, created_at, expires_at)
+SELECT token_hash, user_id, sso_sid, created_at, COALESCE(hard_expires_at, expires_at) FROM sessions
+WHERE ` + where + ` AND NOT native AND NOT export_only AND expires_at > ? AND COALESCE(hard_expires_at, expires_at) > ?`
+	if s.store.driver == "postgres" {
+		q += ` FOR UPDATE`
+	}
+	_, err := tx.ExecContext(ctx, s.store.rebind(q+` ON CONFLICT DO NOTHING`), append(args[:len(args):len(args)], now, now)...)
+	return err
+}
+
+// forgetRestored takes the notes that match where away, so that those browsers lose their key. Always after
+// the statement that ends the sessions, in the same transaction (noteRestored).
+func (s *SQLStore) forgetRestored(ctx context.Context, tx *sql.Tx, where string, args []any) error {
+	_, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM restored_sign_ins WHERE `+where), args...)
+	return err
+}
+
+func (s *sessionStore) SignInRestored(ctx context.Context, tokenHash string, now time.Time) (bool, error) {
+	var n int
+	err := s.store.db.QueryRowContext(ctx, s.store.rebind(`SELECT COUNT(1) FROM restored_sign_ins n JOIN users u ON u.id = n.user_id JOIN orgs o ON o.id = u.org_id
+WHERE n.token_hash = ? AND n.expires_at > ? AND u.status <> 'inactive' AND o.status <> 'deleted'`), tokenHash, now.UTC()).Scan(&n)
+	return n > 0, err
 }
 
 // sidHash is what sess's tombstone keeps of its login's sid; "" for a session that leaves none.

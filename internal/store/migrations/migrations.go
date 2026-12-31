@@ -692,6 +692,20 @@ INSERT INTO task_search(task_search) VALUES ('rebuild');`, Postgres: `SELECT 1;`
 	{Version: 71, Name: "chain_signers", SQLite: chainSigners, Postgres: chainSigners, PostgresLockTimeout: "5s"},
 	{Version: 72, Name: "native_phone_writers", SQLite: nativePhoneWriters, Postgres: nativePhoneWriters, PostgresLockTimeout: "5s"},
 	{Version: 73, Name: "subscription_claims", SQLite: subscriptionClaims("DATETIME"), Postgres: subscriptionClaims("TIMESTAMPTZ"), PostgresLockTimeout: "5s"},
+	{Version: 74, Name: "restored_sign_ins", SQLite: restoredSignIns("DATETIME"), Postgres: restoredSignIns("TIMESTAMPTZ"), PostgresLockTimeout: "5s"},
+}
+
+// The web sign-ins that ended only because KyIdentity was restored (store.EndRestored), whose browsers keep
+// their calendar key. sso_sid and created_at are the session's, so that a later logout finds its row here
+// as well; expires_at is the session's last deadline. No reference to sessions: the row outlives the session.
+func restoredSignIns(timestamp string) string {
+	return `CREATE TABLE restored_sign_ins (
+ token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ sso_sid TEXT NOT NULL, created_at ` + timestamp + ` NOT NULL, expires_at ` + timestamp + ` NOT NULL
+);
+CREATE INDEX restored_sign_ins_user ON restored_sign_ins(user_id);
+CREATE INDEX restored_sign_ins_sid ON restored_sign_ins(sso_sid);
+CREATE INDEX restored_sign_ins_expiry ON restored_sign_ins(expires_at);`
 }
 
 // claimed_until keeps a subscription for the server that checks it now, until then at the latest.

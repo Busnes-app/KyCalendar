@@ -20,6 +20,7 @@ import (
 	"github.com/Busnes-app/ky-primitives/syncauth"
 	"github.com/Busnes-app/kycalendar/internal/auth"
 	"github.com/Busnes-app/kycalendar/internal/config"
+	"github.com/Busnes-app/kycalendar/internal/crypto"
 	"github.com/Busnes-app/kycalendar/internal/feed"
 	"github.com/Busnes-app/kycalendar/internal/kymessages"
 	"github.com/Busnes-app/kycalendar/internal/kypost"
@@ -565,7 +566,14 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_expired"})
 	case auth.SignedOut(err):
 		if s.hosted() && hasSessionCookie(r) {
-			s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
+			code := "session_revoked" // the page drops its calendar key
+			if restored, err := s.signInRestored(r); err != nil {
+				s.writeUnavailable(w, err)
+				break
+			} else if restored {
+				code = "session_restored" // it locks, and keeps the key
+			}
+			s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": code})
 			break
 		}
 		s.writeError(w, http.StatusUnauthorized, "Authentication required")
@@ -721,6 +729,17 @@ func isUnsafeMethod(method string) bool {
 func hasSessionCookie(r *http.Request) bool {
 	cookie, err := r.Cookie(auth.SessionCookieName)
 	return err == nil && cookie.Value != ""
+}
+
+// signInRestored reports whether a signed-out request's web session ended only because KyIdentity was
+// restored (store.SignInRestored). Its cookie opens nothing else, and the browser drops it at the session's
+// last deadline.
+func (s *Server) signInRestored(r *http.Request) (bool, error) {
+	cookie, err := r.Cookie(auth.SessionCookieName)
+	if !s.hosted() || bearerRequest(r) || err != nil || cookie.Value == "" {
+		return false, nil
+	}
+	return s.store.Sessions().SignInRestored(r.Context(), crypto.SHA256Hex([]byte(cookie.Value)), time.Now())
 }
 
 // crossSite reports a browser request from another site. Non-browser clients omit

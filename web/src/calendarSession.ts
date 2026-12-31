@@ -1,5 +1,5 @@
 import { KEY_LEFT } from './api';
-import { liveCalendarSession } from './calendarHandoff';
+import { liveCalendarSession, SessionRestored } from './calendarHandoff';
 import { storeKeyAgain } from './calendarAccount';
 import { calendarCrypto, wipeCalendarAccount, type AccountIdentity, type GuestOperation } from './calendarWasm';
 import { keepGrantMarks } from './grantMarks';
@@ -120,6 +120,7 @@ export class CalendarSession {
     document.addEventListener('visibilitychange', this.wake, options);
     window.addEventListener('pagehide', () => this.lock(), options);
     window.addEventListener('ky-calendar-session-revoked', () => { void this.revoke(); }, options);
+    window.addEventListener('ky-calendar-session-restored', () => this.lock(), options);
     this.timer = setInterval(this.wake, maxAge);
   }
 
@@ -143,6 +144,13 @@ export class CalendarSession {
     if (this.lifetime.signal.aborted) return;
     this.close();
     this.locked();
+  }
+
+  /** What the server's word on the sign-in means here. After a restore of KyIdentity only this tab locks: the key in the
+   * browser may be the last one that opens the account's copy. Each other tab asks for itself. */
+  private async signInOver(error: unknown) {
+    if (error instanceof SessionRestored) this.lock();
+    if (error instanceof KeyringError && error.code === 'binding_expired') await this.revoke();
   }
 
   // Sign-out must clear the shared key even from a tab that already locked itself.
@@ -178,7 +186,7 @@ export class CalendarSession {
   async start(accountID: string) {
     this.checkEpoch();
     const session = await liveCalendarSession().catch(async error => {
-      if (error instanceof KeyringError && error.code === 'binding_expired') await this.revoke();
+      await this.signInOver(error);
       throw error;
     });
     this.checkEpoch();
@@ -224,7 +232,7 @@ export class CalendarSession {
       }
       this.checkedAt = Date.now();
     } catch (error) {
-      if (error instanceof KeyringError && error.code === 'binding_expired') await this.revoke();
+      await this.signInOver(error);
       throw error;
     }
   }

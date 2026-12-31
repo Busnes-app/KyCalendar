@@ -136,7 +136,8 @@ export const App: React.FC = () => {
       }
       const a = authResp.ok ? await authResp.json() : { authenticated: false };
       // Only the server's own word ends it. A 403 org_not_active or a proxy's refusal says nothing about the sign-in.
-      if (__KY_HOSTED_WEB__ && authResp.status === 200 && a.authenticated === false) setKeyLeft(await (await import('./calendarSession')).endedKeyLeft(kept));
+      // After a restore of KyIdentity (`restored`) the key stays: it may be the last one that opens the calendar.
+      if (__KY_HOSTED_WEB__ && authResp.status === 200 && a.authenticated === false && a.restored !== true) setKeyLeft(await (await import('./calendarSession')).endedKeyLeft(kept));
       if (a.authenticated) {
         if (!kept) setKeyLeft(false); // it went meanwhile; one that is still here is judged by the unlock
         setUser(a.exportOnly === true ? { ...a.user, exportOnly: true, orgLeaving: a.orgLeaving === true } : a.user);

@@ -828,6 +828,9 @@ func (s *Server) handleBackchannelLogout(w http.ResponseWriter, r *http.Request)
 		}
 	case "sign_in_again", store.ReasonOrgNotActive: // KyIdentity was restored, or its stop is not known here
 		how = store.EndExpired
+		if claims.Restored && p.Kind == sso.KindKyIdentity && s.hosted() { // only a hosted browser holds a key
+			how = store.EndRestored
+		}
 	case "access_revoked": // somebody ended the login on purpose, in words
 		how = store.EndByHand
 	}

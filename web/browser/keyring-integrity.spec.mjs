@@ -995,6 +995,54 @@ test('a key kept for a sign-in that ended while no page was open is gone before 
   expect(keys()).toEqual({ asked: 1, left: 0 });
 });
 
+test('a key kept for a sign-in that a restore of KyIdentity ended stays for the next one, until a stricter end', async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  let keys = await opensAfterItsSignInEnded(page, { json: { authenticated: false, restored: true } });
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  expect(keys()).toEqual({ asked: 1, left: 1 });
+  expect(await epochOf(page)).toBe(0);
+  // The sign-in is ended for another reason as well: the server no longer speaks of a restore.
+  await page.unrouteAll();
+  await page.route('**/api/auth/me', route => route.fulfill(signedOut));
+  await page.route('**/api/sso/kysignon/login*', route => route.fulfill({ status: 503, json: {} }));
+  await page.reload();
+  await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
+  expect(await keptKeys(page)).toBe(0);
+});
+
+for (const how of ['restored', 'revoked']) {
+  test(`an open calendar whose sign-in was ${how} ${how === 'restored' ? 'opens again with the key it kept, and stores the copy' : 'keeps nothing that opens it'}`, async ({ page, context }) => {
+    const session = await enrolledBrowserAccount(context, page);
+    const other = await context.newPage();
+    for (const tab of [page, other]) {
+      await tab.goto('/');
+      await expect(shown(tab).first()).toBeAttached();
+    }
+    // KyIdentity gives another key from now on, which doesn't open the account's copy.
+    session.newKey();
+    session.revoked = how === 'restored' ? 'restored' : true;
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
+    expect(await keptKeys(page)).toBe(how === 'restored' ? 1 : 0);
+    expect(await epochOf(page)).toBe(how === 'restored' ? 0 : 1);
+    // The other tab asks for itself, and says the same.
+    await other.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(other.getByRole('heading', { name: 'Unlock Calendar' })).toBeVisible();
+    await expect(shown(other)).toHaveCount(0);
+    session.revoked = false;
+    await page.getByRole('button', { name: 'Unlock with' }).click();
+    if (how === 'revoked') {
+      await expect(page.getByRole('heading', { name: 'Your calendar can’t be opened here' })).toBeVisible();
+      return;
+    }
+    await expect(shown(page).first()).toBeAttached();
+    await expectSafetyNumber(page, session.safetyNumber);
+    await page.getByRole('group', { name: 'Encryption key' }).getByRole('button', { name: 'Store my key again' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Your key is stored.' })).toBeVisible();
+  });
+}
+
 for (const [who, answer] of Object.entries({
   'a suspended organization': { status: 403, json: { error: 'Not active', code: 'org_not_active' } },
   'a proxy': { status: 404, body: 'Not found' },

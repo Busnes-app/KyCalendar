@@ -92,6 +92,7 @@ From version 20 on, one SQL text serves both, apart from column types and the ta
 | `schema_migrations` | `mig.go:968` / `:961` | P | Schema version |
 | `users` | `mig.go:25` / `:106` | O | Root of every org's data. `username UNIQUE` (`mig.go:27`) stays global: in multi-tenant mode KyIdentity's username is the email and globally unique (T D5). Email is not unique here (`mig.go:46`), and KyIdentity keeps it globally unique (T D5). |
 | `sessions` | `mig.go:49` / `:130` | D | `user_id` FK, cascade |
+| `restored_sign_ins` | migration 74 | D | `user_id` FK, cascade. Browser sign-ins that a restore of KyIdentity ended, by token hash. Rows expire. |
 | `mfa_challenges` | `mig.go:191` / `:199` | D | `user_id` FK |
 | `device_pairings` | `mig.go:227` / `:240` | O | `user_id` has **no FK** (recreated in v5). The feature is removed (`AGENTS.md:300`). The org column lets the purge find any leftover rows without proving a join. |
 | `groups` | `mig.go:74` / `:155` | O | `display_name UNIQUE` stays global (D9) |
@@ -478,6 +479,8 @@ ends sessions by `sid` or by `sub` (`sso_handlers.go:387-392`). Before anything 
   doesn't already know it as stopped, and answers `503` when it can't, before the `jti` is spent. If the
   org or the person is off here, it ends nothing. If both still look active, the person's own update is
   late or lost, and it expires the sessions. `sign_in_again` expires them too, instead of revoking them.
+  With `ky_restored: true` beside it, the browsers signed in there keep their calendar key, until the
+  login ends for any other reason.
   No reason, `access_revoked` or an unknown one ends them as above; the first two also tell the phone that
   somebody ended its sign-in on purpose.
 

@@ -4,7 +4,7 @@ import { liveCalendarSession } from './calendarHandoff';
 import { loadCachedKek, type CachedKek } from './ky-ui/keyring';
 
 const store = vi.hoisted(() => ({ deleteKek: vi.fn(), purgeSeeds: vi.fn() }));
-vi.mock('./calendarHandoff', () => ({ liveCalendarSession: vi.fn() }));
+vi.mock('./calendarHandoff', async importActual => ({ ...await importActual<typeof import('./calendarHandoff')>(), liveCalendarSession: vi.fn() }));
 vi.mock('./calendarWasm', () => ({ wipeCalendarAccount: vi.fn() }));
 vi.mock('./ky-ui/keyring', async importActual => ({
   ...await importActual<typeof import('./ky-ui/keyring')>(), openKeyringStore: () => store, loadCachedKek: vi.fn(),

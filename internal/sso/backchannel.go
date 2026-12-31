@@ -23,6 +23,8 @@ type LogoutClaims struct {
 	IssuedAt  time.Time
 	OrgID     string // KyIdentity sends org_id in multi-tenant mode only
 	Reason    string // KyIdentity's ky_reason; "" only without the claim: somebody ended the login on purpose
+	// Restored: the login ended only because KyIdentity was restored (ky_restored), so a browser may keep its keys.
+	Restored bool
 	// JWTID and ReplayUntil feed the receiver's replay ledger: the token is accepted at most
 	// once, and only until ReplayUntil.
 	JWTID       string
@@ -53,6 +55,7 @@ func (f *oauthFlow) verifyLogout(ctx context.Context, raw string) (*LogoutClaims
 		Events map[string]json.RawMessage `json:"events"`
 		OrgID  string                     `json:"org_id"`
 		Reason json.RawMessage            `json:"ky_reason"` // null is present too
+		Back   json.RawMessage            `json:"ky_restored"`
 	}
 	if err := token.Claims(&claims); err != nil || claims.Nonce != nil || claims.IAT == 0 || claims.JTI == "" || (claims.Sub == "" && claims.SID == "") {
 		return nil, ErrInvalidLogoutToken
@@ -76,7 +79,8 @@ func (f *oauthFlow) verifyLogout(ctx context.Context, raw string) (*LogoutClaims
 			reason = "unknown"
 		}
 	}
-	return &LogoutClaims{Subject: claims.Sub, SessionID: claims.SID, IssuedAt: iat.UTC(), OrgID: claims.OrgID, Reason: reason, JWTID: claims.JTI, ReplayUntil: until}, nil
+	restored := string(claims.Back) == "true" && reason == "sign_in_again" // any other value or reason: no
+	return &LogoutClaims{Subject: claims.Sub, SessionID: claims.SID, IssuedAt: iat.UTC(), OrgID: claims.OrgID, Reason: reason, Restored: restored, JWTID: claims.JTI, ReplayUntil: until}, nil
 }
 
 // jwtType reads the protected header's typ; call it only after the signature verified.

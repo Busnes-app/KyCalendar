@@ -369,7 +369,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
       }
       if (path === '/api/sso/kysignon/login' || path === '/api/auth/sso/keyring-binding') return signIn(route, request, path);
       if (path === account + '/keyring') return storeCopy(route, request);
-      if (path === '/api/auth/session' && session.revoked) return route.fulfill({ status: 401, json: { code: 'session_revoked' } });
+      if (path === '/api/auth/session' && session.revoked) return route.fulfill({ status: 401, json: { code: session.revoked === 'restored' ? 'session_restored' : 'session_revoked' } });
       if (path === '/api/e2ee/v1/calendars' && request.method() === 'POST') {
         const body = request.postDataJSON();
         session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });

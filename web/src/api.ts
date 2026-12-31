@@ -20,6 +20,7 @@ export async function secureFetch(input: RequestInfo | URL, init: RequestInit = 
   if (__KY_HOSTED_WEB__ && response.status === 401) {
     const body = await response.clone().json().catch(() => null);
     if (body?.code === 'session_revoked') window.dispatchEvent(new Event('ky-calendar-session-revoked'));
+    if (body?.code === 'session_restored') window.dispatchEvent(new Event('ky-calendar-session-restored'));
     if (body?.code === 'reload_required') throw new ReloadRequired();
   }
   await announceOrgNotActive(response);

@@ -402,7 +402,7 @@ type SessionStore interface {
 	// DeleteExpiredSession deletes tokenHash only if it is expired at now (idle or hard cap)
 	// and reports whether a row was deleted.
 	DeleteExpiredSession(ctx context.Context, tokenHash string, now time.Time) (bool, error)
-	// DeleteSession deletes every named session in one statement: all of them end, or none.
+	// DeleteSession deletes every named session in one transaction: all of them end, or none.
 	DeleteSession(ctx context.Context, tokenHashes ...string) error
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// EndSSOSubject ends the sessions of the accounts issuer signs in as subject whose
@@ -418,6 +418,10 @@ type SessionStore interface {
 	EndExportSignIns(ctx context.Context, sid, issuer, subject string, cutoff, fenceUntil time.Time) error
 	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
+	// SignInRestored reports that a web session ended only because the provider was restored (EndRestored),
+	// so its browser may keep its calendar key. False once anything else ended that login or account, once
+	// the org is deleted, and after the session's last deadline.
+	SignInRestored(ctx context.Context, tokenHash string, now time.Time) (bool, error)
 	CleanExpiredSessions(ctx context.Context) error
 	// CreateNativeFlow stores a pending native sign-in under per-prefix quotas
 	// (ErrNativeFlowQuota); ConsumeNativeFlow deletes and returns a live one (ErrNotFound).
