@@ -518,9 +518,6 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 		if sess.Native {
 			return nil, nil, sm.nativeEnd(r.Context(), tokenHash, ErrSessionRevoked)
 		}
-		if err != nil {
-			return nil, nil, errors.Join(store.ErrNotFound, errSessionStays, err) // signed out all the same
-		}
 		return nil, nil, store.ErrNotFound
 	}
 	if paused || org == store.OrgStopped {
@@ -582,22 +579,24 @@ func (sm *SessionManager) AuthenticateRequest(r *http.Request) (*store.User, *st
 	return user, sess, nil
 }
 
-// errSessionStays comes with an ErrNotFound for a session whose account ended and whose row could not be deleted.
-var errSessionStays = errors.New("ended session not deleted")
-
 // CookieSessionOver reports whether the presented session cookie names no session any more. One that is
 // there but doesn't serve this request (a stopped org's, an export-only one) is not over, and any other
 // error is not knowing. Of several such cookies only the first is ever looked up, so they are not over.
 func (sm *SessionManager) CookieSessionOver(r *http.Request) (bool, error) {
-	if len(r.CookiesNamed(SessionCookieName)) > 1 {
-		return false, nil
+	cookies := r.CookiesNamed(SessionCookieName)
+	if len(cookies) != 1 {
+		return len(cookies) == 0, nil
 	}
 	r = r.Clone(r.Context())
 	r.Header.Del("Authorization") // AuthenticateRequest would go by a bearer token instead
 	_, _, err := sm.AuthenticateRequest(r)
+	if errors.Is(err, store.ErrNotFound) {
+		// Also the answer when only something about the account is missing, or its session could not be deleted.
+		if _, err = sm.store.Sessions().GetSession(r.Context(), crypto.SHA256Hex([]byte(cookies[0].Value))); err == nil {
+			return false, errors.New("the session is there, but its account is not known")
+		}
+	}
 	switch {
-	case errors.Is(err, errSessionStays):
-		return false, err
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrSessionExpired):
 		return true, nil
 	case err == nil, SignedOut(err), errors.Is(err, ErrOrgNotActive), errors.Is(err, ErrExportOnly), errors.Is(err, ErrPasswordChangeRequired):

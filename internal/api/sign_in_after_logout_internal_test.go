@@ -262,26 +262,53 @@ func TestAStartWaitsUntilTheSessionIsKnown(t *testing.T) {
 	}
 }
 
-type noDeletes struct{ store.Store }
-
-func (d noDeletes) Sessions() store.SessionStore { return noDeletesSessions{d.Store.Sessions()} }
-
-type noDeletesSessions struct{ store.SessionStore }
-
-func (noDeletesSessions) DeleteSession(context.Context, ...string) error {
-	return errors.New("injected")
+// signedOutOnly answers "signed out" for a session whose row it leaves in place.
+type signedOutOnly struct {
+	store.Store
+	deletes bool // refuse the delete; else miss the account's installer record
 }
 
-// The session of an account that ended is deleted when it is next used. Until that worked it is there.
-func TestAStartWaitsUntilAnEndedAccountsSessionIsDeleted(t *testing.T) {
-	b := newBrowser(t)
-	if _, err := rawSQL(t, b.s).Exec(`UPDATE users SET status = 'disabled' WHERE id = $1`, b.alice.ID); err != nil {
-		t.Fatal(err)
+func (d signedOutOnly) InstallerUserAllowed(ctx context.Context, u *store.User) (bool, error) {
+	if !d.deletes {
+		return false, store.ErrNotFound
 	}
-	works := b.s.sessions
-	b.s.sessions = auth.NewSessionManager(noDeletes{b.s.store}, b.s.config.Security)
-	b.me("not deleted", 200, "", false)
-	b.starts("not deleted", 503, "unavailable")
-	b.s.sessions = works
-	b.starts("deleted", 200, "")
+	return d.Store.InstallerUserAllowed(ctx, u)
+}
+
+func (d signedOutOnly) Sessions() store.SessionStore {
+	if d.deletes {
+		return noDeletes{d.Store.Sessions()}
+	}
+	return d.Store.Sessions()
+}
+
+type noDeletes struct{ store.SessionStore }
+
+func (noDeletes) DeleteSession(context.Context, ...string) error { return errors.New("injected") }
+
+// /api/auth/me says signed out also when the account's installer record is missing, or when the session of an
+// account that ended could not be deleted. The session is there all the same.
+func TestAStartWaitsWhileASignedOutSessionIsStillThere(t *testing.T) {
+	for name, c := range map[string]struct {
+		status  string
+		deletes bool
+		want    int // of a start once the store works again
+		code    string
+	}{
+		"no installer record": {"active", false, 403, "csrf_failed"},
+		"not deleted":         {"disabled", true, 200, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBrowser(t)
+			if _, err := rawSQL(t, b.s).Exec(`UPDATE users SET status = $1 WHERE id = $2`, c.status, b.alice.ID); err != nil {
+				t.Fatal(err)
+			}
+			works := b.s.sessions
+			b.s.sessions = auth.NewSessionManager(signedOutOnly{b.s.store, c.deletes}, b.s.config.Security)
+			b.me("signed out", 200, "", false)
+			b.starts("signed out", 503, "unavailable")
+			b.s.sessions = works
+			b.starts("known again", c.want, c.code)
+		})
+	}
 }
