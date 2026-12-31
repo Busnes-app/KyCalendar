@@ -17,7 +17,7 @@ const artifacts = "artifacts"
 
 // visitStep is one thing a person does in a hosted app (images/browser/visit.mjs).
 type visitStep struct {
-	Do    string `json:"do"` // Calendar: create, see, miss, delete; Mail: write, attempt, read, none, draft; Drive: see visit.mjs
+	Do    string `json:"do"` // Calendar: create, see, miss, again, delete; Mail: write, attempt, read, none, draft; Drive: see visit.mjs
 	Title string `json:"title"`
 	To    string `json:"to,omitempty"`
 	Text  string `json:"text,omitempty"`
