@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -244,4 +246,28 @@ func TestAStartWaitsUntilTheSessionIsKnown(t *testing.T) {
 			b.me("known again", 200, "", true)
 		})
 	}
+}
+
+type noDeletes struct{ store.Store }
+
+func (d noDeletes) Sessions() store.SessionStore { return noDeletesSessions{d.Store.Sessions()} }
+
+type noDeletesSessions struct{ store.SessionStore }
+
+func (noDeletesSessions) DeleteSession(context.Context, ...string) error {
+	return errors.New("injected")
+}
+
+// The session of an account that ended is deleted when it is next used. Until that worked it is there.
+func TestAStartWaitsUntilAnEndedAccountsSessionIsDeleted(t *testing.T) {
+	b := newBrowser(t)
+	if _, err := rawSQL(t, b.s).Exec(`UPDATE users SET status = 'disabled' WHERE id = $1`, b.alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	works := b.s.sessions
+	b.s.sessions = auth.NewSessionManager(noDeletes{b.s.store}, b.s.config.Security)
+	b.me("not deleted", 200, "", false)
+	b.starts("not deleted", 503, "unavailable")
+	b.s.sessions = works
+	b.starts("deleted", 200, "")
 }
