@@ -182,7 +182,7 @@ func TestAnUnknownEndIsUnavailable(t *testing.T) {
 func (w *pauseWorld) idle(hours int) {
 	w.Helper()
 	made := w.clock().UTC().Add(-time.Duration(hours) * time.Hour)
-	res, err := rawSQL(w.T, w.s).Exec(`UPDATE sessions SET created_at = ?, expires_at = ?, hard_expires_at = ? WHERE NOT native`,
+	res, err := rawSQL(w.T, w.s).Exec(`UPDATE sessions SET created_at = $1, expires_at = $2, hard_expires_at = $3 WHERE NOT native`,
 		made, made.Add(8*time.Hour), made.Add(24*time.Hour))
 	if err != nil {
 		w.Fatal(err)
