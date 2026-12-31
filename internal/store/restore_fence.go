@@ -55,9 +55,10 @@ type RestoredReport struct {
 // Behind reports whether the marks show that the database was restored.
 func (r RestoredReport) Behind() bool { return r.Unmarked || r.Mark < r.Bucket }
 
-// restoredEnds is what ResetAfterRestore deletes, by what an operator calls the rows.
+// restoredEnds is what ResetAfterRestore deletes, by what an operator calls the rows. Sign-ins that are over
+// and only kept (idleKept) don't count.
 var restoredEnds = []struct{ name, from string }{
-	{"sign-ins", "sessions"}, {"unfinished second factors", "mfa_challenges"}, {"device pairings", "device_pairings"},
+	{"sign-ins", "sessions WHERE expires_at > 'epoch'"}, {"unfinished second factors", "mfa_challenges"}, {"device pairings", "device_pairings"},
 	{"app passwords", "app_passwords"}, {"queued invitations", "scheduling_outbox WHERE status = 'pending'"},
 }
 

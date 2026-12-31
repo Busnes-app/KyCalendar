@@ -157,8 +157,8 @@ func TestTheCleanUpLeavesARenewedSignIn(t *testing.T) {
 		if err := s.Users().CreateUser(ctx, u); err != nil {
 			t.Fatal(err)
 		}
-		for _, token := range []string{"renewed", "over"} {
-			if err := s.sessions.CreateSession(ctx, &Session{TokenHash: token, UserID: u.ID, CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Second), HardExpiresAt: now.Add(time.Hour)}, u.Credentials()); err != nil {
+		for token, hard := range map[string]time.Time{"renewed": now.Add(time.Hour), "over": now.Add(-time.Second)} {
+			if err := s.sessions.CreateSession(ctx, &Session{TokenHash: token, UserID: u.ID, CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Second), HardExpiresAt: hard}, u.Credentials()); err != nil {
 				t.Fatal(err)
 			}
 		}

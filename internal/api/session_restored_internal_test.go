@@ -176,3 +176,55 @@ func TestAnUnknownEndIsUnavailable(t *testing.T) {
 		}
 	}
 }
+
+// idle makes the browser's sign-in one that nobody used for longer than a session may be idle, hours old by
+// now, and runs the daily clean-up.
+func (w *pauseWorld) idle(hours int) {
+	w.Helper()
+	made := w.clock().UTC().Add(-time.Duration(hours) * time.Hour)
+	res, err := rawSQL(w.T, w.s).Exec(`UPDATE sessions SET created_at = ?, expires_at = ?, hard_expires_at = ? WHERE NOT native`,
+		made, made.Add(8*time.Hour), made.Add(24*time.Hour))
+	if err != nil {
+		w.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		w.Fatalf("%d browser sessions (%v), want 1", n, err)
+	}
+	if err := w.s.store.Sessions().CleanExpiredSessions(w.Context()); err != nil {
+		w.Fatal(err)
+	}
+}
+
+// A browser that was away while the servers stood still keeps its key as well, within the day after its
+// sign-in. It must not ask before the logout is there: then it hears that its sign-in is over.
+func TestAnIdleBrowserKeepsItsKeyAfterARestore(t *testing.T) {
+	for name, c := range map[string]struct {
+		hours int
+		first func(*pauseWorld)
+		want  bool
+	}{
+		"9 hours":                       {9, func(*pauseWorld) {}, true},
+		"25 hours":                      {25, func(*pauseWorld) {}, false},
+		"9 hours, after a plain logout": {9, func(w *pauseWorld) { w.deliver(w.logout(w.sid("web"), "sign_in_again")) }, false},
+		"9 hours, asked before it":      {9, func(w *pauseWorld) { w.keepsKey("before the logout", false) }, false},
+		"9 hours, after another organization's logout": {9, func(w *pauseWorld) {
+			for _, more := range []map[string]any{nil, back} {
+				if r := postLogout(w.s, w.logoutNaming("org-b", w.sid("web"), "sign_in_again", more, map[string]any{"sub": "nobody"})); r.Code == http.StatusOK {
+					w.Errorf("a token of another organization: %d %s", r.Code, r.Body)
+				}
+			}
+		}, true},
+	} {
+		for _, bySID := range []bool{true, false} {
+			w := newHostedPauseWorld(t)
+			w.idle(c.hours)
+			c.first(w)
+			sid := ""
+			if bySID {
+				sid = w.sid("web")
+			}
+			w.deliver(w.logout(sid, "sign_in_again", back))
+			w.keepsKey(name, c.want)
+		}
+	}
+}

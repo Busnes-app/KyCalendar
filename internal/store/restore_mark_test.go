@@ -405,6 +405,24 @@ func TestFenceRestoredDatabase(t *testing.T) {
 	// One organization's numbers ran ahead of the clock.
 	const ahead = int64(9_000_000_000_000_000)
 	query(t, cfg, `INSERT INTO orgs (id, status, revision, enabled, pool_seq, pool_stale_seq) VALUES ('org-b', 'active', 1, TRUE, 5, 9000000000000000)`)
+	// Two sign-ins, one of them idle for too long and only kept.
+	st := guarded(t, cfg, marks)
+	u, now := &store.User{ID: "u", Username: "u", Role: "user", Status: "active", OrgID: "org-a"}, time.Now().UTC()
+	if err := st.Users().CreateUser(t.Context(), u); err != nil {
+		t.Fatal(err)
+	}
+	for token, idle := range map[string]time.Duration{"live": time.Hour, "idle": -time.Hour} {
+		if err := st.Sessions().CreateSession(t.Context(), &store.Session{TokenHash: token, UserID: u.ID, CreatedAt: now, ExpiresAt: now.Add(idle), HardExpiresAt: now.Add(9 * time.Hour)}, u.Credentials()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Sessions().CleanExpiredSessions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.RowCountForTest(st, "sessions", "TRUE"); err != nil || n != 2 {
+		t.Fatalf("%d sessions (%v), want both", n, err)
+	}
+	st.Close()
 	restore := testdb.Backup(t, cfg)
 	id := setting(t, cfg, "restore_id")
 	if err := marks.Set(t.Context(), "cell-1", id, time.Now().Add(time.Hour).Unix()); err != nil {
@@ -433,6 +451,9 @@ func TestFenceRestoredDatabase(t *testing.T) {
 	}
 	if !r.Behind() || r.Customers != 2 || r.Schema != r.Known || r.Others != "" || r.Last != nil || r.Tenancy != (store.Tenancy{Multi: true, Staff: "org-staff", Cell: "cell-1"}) || len(r.Ends) == 0 {
 		t.Fatalf("report %+v", r)
+	}
+	if r.Ends[0] != "1 sign-ins" {
+		t.Fatalf("the report counts %q, want the live sign-in", r.Ends[0])
 	}
 	if setting(t, cfg, "restore_mark") != before || audit() != 0 {
 		t.Fatal("the report changed the database")

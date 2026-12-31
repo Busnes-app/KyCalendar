@@ -416,12 +416,15 @@ type SessionStore interface {
 	// EndExportSignIns expires and fences only the export-only sign-ins of the login sid or, if sid is
 	// "", those EndSSOSubject would end. Ordinary ones, also under way, go on.
 	EndExportSignIns(ctx context.Context, sid, issuer, subject string, cutoff, fenceUntil time.Time) error
-	// SSOSessionUser is the account a live session of the SSO login sid belongs to, or "".
+	// SSOSessionUser is the account that a session of the SSO login sid belongs to, or "". It also finds the
+	// ones that are over and still stored, as the logout does that asks: what it may end, it must check.
 	SSOSessionUser(ctx context.Context, sid string) (string, error)
 	// SignInRestored reports that a web session ended only because the provider was restored (EndRestored),
 	// so its browser may keep its calendar key. False once anything else ended that login or account, once
 	// the org is deleted, and after the session's last deadline.
 	SignInRestored(ctx context.Context, tokenHash string, now time.Time) (bool, error)
+	// CleanExpiredSessions deletes what is over. A web session that is only idle stays, unusable, until its
+	// last deadline: a restore of the provider may still say that its browser keeps the key (EndRestored).
 	CleanExpiredSessions(ctx context.Context) error
 	// CreateNativeFlow stores a pending native sign-in under per-prefix quotas
 	// (ErrNativeFlowQuota); ConsumeNativeFlow deletes and returns a live one (ErrNotFound).
