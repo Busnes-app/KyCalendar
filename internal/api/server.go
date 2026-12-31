@@ -773,7 +773,7 @@ func (s *Server) requireSSO(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) csrfValid(r *http.Request) (bool, error) {
 	hostedStart := s.hosted() && r.URL.Path == "/api/sso/kysignon/login" && r.Method == http.MethodPost
 	switch {
-	case hostedStart && hasSessionCookie(r):
+	case hostedStart && len(r.CookiesNamed(auth.SessionCookieName)) > 0:
 		// This sign-in replaces the browser's session, so while there is one only its own token starts it.
 		// A session ended elsewhere leaves its cookie behind, and GET /api/auth/me then hands out a
 		// pre-session's token.

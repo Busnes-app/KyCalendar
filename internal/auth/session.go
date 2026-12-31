@@ -587,8 +587,11 @@ var errSessionStays = errors.New("ended session not deleted")
 
 // CookieSessionOver reports whether the presented session cookie names no session any more. One that is
 // there but doesn't serve this request (a stopped org's, an export-only one) is not over, and any other
-// error is not knowing.
+// error is not knowing. Of several such cookies only the first is ever looked up, so they are not over.
 func (sm *SessionManager) CookieSessionOver(r *http.Request) (bool, error) {
+	if len(r.CookiesNamed(SessionCookieName)) > 1 {
+		return false, nil
+	}
 	r = r.Clone(r.Context())
 	r.Header.Del("Authorization") // AuthenticateRequest would go by a bearer token instead
 	_, _, err := sm.AuthenticateRequest(r)

@@ -223,6 +223,20 @@ func TestOnlyItsOwnTokenReplacesASession(t *testing.T) {
 	}
 }
 
+// Only the first of several session cookies is looked up: an ended or empty one must not hide a live one.
+func TestASecondSessionCookieIsNotOverlooked(t *testing.T) {
+	b := newBrowser(t)
+	const session, planted = auth.SessionCookieName + "=", "; " + auth.PreSessionCookieName + "=planted"
+	live := "; " + session + b.jar[auth.SessionCookieName]
+	b.holds("planted")
+	unknown := session + crypto.RandomHex(32)
+	b.starts("an unknown one", 200, "", "Cookie", unknown+planted)
+	b.starts("an unknown one first", 403, "csrf_failed", "Cookie", unknown+live+planted)
+	b.starts("an empty one", 200, "", "Cookie", session+planted)
+	b.starts("an empty one first", 403, "csrf_failed", "Cookie", session+live+planted)
+	b.me("still there", 200, "", true)
+}
+
 // Not knowing whether the session is over is 503, and never a start.
 func TestAStartWaitsUntilTheSessionIsKnown(t *testing.T) {
 	for name, c := range map[string]struct{ down, up string }{
