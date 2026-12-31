@@ -2342,6 +2342,9 @@ func (s *sessionStore) DeleteUserSessions(ctx context.Context, userID string) er
 	return s.delete(ctx, "user_id = ?", userID)
 }
 
+// idleKept is the idle deadline of a web session that the clean-up keeps. ReadRestored doesn't count those.
+var idleKept = time.Unix(0, 0).UTC()
+
 func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
 	now := time.Now().UTC()
 	for _, table := range []string{"calendar_handoff", "calendar_initial_key_setup"} {
@@ -2352,9 +2355,15 @@ func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
 	// Expired native sessions keep their tombstone, marked expired rather than revoked. Only rows this
 	// transaction deleted are marked: one a concurrent revoke deleted first stays revoked. expires_at is never past
 	// hard_expires_at (CreateSession, TouchSession and sessions_hosted_ceiling), so its index finds them all.
-	if err := s.inBatches(ctx, `SELECT token_hash FROM sessions WHERE expires_at <= ? ORDER BY expires_at`, []any{now}, func(tx *sql.Tx, tokens []string) error {
+	// A web session that is only idle stays until its last deadline, for noteRestored alone: idleKept in
+	// expires_at keeps it over whatever the clock says later, and tells the next clean-up to leave it.
+	const over = `COALESCE(hard_expires_at, expires_at) <= ?`
+	if err := s.inBatches(ctx, `SELECT token_hash FROM sessions WHERE expires_at <= ? AND (expires_at > ? OR `+over+`) ORDER BY expires_at`, []any{now, idleKept, now}, func(tx *sql.Tx, tokens []string) error {
 		in, args := inList(tokens)
-		if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE token_hash IN (`+in+`)`), args...); err != nil {
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE token_hash IN (`+in+`) AND (native OR export_only OR `+over+`)`), append(args[:len(args):len(args)], now)...); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ? WHERE token_hash IN (`+in+`)`), append([]any{idleKept}, args...)...); err != nil {
 			return err
 		}
 		return s.markExpired(ctx, tx, tokens)

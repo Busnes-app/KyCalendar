@@ -903,9 +903,9 @@ func (s *Server) logoutAlreadyRefused(ctx context.Context, p *sso.Provider, clai
 }
 
 // logoutOrgRefused, in multi-tenant mode, refuses a logout token whose org_id is missing or is
-// not the org of an account it names, by sub or by a live session's sid, before anything
-// changes; the refusal is audited auth.sso_org_mismatch. A token naming no local account ends
-// nothing but its fences, so it passes. The org is the one whose ended sign-ins the logout may still reach,
+// not the org of an account it names, by sub or by the sid of a stored session (also one that is
+// over), before anything changes; the refusal is audited auth.sso_org_mismatch. A token naming no
+// local account ends nothing but its fences, so it passes. The org is the one whose ended sign-ins the logout may still reach,
 // "" for any in single-tenant mode.
 func (s *Server) logoutOrgRefused(ctx context.Context, ipHash string, p *sso.Provider, claims *sso.LogoutClaims) (store.OrgID, bool, error) {
 	ten, err := s.store.Tenancy(ctx)

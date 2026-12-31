@@ -216,13 +216,17 @@ const (
 	EndRevoked LoginEnd = iota // NativeSessionRevoked
 	EndExpired                 // NativeSessionExpired
 	EndByHand                  // NativeSignedOutByHand
-	// EndRestored is EndExpired for a login that ended only because the provider was restored: it notes the
-	// live web sign-ins whose browsers keep their calendar key (SignInRestored). Any other end takes the note away.
+	// EndRestored is EndExpired for a login that ended only because the provider was restored: it notes the web
+	// sign-ins whose browsers keep their calendar key (SignInRestored). Any other end takes the note away.
 	EndRestored
 	endExport // EndExpired for export-only sign-ins, which keep no key: the notes of ordinary ones stay
 )
 
-// end ends the sessions that match where: deleted, or with EndExpired put past their deadline. where also
+// webSignIn is a browser's ordinary session, the only kind whose browser holds a calendar key.
+const webSignIn = `NOT native AND NOT export_only`
+
+// end ends the sessions that match where: deleted, or with EndExpired an app's and an export's put past their
+// deadline. A web one always goes at once, so that no EndRestored after another end finds it. where also
 // has to fit restored_sign_ins, but for endExport. EndByHand
 // also counts for the sign-ins that had ended before, the tombstones that match earlier: a lost phone's may
 // have expired; only org's, if it is not "". Nothing takes it back. However the login ends, those tombstones
@@ -243,6 +247,9 @@ func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where s
 	}
 	switch how {
 	case EndExpired, EndRestored, endExport:
+		if _, err := tx.ExecContext(ctx, s.store.rebind(`DELETE FROM sessions WHERE `+where+` AND `+webSignIn), args...); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, s.store.rebind(`UPDATE sessions SET expires_at = ?, `+keepLonger+` WHERE `+where), append([]any{now.Add(-time.Hour), now, now}, args...)...); err != nil {
 			return err
 		}
@@ -278,17 +285,18 @@ func (s *sessionStore) end(ctx context.Context, how LoginEnd, org OrgID, where s
 	return tx.Commit()
 }
 
-// noteRestored notes the sign-ins that match where, before they end. One that is over already ended for another
-// reason, and an app or an export keeps no key in a browser. PostgreSQL locks the sessions first: a stricter
+// noteRestored notes the web sign-ins that match where, before they end, until their last deadline. One that is
+// only idle counts too: nobody could use it while this server was stopped for the restore, and the clean-up keeps
+// it for this (CleanExpiredSessions). Without a last deadline its idle one is the last. PostgreSQL locks the sessions first: a stricter
 // end beside this one either deleted them before, or waits and then finds the notes (forgetRestored).
 func (s *sessionStore) noteRestored(ctx context.Context, tx *sql.Tx, where string, args []any, now time.Time) error {
 	q := `INSERT INTO restored_sign_ins (token_hash, user_id, sso_sid, created_at, expires_at)
 SELECT token_hash, user_id, sso_sid, created_at, COALESCE(hard_expires_at, expires_at) FROM sessions
-WHERE ` + where + ` AND NOT native AND NOT export_only AND expires_at > ? AND COALESCE(hard_expires_at, expires_at) > ?`
+WHERE ` + where + ` AND ` + webSignIn + ` AND COALESCE(hard_expires_at, expires_at) > ?`
 	if s.store.driver == "postgres" {
 		q += ` FOR UPDATE`
 	}
-	_, err := tx.ExecContext(ctx, s.store.rebind(q+` ON CONFLICT DO NOTHING`), append(args[:len(args):len(args)], now, now)...)
+	_, err := tx.ExecContext(ctx, s.store.rebind(q+` ON CONFLICT DO NOTHING`), append(args[:len(args):len(args)], now)...)
 	return err
 }
 

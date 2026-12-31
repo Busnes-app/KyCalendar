@@ -67,15 +67,15 @@ func (w *restoredWorld) restored(when, token string, want bool) {
 	}
 }
 
-// ended fails unless the session answers as an expired one.
-func (w *restoredWorld) ended(when, token string) {
+// gone fails unless no session is stored under token.
+func (w *restoredWorld) gone(when, token string) {
 	w.t.Helper()
-	if _, _, _, err := w.GetSessionWithUser(w.t.Context(), token); !errors.Is(err, ErrSessionExpired) {
-		w.t.Errorf("%s: %q: %v, want expired", when, token, err)
+	if _, _, _, err := w.GetSessionWithUser(w.t.Context(), token); !errors.Is(err, ErrNotFound) {
+		w.t.Errorf("%s: %q: %v, want none", when, token, err)
 	}
 }
 
-// Only the end of a login by a restore leaves a note, for a live web sign-in of that login. Asking, a second
+// Only the end of a login by a restore leaves a note, for a web sign-in of that login within its last deadline. Asking, a second
 // such logout and the clean-up leave the note until the session's own last deadline.
 func TestARestoredLoginLeavesItsNote(t *testing.T) {
 	eachDialect(t, func(t *testing.T, s *SQLStore) {
@@ -97,7 +97,7 @@ func TestARestoredLoginLeavesItsNote(t *testing.T) {
 			}
 		}
 		kept := "person" + string(rune('0'+EndRestored))
-		w.ended("asked", kept)
+		w.gone("asked", kept)
 		w.must(w.sessions.CleanExpiredSessions(t.Context()))
 		w.must(w.endPerson("ann", EndRestored))
 		w.restored("asked, swept and told again", kept, true)
@@ -113,9 +113,10 @@ func TestARestoredLoginLeavesItsNote(t *testing.T) {
 		w.signIn("over", func(s *Session) { s.ExpiresAt = w.now.Add(-time.Minute); s.HardExpiresAt = s.ExpiresAt })
 		w.signIn("later", func(s *Session) { s.CreatedAt = w.now.Add(time.Minute) })
 		w.must(w.endPerson("ann", EndRestored))
-		for _, token := range []string{"phone", "export", "idle", "over", "later"} {
-			w.restored("no live web sign-in of that login", token, false)
+		for _, token := range []string{"phone", "export", "over", "later"} {
+			w.restored("no web sign-in of that login that could go on", token, false)
 		}
+		w.restored("only idle", "idle", true)
 		w.signIn("ended before")
 		w.must(w.endLogin("ended before", EndExpired))
 		w.must(w.endLogin("ended before", EndRestored))
@@ -257,6 +258,165 @@ func TestAStricterEndBesideARestoreWins(t *testing.T) {
 				w.must(hold.Commit())
 				w.must(errors.Join(<-done, <-done))
 				w.restored("side by side", sid, false)
+			}
+		}
+	})
+}
+
+// idleSignIn is signIn for a browser that nobody has used for longer than a session may be idle: made ago,
+// used last then, with eight hours of idling and a day in all.
+func (w *restoredWorld) idleSignIn(sid string, ago time.Duration, change ...func(*Session)) {
+	w.t.Helper()
+	w.signIn(sid, append([]func(*Session){func(s *Session) {
+		s.CreatedAt = w.now.Add(-ago)
+		s.ExpiresAt, s.HardExpiresAt = s.CreatedAt.Add(8*time.Hour), s.CreatedAt.Add(24*time.Hour)
+	}}, change...)...)
+}
+
+// rows fails unless n sessions are stored under token.
+func (w *restoredWorld) rows(when, token string, n int) {
+	w.t.Helper()
+	if got, err := RowCountForTest(w.SQLStore, "sessions", "token_hash = '"+token+"'"); err != nil || got != n {
+		w.t.Errorf("%s: %d sessions %q (%v), want %d", when, got, token, err, n)
+	}
+}
+
+// This server was stopped for longer than a session may be idle, and its clean-up comes before the logout, or
+// another server's does. The browser keeps its key, until the day after its sign-in and no longer.
+func TestAnIdleSignInWaitsForTheRestoresLogout(t *testing.T) {
+	eachDialectPair(t, func(t *testing.T, a, b *SQLStore) {
+		ctx := t.Context()
+		w := newRestoredWorld(t, a)
+		native, export := func(s *Session) { s.Native = true }, func(s *Session) { s.ExportOnly = true }
+		for _, swept := range []bool{false, true} {
+			for _, by := range []string{"login", "person"} {
+				name := func(s string) string { return map[bool]string{false: "", true: "swept "}[swept] + by + " " + s }
+				w.idleSignIn(name("9 hours"), 9*time.Hour)
+				w.idleSignIn(name("25 hours"), 25*time.Hour)
+				w.idleSignIn(name("no last deadline"), 9*time.Hour)
+				if _, err := a.db.ExecContext(ctx, a.rebind(`UPDATE sessions SET hard_expires_at = NULL WHERE token_hash = ?`), name("no last deadline")); err != nil {
+					t.Fatal(err)
+				}
+				w.idleSignIn(name("phone"), 9*time.Hour, native)
+				w.idleSignIn(name("export"), 9*time.Hour, export)
+				tokens := []string{"9 hours", "25 hours", "no last deadline", "phone", "export"}
+				if swept {
+					for range 2 { // the next day's changes nothing
+						w.must(a.sessions.CleanExpiredSessions(ctx))
+						for _, token := range tokens {
+							w.rows("swept", name(token), map[bool]int{true: 1}[token == "9 hours"])
+						}
+					}
+				}
+				for _, token := range tokens {
+					w.restored("before the logout", name(token), false)
+				}
+				if by == "person" {
+					w.must(b.sessions.EndSSOSubject(ctx, "idp", "ann", "org-a", w.now, w.now.Add(time.Hour), EndRestored))
+				} else {
+					for _, token := range tokens {
+						w.must(b.sessions.EndSSOSession(ctx, name(token), "org-a", w.now.Add(time.Hour), EndRestored))
+					}
+				}
+				for _, token := range tokens {
+					w.restored("after the logout", name(token), token == "9 hours")
+				}
+				w.gone("after the logout", name("9 hours"))
+				for at, want := range map[time.Duration]bool{15*time.Hour - time.Second: true, 15 * time.Hour: false} {
+					if got, err := b.sessions.SignInRestored(ctx, name("9 hours"), w.now.Add(at)); err != nil || got != want {
+						t.Errorf("%s: %s later: %v %v, want %v", name("9 hours"), at, got, err, want)
+					}
+				}
+			}
+		}
+		// Without a last deadline the idle one is the last: a live one is noted until then.
+		w.signIn("no last deadline")
+		if _, err := a.db.ExecContext(ctx, `UPDATE sessions SET hard_expires_at = NULL WHERE token_hash = 'no last deadline'`); err != nil {
+			t.Fatal(err)
+		}
+		w.must(b.sessions.EndSSOSession(ctx, "no last deadline", "org-a", w.now.Add(time.Hour), EndRestored))
+		for at, want := range map[time.Duration]bool{7*time.Hour - time.Second: true, 7 * time.Hour: false} {
+			if got, err := a.sessions.SignInRestored(ctx, "no last deadline", w.now.Add(at)); err != nil || got != want {
+				t.Errorf("no last deadline: %s later: %v %v, want %v", at, got, err, want)
+			}
+		}
+	})
+}
+
+// A session that the clean-up keeps is over for good: no request renews it, also not on a clock that was put
+// back to before its idle deadline, and it goes when its last deadline has passed.
+func TestAKeptIdleSignInNeverComesBack(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		w := newRestoredWorld(t, s)
+		ctx := t.Context()
+		for _, token := range []string{"kept", "asked", "one", "two"} {
+			w.idleSignIn(token, 9*time.Hour)
+		}
+		w.must(s.sessions.CleanExpiredSessions(ctx))
+		back := w.now.Add(-8 * time.Hour) // an hour after the sign-in
+		w.must(s.sessions.TouchSession(ctx, "kept", back, back.Add(8*time.Hour)))
+		var until time.Time
+		w.must(s.db.QueryRowContext(ctx, `SELECT expires_at FROM sessions WHERE token_hash = 'kept'`).Scan(&until))
+		if !until.Before(w.now.AddDate(-10, 0, 0)) {
+			t.Errorf("a clock put back finds it usable until %s", until)
+		}
+		if _, err := s.sessions.GetSession(ctx, "one"); !errors.Is(err, ErrSessionExpired) {
+			t.Errorf("GetSession: %v", err)
+		}
+		if _, _, _, err := s.GetSessionWithUser(ctx, "two"); !errors.Is(err, ErrSessionExpired) {
+			t.Errorf("GetSessionWithUser: %v", err)
+		}
+		if deleted, err := s.sessions.DeleteExpiredSession(ctx, "asked", back); err != nil || !deleted {
+			t.Errorf("its browser asks: deleted %v (%v)", deleted, err)
+		}
+		if _, err := s.db.ExecContext(ctx, s.rebind(`UPDATE sessions SET hard_expires_at = ? WHERE token_hash = 'kept'`), w.now.Add(-time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		w.must(s.sessions.CleanExpiredSessions(ctx))
+		w.rows("past its last deadline", "kept", 0)
+	})
+}
+
+// Whatever ends a live sign-in ends one that the clean-up keeps, so the restore's logout after it notes nothing.
+func TestEveryEndReachesAKeptIdleSignIn(t *testing.T) {
+	eachDialect(t, func(t *testing.T, s *SQLStore) {
+		w := newRestoredWorld(t, s)
+		ctx := t.Context()
+		ends := map[string]func(sid string) error{
+			"signed out":               func(sid string) error { return s.sessions.DeleteSession(ctx, sid) },
+			"signed out everywhere":    func(string) error { return s.sessions.DeleteUserSessions(ctx, w.u.ID) },
+			"a changed role":           func(string) error { return s.Users().RevokeSSOUser(ctx, w.u.ID, false) },
+			"access removed":           func(string) error { return s.Users().RevokeSSOUser(ctx, w.u.ID, true) },
+			"a restore of this server": func(string) error { return s.ResetAfterRestore(ctx) },
+			"erased":                   func(string) error { return s.Users().DeleteUser(ctx, w.u.ID) },
+			"the organisation deleted": func(string) error {
+				return s.ApplyOrgs(ctx, "org-staff", []MirroredOrg{{ID: "org-a", Status: "deleted", Revision: 9, Quotas: `{}`}}, 9)
+			},
+		}
+		for how, name := range map[LoginEnd]string{EndRevoked: "revoked", EndExpired: "expired", EndByHand: "ended by hand"} {
+			ends["the login "+name] = func(sid string) error { return w.endLogin(sid, how) }
+			ends["every login "+name] = func(string) error { return w.endPerson(w.u.SSOSubject, how) }
+		}
+		last := "the organisation deleted" // for good, so after the others
+		names := make([]string, 0, len(ends))
+		for name := range ends {
+			if name != last {
+				names = append(names, name)
+			}
+		}
+		for i, name := range append(names, last) {
+			w.u = w.person("p" + string(rune('A'+i)))
+			w.idleSignIn(name, 9*time.Hour)
+			w.must(s.sessions.CleanExpiredSessions(ctx))
+			w.rows(name+", before", name, 1)
+			if err := ends[name](name); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			w.rows(name, name, 0)
+			w.must(w.endLogin(name, EndRestored))
+			w.must(w.endPerson(w.u.SSOSubject, EndRestored))
+			if n, err := RowCountForTest(s, "restored_sign_ins", "token_hash = '"+name+"'"); err != nil || n != 0 {
+				t.Errorf("%s, then the restore's logout: %d notes (%v)", name, n, err)
 			}
 		}
 	})
