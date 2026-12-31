@@ -110,6 +110,9 @@ function grantOf(record) {
   const [, , , , action, , target, role] = parts(parts(Buffer.from(record, 'base64'))[1]).map(String);
   return { action, target, role };
 }
+/** What the server says of a sign-in that a restore of KyIdentity ended. */
+export const signInRestored = { status: 403, json: { error: 'Authentication required', code: 'session_restored' } };
+
 export const newTown = () => ({ people: new Map(), sent: 0, invitations: true, expire: false });
 export const person = name => ({ ...scope, Account: name, Subject: name + '-subject', Email: name + '@example.test' });
 
@@ -369,7 +372,7 @@ export async function enrolledBrowserAccount(context, setupPage, { events = [], 
       }
       if (path === '/api/sso/kysignon/login' || path === '/api/auth/sso/keyring-binding') return signIn(route, request, path);
       if (path === account + '/keyring') return storeCopy(route, request);
-      if (path === '/api/auth/session' && session.revoked) return route.fulfill({ status: 401, json: { code: session.revoked === 'restored' ? 'session_restored' : 'session_revoked' } });
+      if (path === '/api/auth/session' && session.revoked) return route.fulfill(session.revoked === 'restored' ? signInRestored : { status: 401, json: { code: 'session_revoked' } });
       if (path === '/api/e2ee/v1/calendars' && request.method() === 'POST') {
         const body = request.postDataJSON();
         session.writes.push({ method: 'POST', path, body: request.postData(), headers: request.headers() });

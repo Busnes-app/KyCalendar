@@ -48,13 +48,13 @@ export async function forgetKey() {
 /** The key this browser keeps, read before the server is asked who is signed in. */
 export const keptKey = () => openKeyringStore('calendar').getKek().catch(() => 'unreadable' as const);
 
-/** Whether the key of a sign-in that the server says is over may still be here (dropEndedKey). */
+/** Whether the key of a sign-in that is over may still be here (dropEndedKey). */
 export async function endedKeyLeft(kept: Awaited<ReturnType<typeof keptKey>>) {
   if (!kept) return false;
   return kept === 'unreadable' || await dropEndedKey(kept).then(() => false, () => true);
 }
 
-/** Drops the key of a sign-in that the server says is over, here and in every other tab. Only the one that was
+/** Drops the key of a sign-in that is over, as the server or another person's sign-in says, here and in every other tab. Only the one that was
  * kept when the server was asked: another tab may have signed in meanwhile, and its key and open work stay. The
  * comparison, the word to the other tabs and the deletion are one transaction, in this order: a sign-in that stores
  * its key after it began with the new epoch and stays open. It throws if the key could not be deleted. */

@@ -545,11 +545,12 @@ same-origin cross-tab wipe protocol alongside the server session check:
   `wipe`, so the first tab that learns of revocation wipes every sibling tab in the same browser
   immediately.
 - **A restore of KyIdentity is the exception:** it ends every login, and with KyIdentity's own keyring
-  lost the browser may hold the last key that opens the account's stored copy. On `401
-  session_restored` (or `restored: true` from `/api/auth/me`) a tab drops its live keys and locks, but
-  keeps `ky-calendar-keyring`, the epoch and the other tabs, which each ask for themselves. The next
-  sign-in opens with the kept key and offers to store the copy again. Once the login has ended for any
-  other reason too, the server answers `session_revoked` and the key goes.
+  lost the browser may hold the last key that opens the account's stored copy. On `403
+  session_restored`, also from `/api/auth/me`, a tab drops its live keys and locks, but keeps
+  `ky-calendar-keyring`, the epoch and the other tabs, which each ask for themselves. The next
+  sign-in opens with the kept key and offers to store the copy again; if it is somebody else's, a
+  member or an administrator, the key goes. Once the login has ended for any other reason too, the
+  server answers `session_revoked` and the key goes.
 - **Until wiped, E2EE operations fail closed:** each sealing, signing, share, upload and key
   operation still requires a session check no older than 60 seconds; when the check cannot reach the
   server it fails closed (the operation is refused, nothing is sent). Reading what is already

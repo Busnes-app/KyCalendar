@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { enrolledBrowserAccount, newTown, person } from './calendar-account-fixture.mjs';
+import { enrolledBrowserAccount, newTown, person, signInRestored } from './calendar-account-fixture.mjs';
 import { createServer } from 'node:http';
 import { readdir, readFile } from 'node:fs/promises';
 
@@ -997,7 +997,7 @@ test('a key kept for a sign-in that ended while no page was open is gone before 
 
 test('a key kept for a sign-in that a restore of KyIdentity ended stays for the next one, until a stricter end', async ({ page, context }) => {
   await enrolledBrowserAccount(context, page);
-  let keys = await opensAfterItsSignInEnded(page, { json: { authenticated: false, restored: true } });
+  let keys = await opensAfterItsSignInEnded(page, signInRestored);
   await expect(page.getByRole('heading', { name: "Couldn't sign in" })).toBeVisible();
   expect(keys()).toEqual({ asked: 1, left: 1 });
   expect(await epochOf(page)).toBe(0);
@@ -1155,13 +1155,31 @@ test('a sign-out that cannot delete the key says so afterwards, and signs in aga
   expect(started).toBe(1);
 });
 
-test("an administrator's sign-out deletes the key a member left in this browser", async ({ page, context }) => {
+test("a key kept after a restore of KyIdentity goes when somebody else signs in as an administrator, not before", async ({ page, context }) => {
+  await enrolledBrowserAccount(context, page);
+  await page.goto('/');
+  await expect(shown(page).first()).toBeAttached();
+  await page.goto('about:blank');
+  let subject = 'subject';
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { authenticated: true, user: { id: 'admin', username: 'admin', role: 'admin', sso_subject: subject } } }));
+  const signOut = page.getByRole('button', { name: 'Sign out' }).filter({ visible: true });
+  await page.goto('/');
+  await expect(signOut).toBeVisible();
+  expect(await keptKeys(page)).toBe(1); // the same person, whose role the restore may have changed
+  subject = 'somebody-else';
+  await page.reload();
+  await expect(signOut).toBeVisible();
+  expect(await keptKeys(page)).toBe(0);
+  await expect(keyLeft(page)).toHaveCount(0);
+});
+
+test("an administrator's sign-out deletes the key kept from their time as a member", async ({ page, context }) => {
   await enrolledBrowserAccount(context, page);
   await page.goto('/');
   await expect(shown(page).first()).toBeAttached();
   let ended = false;
   await page.route('**/api/auth/me', route => route.fulfill({ json: ended ? { authenticated: false }
-    : { authenticated: true, user: { id: 'admin', username: 'admin', role: 'admin' } } }));
+    : { authenticated: true, user: { id: 'admin', username: 'admin', role: 'admin', sso_subject: 'subject' } } }));
   await page.route('**/api/auth/logout', route => { ended = true; return route.fulfill({ json: {} }); });
   await page.route('**/api/sso/kysignon/login*', route => route.fulfill({ status: 503, json: {} }));
   await page.reload();

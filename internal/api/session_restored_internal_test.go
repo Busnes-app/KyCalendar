@@ -42,13 +42,19 @@ func (w *pauseWorld) browserAsks(path, bearer string) (int, map[string]any) {
 // keepsKey checks what the page goes by: its key stays only if the answers say that KyIdentity was restored.
 func (w *pauseWorld) keepsKey(when string, want bool) {
 	w.Helper()
-	code := map[bool]string{true: "session_restored", false: "session_revoked"}[want]
+	wantStatus, code := http.StatusUnauthorized, "session_revoked"
+	if want {
+		// Never a 401 or authenticated: false, on which a page from before this answer deletes its key.
+		wantStatus, code = http.StatusForbidden, "session_restored"
+	}
 	for _, path := range []string{"/api/calendars", "/api/booking-types"} {
-		if status, got := w.browserAsks(path, ""); status != http.StatusUnauthorized || got["code"] != code {
-			w.Errorf("%s: %s: %d %v, want 401 %s", when, path, status, got, code)
+		if status, got := w.browserAsks(path, ""); status != wantStatus || got["code"] != code {
+			w.Errorf("%s: %s: %d %v, want %d %s", when, path, status, got, wantStatus, code)
 		}
 	}
-	if status, got := w.browserAsks("/api/auth/me", ""); status != http.StatusOK || got["authenticated"] != false || (got["restored"] == true) != want || len(got) != map[bool]int{true: 2, false: 1}[want] {
+	status, got := w.browserAsks("/api/auth/me", "")
+	if want && (status != wantStatus || got["code"] != code || got["authenticated"] != nil) ||
+		!want && (status != http.StatusOK || got["authenticated"] != false || len(got) != 1) {
 		w.Errorf("%s: /api/auth/me: %d %v, want restored %v", when, status, got, want)
 	}
 }

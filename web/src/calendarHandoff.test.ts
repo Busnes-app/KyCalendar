@@ -86,10 +86,10 @@ it('reads the binding only from the current same-origin authenticated session', 
 });
 
 it('tells a restore of KyIdentity from every other end of the sign-in', async () => {
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ code: 'session_restored' }, { status: 401 }));
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ code: 'session_restored' }, { status: 403 }));
   await expect(liveCalendarSession()).rejects.toBeInstanceOf(SessionRestored);
   for (const other of [
-    Response.json({ code: 'session_revoked' }, { status: 401 }), Response.json({}, { status: 401 }),
+    Response.json({ code: 'session_revoked' }, { status: 401 }), Response.json({ code: 'session_restored' }, { status: 401 }), Response.json({}, { status: 401 }),
     Response.json(null, { status: 401 }), new Response('session_restored', { status: 401 }),
   ]) {
     vi.mocked(fetch).mockResolvedValueOnce(other);

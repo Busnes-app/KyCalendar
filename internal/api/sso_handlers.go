@@ -43,6 +43,11 @@ var (
 // app is off for (auth.ErrOrgNotActive).
 var errOrgNotServing = &apiError{status: http.StatusForbidden, code: "org_not_active", msg: "Your organisation is not active on this service"}
 
+// errSignInRestored answers a sign-in that ended because KyIdentity was restored from a backup (signInRestored).
+// Not a 401: a page from before this answer existed would take that, or an `authenticated: false`, as the word to
+// delete its calendar key.
+var errSignInRestored = &apiError{status: http.StatusForbidden, code: "session_restored", msg: "Authentication required"}
+
 // nonceCookieKey derives the HMAC key for ky_nonce_<state> from the shared SessionSecret so
 // OIDC callbacks can land on any replica; an empty SessionSecret falls back to a per-server key.
 func (s *Server) nonceCookieKey() string {

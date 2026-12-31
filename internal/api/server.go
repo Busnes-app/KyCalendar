@@ -566,14 +566,13 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*store.Us
 		s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_expired"})
 	case auth.SignedOut(err):
 		if s.hosted() && hasSessionCookie(r) {
-			code := "session_revoked" // the page drops its calendar key
 			if restored, err := s.signInRestored(r); err != nil {
 				s.writeUnavailable(w, err)
-				break
-			} else if restored {
-				code = "session_restored" // it locks, and keeps the key
+			} else if restored { // the page locks, and keeps its calendar key
+				s.writeAPIError(w, errSignInRestored)
+			} else { // it drops the key
+				s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": "session_revoked"})
 			}
-			s.writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentication required", "code": code})
 			break
 		}
 		s.writeError(w, http.StatusUnauthorized, "Authentication required")
