@@ -228,7 +228,8 @@ func TestScenarios(t *testing.T) {
 			t.Error("the event's title is readable in KyCalendar's database")
 		}
 
-		s.visit(t, people["a1"], calX, visitStep{Do: "delete", Title: title})
+		// After a sign-out at KyIdentity the same browser signs in again and still opens its events.
+		s.visit(t, people["a1"], calX, visitStep{Do: "again", Title: title}, visitStep{Do: "see", Title: title}, visitStep{Do: "delete", Title: title})
 		if busy("a2") {
 			t.Error("a2 still sees a1 busy after the event was deleted")
 		}

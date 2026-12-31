@@ -129,7 +129,8 @@ repository as a copy.
   - **S3**: a1 makes, sees and deletes an event in the hosted Calendar with Chromium
     (`browser_test.go`, `images/browser/visit.mjs`): the shipped web apps and their WebAssembly, KyIdentity's
     keyring page included. a2 sees a1 busy in that hour, b1 (another org) learns nothing, a2's own
-    calendar doesn't show it, and a dump of KyCalendar's database doesn't hold the title. Inviting
+    calendar doesn't show it, and a dump of KyCalendar's database doesn't hold the title. Step `again`: a1 signs
+    out at KyIdentity and signs in to the Calendar with the ended session's cookie still there. Inviting
     people and meeting rooms are `NOT RUN`: the pinned hosted web app refuses them.
   - **S4**: mail between two members in Chromium, encrypted: a1 writes to a2, a2 finds it with the lock, reads it and
     reads it again after a reload; so does a1 with the Sent copy, and a draft survives a reload. b1 sees nothing. KyPost

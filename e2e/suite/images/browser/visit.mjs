@@ -285,6 +285,27 @@ const steps = {
   },
   async see({ title }) { if (!(await event(title))) throw new Error(`event "${title}" not found ${await onPage()}`); },
   async miss({ title }) { if (await event(title)) throw new Error(`event "${title}" is shown and must not be`); },
+  // again signs out at KyIdentity, waits until the app has been told, and signs in to it with the cookies left.
+  async again() {
+    const session = async () => (await ctx.cookies(visit.origin)).find((c) => c.name === 'ky_session')?.value;
+    const old = await session();
+    await page.goto(visit.issuer + '/', { waitUntil: 'domcontentloaded' });
+    const status = await page.evaluate(async () => {
+      const { csrfToken } = await (await fetch('/api/auth/csrf')).json();
+      return (await fetch('/api/auth/logout', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } })).status;
+    });
+    if (status >= 300) throw new Error(`KyIdentity's sign-out answered ${status}`);
+    await page.goto(visit.origin + '/healthz');
+    for (const end = Date.now() + 60_000; ; await page.waitForTimeout(1_000)) {
+      // Without this answer's cookies: the page has to get its token by itself.
+      const me = await page.evaluate(async () => (await (await fetch('/api/calendars')).json()).code);
+      if (me === 'session_revoked') break;
+      if (Date.now() > end) throw new Error(`the app was not told of the sign-out: ${me}`);
+    }
+    if (!old || (await session()) !== old) throw new Error('the ended session left no cookie: this step shows nothing');
+    await open();
+    if ((await session()) === old) throw new Error('the app opened without a new sign-in');
+  },
   // Mail
   async write({ to, title, text }) {
     const form = await compose(to, title, text);
