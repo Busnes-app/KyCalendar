@@ -692,10 +692,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if isUnsafeMethod(r.Method) && !s.csrfValid(r) {
-		// The code lets a page that lost its ky_csrf cookie read /api/auth/me once and retry.
-		s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Invalid CSRF token", "code": "csrf_failed"})
-		return
+	if isUnsafeMethod(r.Method) {
+		if valid, err := s.csrfValid(r); err != nil {
+			s.writeUnavailable(w, err)
+			return
+		} else if !valid {
+			// The code lets a page that lost its ky_csrf cookie read /api/auth/me once and retry.
+			s.writeJSON(w, http.StatusForbidden, map[string]string{"error": "Invalid CSRF token", "code": "csrf_failed"})
+			return
+		}
 	}
 	// Login runs before a session (and its CSRF token) exists; a cross-site form posting
 	// there would plant the attacker's session in the victim's browser. Booking forms are
@@ -763,19 +768,30 @@ func (s *Server) requireSSO(next http.HandlerFunc) http.HandlerFunc {
 // runs before a session exists: a browser must present the token of its pre-session
 // cookie (GET /api/auth/me hands one out). Every other route needs, when a session cookie
 // rides along, the token of that session. A request with no session cookie carries no ambient
-// credential to forge with; the signed directory webhook is server-to-server.
-func (s *Server) csrfValid(r *http.Request) bool {
+// credential to forge with; the signed directory webhook is server-to-server. An error is not
+// knowing: 503.
+func (s *Server) csrfValid(r *http.Request) (bool, error) {
+	hostedStart := s.hosted() && r.URL.Path == "/api/sso/kysignon/login" && r.Method == http.MethodPost
 	switch {
-	case s.hosted() && r.URL.Path == "/api/sso/kysignon/login" && r.Method == http.MethodPost && hasSessionCookie(r):
-		return s.sessions.ValidateCSRF(r)
-	case credentialRoute(r.URL.Path) || (s.hosted() && r.URL.Path == "/api/sso/kysignon/login" && r.Method == http.MethodPost):
-		return !browserRequest(r) || s.sessions.ValidatePreSessionCSRF(r)
+	case hostedStart && hasSessionCookie(r):
+		// This sign-in replaces the browser's session, so while there is one only its own token starts it.
+		// A session ended elsewhere leaves its cookie behind, and GET /api/auth/me then hands out a
+		// pre-session's token.
+		if s.sessions.ValidateCSRF(r) {
+			return true, nil
+		}
+		if !s.sessions.ValidatePreSessionCSRF(r) {
+			return false, nil
+		}
+		return s.sessions.CookieSessionOver(r)
+	case credentialRoute(r.URL.Path) || hostedStart:
+		return !browserRequest(r) || s.sessions.ValidatePreSessionCSRF(r), nil
 	case publicBookingRoute(r.URL.Path):
-		return s.sessions.ValidatePreSessionCSRF(r) // every client: the page's GET hands out the token
+		return s.sessions.ValidatePreSessionCSRF(r), nil // every client: the page's GET hands out the token
 	case r.URL.Path == "/api/sso/kysignon/sync" || !hasSessionCookie(r):
-		return true
+		return true, nil
 	default:
-		return s.sessions.ValidateCSRF(r)
+		return s.sessions.ValidateCSRF(r), nil
 	}
 }
 
