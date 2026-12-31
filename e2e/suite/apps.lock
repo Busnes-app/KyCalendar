@@ -1,8 +1,8 @@
 # The commits the suite end-to-end run builds, one per line: <app> <repository> <full SHA>.
 # Pin only a commit that carries the app's merged kye2e gate.
-kycalendar https://github.com/Busnes-app/KyCalendar.git 34d360e8597265622d61ac8b25a01c5346277f05
-kyidentity https://github.com/Busnes-app/KyIdentity-server.git c78f7a16580a866eb715a8701403b48cb83a5f40
-kymessages https://github.com/Busnes-app/KyMessages-Native.git 936795b4de245bd440e118ef716ebd18e221c099
-kypost https://github.com/Busnes-app/KyPost-Server.git 3be33d01e33214385631f46c9bcaad3b6db3cf9e
-kynotes https://github.com/Busnes-app/KyNotes-server.git ee07f84865833da48aafee1066c78741e4b88cf2
-kydrive https://github.com/Busnes-app/kydrive-server.git b42acf9ff9aef4d6104973a3adc05fafe04f6396
+kycalendar https://github.com/Busnes-app/KyCalendar.git dfdf9419184bbac7f3780ade2960935b8c4f174e
+kyidentity https://github.com/Busnes-app/KyIdentity-server.git 46362b9ca9dcb4865af4ed186da4e5394700ea60
+kymessages https://github.com/Busnes-app/KyMessages-Native.git 566fc1d51e437b180499b04b0bf175f357e57750
+kypost https://github.com/Busnes-app/KyPost-Server.git 5e5ec5c6a999ae6d18be6202719b9b490b8c62c8
+kynotes https://github.com/Busnes-app/KyNotes-server.git 5893a263563314f22d5e40affa555fa7de2a351f
+kydrive https://github.com/Busnes-app/kydrive-server.git 44ed5c9ff7c184c77026447415e9998068657bbb

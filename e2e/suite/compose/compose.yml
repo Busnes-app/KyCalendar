@@ -144,6 +144,8 @@ services:
       KY_KYSIGNON_CLIENT_ID: kydrive
       KY_KYSIGNON_SECRET: ${E2E_KYDRIVE_CLIENT_SECRET:-}
       KY_KYSIGNON_HMAC_SECRET: ${E2E_KYDRIVE_HMAC:-}
+      # Phone sign-in is off without the app's published certificate; this one belongs to no app.
+      KY_ANDROID_ASSETLINKS_JSON: '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"org.kysecurity.drive.staging","sha256_cert_fingerprints":["00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"]}}]'
       KY_TRUSTED_PROXIES: ${E2E_NET:-10.213.77}.250/32
       KYDRIVE_S3_ENDPOINT: https://s3.e2e.test
       KYDRIVE_S3_BUCKET: kydrive

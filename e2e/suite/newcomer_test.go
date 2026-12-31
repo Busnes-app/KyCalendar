@@ -122,7 +122,7 @@ func (s *suite) startVault(t *testing.T, admin *person) bool {
 	const vault = "https://vault.e2e.test"
 	s.bucket("kyvault")
 	s.sql("postgres", "CREATE DATABASE kyvault")
-	client, _, hook := lateApp(t, admin, "kyvault", vault+"/api/oidc/backchannel-logout", vault+"/identity/connect/oidc-signin", vault+"/api/sync/events")
+	client, _, hook := lateApp(t, admin, "kyvault", vault+"/api/oidc/backchannel-logout", vault+"/api/sync/events", vault+"/identity/connect/oidc-signin")
 	s.setenv("E2E_VAULT_CLIENT_SECRET="+client, "E2E_VAULT_HMAC="+hook, "E2E_VAULT_INTERNAL_SECRET="+random(32), "E2E_MORE_APPS=,kyvault")
 	if out, err := s.compose("--profile", "vault", "up", "-d", "--wait", "--wait-timeout", "120", "kyvault", "kyvault-worker"); err != nil {
 		t.Fatalf("KyVault did not start: %v\n%s", err, out)
