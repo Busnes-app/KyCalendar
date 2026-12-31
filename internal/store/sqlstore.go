@@ -1126,7 +1126,7 @@ func (s *sessionStore) EndExportSignIns(ctx context.Context, sid, issuer, subjec
 	if err != nil {
 		return err
 	}
-	return s.end(ctx, EndExpired, "", `export_only AND `+where, args, `1 = 0`) // no phone exports
+	return s.end(ctx, endExport, "", `export_only AND `+where, args, `1 = 0`) // no phone exports
 }
 
 func (s *sessionStore) fenceSubject(ctx context.Context, issuer, subject string, cutoff, until time.Time) error {
@@ -1242,8 +1242,8 @@ func (u *userStore) operatorReset(ctx context.Context, actor Actor, update, user
 	return tx.Commit()
 }
 
-// grantTables hold everything a credential or a role has handed out.
-var grantTables = []string{"sessions", "mfa_challenges", "device_pairings", "app_passwords"}
+// grantTables hold everything a credential or a role has handed out. restored_sign_ins after sessions (noteRestored).
+var grantTables = []string{"sessions", "restored_sign_ins", "mfa_challenges", "device_pairings", "app_passwords"}
 
 // revokeGrants deletes every session, MFA challenge, device pairing and app password of userID.
 func (u *userStore) revokeGrants(ctx context.Context, tx *sql.Tx, userID string) error {
@@ -2319,14 +2319,27 @@ func (s *sessionStore) DeleteSession(ctx context.Context, tokenHashes ...string)
 		return nil
 	}
 	in, args := inList(tokenHashes)
-	_, err := s.store.db.ExecContext(ctx, s.store.rebind("DELETE FROM sessions WHERE token_hash IN ("+in+")"), args...)
-	return err
+	return s.delete(ctx, "token_hash IN ("+in+")", args...)
+}
+
+// delete deletes the sessions that match where and the notes of them (noteRestored), or nothing.
+func (s *sessionStore) delete(ctx context.Context, where string, args ...any) error {
+	tx, err := s.store.beginTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, s.store.rebind("DELETE FROM sessions WHERE "+where), args...); err != nil {
+		return err
+	}
+	if err := s.store.forgetRestored(ctx, tx, where, args); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *sessionStore) DeleteUserSessions(ctx context.Context, userID string) error {
-	q := s.store.rebind("DELETE FROM sessions WHERE user_id = ?")
-	_, err := s.store.db.ExecContext(ctx, q, userID)
-	return err
+	return s.delete(ctx, "user_id = ?", userID)
 }
 
 func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
@@ -2345,6 +2358,12 @@ func (s *sessionStore) CleanExpiredSessions(ctx context.Context) error {
 			return err
 		}
 		return s.markExpired(ctx, tx, tokens)
+	}); err != nil {
+		return err
+	}
+	if err := s.inBatches(ctx, `SELECT token_hash FROM restored_sign_ins WHERE expires_at <= ? ORDER BY expires_at`, []any{now}, func(tx *sql.Tx, tokens []string) error {
+		in, args := inList(tokens)
+		return s.store.forgetRestored(ctx, tx, `token_hash IN (`+in+`)`, args)
 	}); err != nil {
 		return err
 	}

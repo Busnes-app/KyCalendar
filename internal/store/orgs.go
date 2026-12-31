@@ -461,6 +461,9 @@ SELECT id, 0, 0 FROM orgs WHERE id IN `+list+` AND status <> 'deleted' ON CONFLI
 	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM sessions WHERE `+members(deleted, "deleted")), deleted...); err != nil {
 		return err
 	}
+	if err := s.forgetRestored(ctx, tx, members(deleted, "deleted"), deleted); err != nil {
+		return err
+	}
 	return s.calendars.closeMeetings(ctx, tx, members(deleted, "deleted"), deleted...)
 }
 

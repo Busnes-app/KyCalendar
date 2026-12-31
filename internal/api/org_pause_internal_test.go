@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -146,13 +147,13 @@ func (w *pauseWorld) signedOut(when string) { w.Helper(); w.want(when, 401, "", 
 func (w *pauseWorld) ended(when string) { w.Helper(); w.want(when, 401, "", 401, "account_revoked") }
 
 // logout is KyIdentity's logout token for alice, of sid or of every login, with ky_reason reason.
-func (w *pauseWorld) logout(sid, reason string) string {
+func (w *pauseWorld) logout(sid, reason string, more ...map[string]any) string {
 	w.Helper()
-	return w.logoutNaming("org-a", sid, reason)
+	return w.logoutNaming("org-a", sid, reason, more...)
 }
 
-// logoutNaming is that token for an org; "" leaves the claim out.
-func (w *pauseWorld) logoutNaming(org, sid, reason string) string {
+// logoutNaming is that token for an org, with more claims; "" leaves the claim out.
+func (w *pauseWorld) logoutNaming(org, sid, reason string, more ...map[string]any) string {
 	w.Helper()
 	claims := map[string]any{"iss": w.idp.URL, "aud": "kc", "sub": "alice", "jti": rand.Text(),
 		"iat": w.clock().Unix(), "exp": w.clock().Add(2 * time.Minute).Unix(),
@@ -165,6 +166,9 @@ func (w *pauseWorld) logoutNaming(org, sid, reason string) string {
 	}
 	if reason != "" {
 		claims["ky_reason"] = reason
+	}
+	for _, m := range more {
+		maps.Copy(claims, m)
 	}
 	return w.idp.sign(w.T, "logout+jwt", claims)
 }

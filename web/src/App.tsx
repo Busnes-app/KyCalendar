@@ -136,7 +136,10 @@ export const App: React.FC = () => {
       }
       const a = authResp.ok ? await authResp.json() : { authenticated: false };
       // Only the server's own word ends it. A 403 org_not_active or a proxy's refusal says nothing about the sign-in.
-      if (__KY_HOSTED_WEB__ && authResp.status === 200 && a.authenticated === false) setKeyLeft(await (await import('./calendarSession')).endedKeyLeft(kept));
+      // Neither does a 403 session_restored, after which the key may be the last one that opens the calendar.
+      // An administrator has no calendar here, so no unlock would judge a key that somebody else left.
+      const othersKey = a.user?.role === 'admin' && !!kept && kept !== 'unreadable' && kept.scope[2] !== a.user.sso_subject;
+      if (__KY_HOSTED_WEB__ && authResp.status === 200 && (a.authenticated === false || othersKey)) setKeyLeft(await (await import('./calendarSession')).endedKeyLeft(kept));
       if (a.authenticated) {
         if (!kept) setKeyLeft(false); // it went meanwhile; one that is still here is judged by the unlock
         setUser(a.exportOnly === true ? { ...a.user, exportOnly: true, orgLeaving: a.orgLeaving === true } : a.user);

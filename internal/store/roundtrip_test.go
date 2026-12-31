@@ -30,6 +30,7 @@ var fixture = []struct {
 	{`INSERT INTO sessions (token_hash, user_id, created_at, expires_at, hard_expires_at, unproven, sso_sid) VALUES ('s1', 'u1', ?, ?, ?, TRUE, 'sid')`, []any{fixtureTime, fixtureTime.Add(time.Hour), fixtureTime.Add(2 * time.Hour)}},
 	{`INSERT INTO calendar_handoff (session_id, org_id, subject, issuer, redirect_uri, code, nonce, public_key, expected, delivered, expires_ms) SELECT 's1',org_id,'fixture-sub','https://id.example','https://cal.example/cb','fixture-code','fixture-nonce','fixture-public',TRUE,TRUE,? FROM users WHERE id='u1'`, []any{fixtureTime.UnixMilli()}},
 	{`INSERT INTO calendar_initial_key_setup (session_id, public_key, code, cap_nonce, expires_ms) VALUES ('s1','fixture-public','fixture-code','fixture-allowance',?)`, []any{fixtureTime.UnixMilli()}},
+	{`INSERT INTO restored_sign_ins (token_hash, user_id, sso_sid, created_at, expires_at) VALUES ('s0', 'u1', 'sid-0', ?, ?)`, []any{fixtureTime, fixtureTime.Add(2 * time.Hour)}},
 	{`INSERT INTO native_phone_writers (session_id, public_key, signer_device, created_ms) VALUES ('s1','fixture-public','fixture-device',?)`, []any{fixtureTime.UnixMilli()}},
 	{`INSERT INTO native_session_tombstones (token_hash, expires_at, hard_expires_at, revoked) VALUES ('fixture-tomb',?,?,FALSE)`, []any{fixtureTime, fixtureTime}},
 	{`INSERT INTO mfa_challenges (token_hash, user_id, expires_at) VALUES ('m1', 'u1', ?)`, []any{fixtureTime}},

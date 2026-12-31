@@ -1,5 +1,5 @@
 import { KEY_LEFT } from './api';
-import { liveCalendarSession } from './calendarHandoff';
+import { liveCalendarSession, SessionRestored } from './calendarHandoff';
 import { storeKeyAgain } from './calendarAccount';
 import { calendarCrypto, wipeCalendarAccount, type AccountIdentity, type GuestOperation } from './calendarWasm';
 import { keepGrantMarks } from './grantMarks';
@@ -48,13 +48,13 @@ export async function forgetKey() {
 /** The key this browser keeps, read before the server is asked who is signed in. */
 export const keptKey = () => openKeyringStore('calendar').getKek().catch(() => 'unreadable' as const);
 
-/** Whether the key of a sign-in that the server says is over may still be here (dropEndedKey). */
+/** Whether the key of a sign-in that is over may still be here (dropEndedKey). */
 export async function endedKeyLeft(kept: Awaited<ReturnType<typeof keptKey>>) {
   if (!kept) return false;
   return kept === 'unreadable' || await dropEndedKey(kept).then(() => false, () => true);
 }
 
-/** Drops the key of a sign-in that the server says is over, here and in every other tab. Only the one that was
+/** Drops the key of a sign-in that is over, as the server or another person's sign-in says, here and in every other tab. Only the one that was
  * kept when the server was asked: another tab may have signed in meanwhile, and its key and open work stay. The
  * comparison, the word to the other tabs and the deletion are one transaction, in this order: a sign-in that stores
  * its key after it began with the new epoch and stays open. It throws if the key could not be deleted. */
@@ -120,6 +120,7 @@ export class CalendarSession {
     document.addEventListener('visibilitychange', this.wake, options);
     window.addEventListener('pagehide', () => this.lock(), options);
     window.addEventListener('ky-calendar-session-revoked', () => { void this.revoke(); }, options);
+    window.addEventListener('ky-calendar-session-restored', () => this.lock(), options);
     this.timer = setInterval(this.wake, maxAge);
   }
 
@@ -143,6 +144,13 @@ export class CalendarSession {
     if (this.lifetime.signal.aborted) return;
     this.close();
     this.locked();
+  }
+
+  /** What the server's word on the sign-in means here. After a restore of KyIdentity only this tab locks: the key in the
+   * browser may be the last one that opens the account's copy. Each other tab asks for itself. */
+  private async signInOver(error: unknown) {
+    if (error instanceof SessionRestored) this.lock();
+    if (error instanceof KeyringError && error.code === 'binding_expired') await this.revoke();
   }
 
   // Sign-out must clear the shared key even from a tab that already locked itself.
@@ -178,7 +186,7 @@ export class CalendarSession {
   async start(accountID: string) {
     this.checkEpoch();
     const session = await liveCalendarSession().catch(async error => {
-      if (error instanceof KeyringError && error.code === 'binding_expired') await this.revoke();
+      await this.signInOver(error);
       throw error;
     });
     this.checkEpoch();
@@ -224,7 +232,7 @@ export class CalendarSession {
       }
       this.checkedAt = Date.now();
     } catch (error) {
-      if (error instanceof KeyringError && error.code === 'binding_expired') await this.revoke();
+      await this.signInOver(error);
       throw error;
     }
   }

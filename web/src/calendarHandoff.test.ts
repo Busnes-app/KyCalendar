@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { webcrypto } from 'node:crypto';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { readWebProofSession, withCalendarHandoff } from './calendarHandoff';
+import { liveCalendarSession, readWebProofSession, SessionRestored, withCalendarHandoff } from './calendarHandoff';
 import { encodeBytes, type KeyringStore, type XWingAdapter } from './ky-ui/keyring';
 
 const proofRow = { account_id: 'usr-member', org_id: 'org-a', subject: 'member', proof_binding: 'a'.repeat(64) };
@@ -83,6 +83,18 @@ it('reads the binding only from the current same-origin authenticated session', 
   expect(fetch).toHaveBeenCalledWith('/api/auth/session', {
     method: 'GET', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
   });
+});
+
+it('tells a restore of KyIdentity from every other end of the sign-in', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ code: 'session_restored' }, { status: 403 }));
+  await expect(liveCalendarSession()).rejects.toBeInstanceOf(SessionRestored);
+  for (const other of [
+    Response.json({ code: 'session_revoked' }, { status: 401 }), Response.json({ code: 'session_restored' }, { status: 401 }), Response.json({}, { status: 401 }),
+    Response.json(null, { status: 401 }), new Response('session_restored', { status: 401 }),
+  ]) {
+    vi.mocked(fetch).mockResolvedValueOnce(other);
+    await expect(liveCalendarSession()).rejects.toMatchObject({ code: 'binding_expired' });
+  }
 });
 
 it.each([

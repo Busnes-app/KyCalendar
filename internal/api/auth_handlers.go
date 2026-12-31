@@ -241,8 +241,17 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		restored, err := s.signInRestored(r)
+		if err != nil {
+			s.writeUnavailable(w, err)
+			return
+		}
 		// The sign-in form that follows needs a CSRF token bound to this browser.
 		s.sessions.IssuePreSession(w)
+		if restored { // the page keeps its calendar key
+			s.writeAPIError(w, errSignInRestored)
+			return
+		}
 		s.writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
 		return
 	}

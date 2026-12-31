@@ -22,6 +22,7 @@ export async function secureFetch(input: RequestInfo | URL, init: RequestInit = 
     if (body?.code === 'session_revoked') window.dispatchEvent(new Event('ky-calendar-session-revoked'));
     if (body?.code === 'reload_required') throw new ReloadRequired();
   }
+  if (__KY_HOSTED_WEB__ && await refusedAs(response, 'session_restored')) window.dispatchEvent(new Event('ky-calendar-session-restored'));
   await announceOrgNotActive(response);
   return response;
 }
@@ -35,9 +36,11 @@ export const KEY_LEFT = 'ky-calendar-key-left';
 /** Whether this browser failed to store the newest record of a shared calendar (`detail`, grantMarks.ts). */
 export const GRANT_UNSAVED = 'ky-calendar-grant-unsaved';
 
-export async function orgNotActive(response: Response): Promise<boolean> {
-  return response.status === 403 && (await response.clone().json().catch(() => null))?.code === 'org_not_active';
+export async function refusedAs(response: Response, code: string): Promise<boolean> {
+  return response.status === 403 && (await response.clone().json().catch(() => null))?.code === code;
 }
+
+export const orgNotActive = (response: Response) => refusedAs(response, 'org_not_active');
 
 /** Shows the page of a stopped organisation if that is what the response says. */
 export async function announceOrgNotActive(response: Response): Promise<void> {

@@ -23,7 +23,7 @@ import (
 var tableClass = map[string]string{
 	"orgs": "p", "org_usage_buckets": "o", "owner_usage": "d",
 	"calendar_handoff": "d", "calendar_initial_key_setup": "d", "native_phone_writers": "d", // owned by the session
-	"users": "o", "sessions": "d", "mfa_challenges": "d", "device_pairings": "o",
+	"users": "o", "sessions": "d", "restored_sign_ins": "d", "mfa_challenges": "d", "device_pairings": "o",
 	"groups": "o", "group_members": "o", "audit_records": "o", "server_settings": "p",
 	"calendars": "o", "calendar_meta": "p", "calendar_objects": "o", "calendar_changes": "d",
 	"calendar_grants": "o", "calendar_account_grants": "d", "calendar_subscriptions": "d",

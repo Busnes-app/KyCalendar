@@ -98,6 +98,28 @@ func TestVerifyLogoutToken(t *testing.T) {
 		}
 	}
 
+	for name, c := range map[string]struct {
+		reason, claim any
+		want          bool
+	}{
+		"restored": {"sign_in_again", true, true}, "false": {"sign_in_again", false, false}, "absent": {"sign_in_again", "none", false},
+		"null": {"sign_in_again", nil, false}, "the word": {"sign_in_again", "true", false}, "a number": {"sign_in_again", 1, false},
+		"an object": {"sign_in_again", map[string]any{"true": true}, false}, "a list": {"sign_in_again", []bool{true}, false},
+		"access revoked": {"access_revoked", true, false}, "organisation": {"org_not_active", true, false}, "unknown reason": {"new", true, false},
+		"null reason": {nil, true, false}, "no reason": {"none", true, false},
+	} {
+		claims := valid()
+		if c.reason != "none" {
+			claims["ky_reason"] = c.reason
+		}
+		if c.claim != "none" {
+			claims["ky_restored"] = c.claim
+		}
+		if got, err := p.VerifyLogout(ctx, signJWT(t, key, typed(), claims)); err != nil || got.Restored != c.want {
+			t.Errorf("ky_restored, %s: %+v %v, want %v", name, got, err, c.want)
+		}
+	}
+
 	type mutation func(h map[string]string, c map[string]any) *rsa.PrivateKey
 	cases := map[string]mutation{
 		"foreign key":    func(h map[string]string, c map[string]any) *rsa.PrivateKey { return other },
