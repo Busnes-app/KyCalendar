@@ -21,6 +21,8 @@ const state = env('STATE', '/profile'); // browser profiles, passkeys, passwords
 const parts = env('PARTS', 'first,second,together,again').split(',');
 const mailpit = env('MAILPIT'); // a test mail sink's address; without it the run asks for codes and links on the terminal
 const domain = must('MAIL_DOMAIN');
+const agreement = env('AGREEMENT'); // where the page has to ask for the agreement to the documents; elsewhere it may
+if (!['', 'signup', 'setup', 'required'].includes(agreement)) { console.error('NEWCOMER_AGREEMENT is signup, setup or required (both)'); process.exit(64); }
 if (!mailpit) for (const who of ['FIRST', 'SECOND']) must(`${who}_CONTACT`); // real mail goes only to inboxes somebody can read
 mkdirSync(out, { recursive: true });
 mkdirSync(state, { recursive: true, mode: 0o700 });
@@ -243,6 +245,29 @@ async function mailed(to, pattern, what) {
   throw new Error(`${what} did not arrive within 90 s`);
 }
 
+// ---- the agreement to the service's documents ----
+/** Opens each document from the page, as its greyed-out box asks, and ticks the box. */
+async function agree(box, links, documents) {
+  const held = async (when) => { if (await box.isEnabled()) throw new Error(`the box for the agreement could be ticked ${when}`); };
+  const names = (await links.allInnerTexts()).map(squash);
+  if (names.length !== documents) throw new Error(`the agreement links to ${names.length} documents, not ${documents}: ${names.join(', ')}`);
+  await held('before any document was opened');
+  for (const [i, name] of names.entries()) {
+    const [tab] = await Promise.all([now.ctx.waitForEvent('page', { timeout: 30_000 }).catch(() => { throw new Error(`"${name}" opened no new tab`); }), links.nth(i).click()]);
+    await tab.waitForLoadState('domcontentloaded', { timeout: 30_000 }).catch(() => {});
+    const status = await tab.evaluate(() => performance.getEntriesByType('navigation')[0]?.responseStatus).catch(() => 0);
+    trail(`opened "${name}" in a new tab (${status === 200 ? where(tab) : 'it did not load'})`);
+    // The documents are on the service's public website, which a throwaway install doesn't have.
+    if (status !== 200 && !mailpit) await stuck(`"${name}" did not load, and the page asks to read it`);
+    await tab.close();
+    await page().bringToFront();
+    if (i < names.length - 1) await held(`before "${names[i + 1]}" was opened`);
+  }
+  await wait('a box that can be ticked once every document was opened', () => box.isEnabled(), 10_000);
+  await box.check();
+  trail('ticked the box for the agreement');
+}
+
 // ---- the identity service's pages ----
 const id = new URL(issuer).host;
 const sidebar = () => page().locator('.ky-sidebar');
@@ -251,6 +276,14 @@ async function choosePassword() {
   await (await see(page().locator('#new-password'), 'the field for a new password', 60_000)).fill(p.password);
   await page().locator('#confirm-password').fill(p.password);
   const send = page().locator('form button[type=submit]').filter({ visible: true }).first();
+  // The page asks the service whether this person still has to agree, and holds the button until it knows.
+  const box = page().locator('#setup-agreement');
+  await wait('the box for the agreement or a button that is not held for it', async () => await shown(box) || !(await send.evaluate((b) => b.disabled)));
+  if (await shown(box)) {
+    if (p.agreed) throw new Error('the account setup asks for the agreement again, after the sign-up asked for it');
+    await agree(box, page().locator('.ky-setup-agreement a'), 2);
+  } else if (['setup', 'required'].includes(agreement) && !p.agreed && (p === second || trial)) await missing('the box for the agreement')();
+  else trail(p.agreed ? 'no box for the agreement: it was given at the sign-up' : 'no box for the agreement');
   const since = Date.now();
   await wait('the button that saves the password', async () => await send.getAttribute('aria-disabled') !== 'true' && await send.isEnabled(), 180_000);
   if (Date.now() - since > 15_000) await stuck(`The button after the new password stayed off for ${Math.round((Date.now() - since) / 1000)} s`);
@@ -586,6 +619,13 @@ if (parts.includes('first')) {
     await page().locator('#name').fill(first.name);
     const plan = page().locator('#plan');
     if (await shown(plan)) await plan.selectOption(env('PLAN', 'family')).catch(async () => plan.selectOption({ label: 'Family' }));
+    const box = page().locator('#agree');
+    if (await shown(box)) {
+      await agree(box, page().locator('#agree-text a'), 3);
+      first.agreed = true;
+      save();
+    } else if (['signup', 'required'].includes(agreement)) await missing('the box for the agreement')();
+    else trail('no box for the agreement');
     await picture('trial-form');
     await click(page(), 'button', 'Start free trial', 60_000);
     trail('"Start free trial"');
