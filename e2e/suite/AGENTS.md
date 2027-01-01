@@ -112,7 +112,8 @@ repository as a copy.
   while that file exists, and touching `<file>.go` runs the script again with two new people. `E2E_BILLING_COMPOSE` names a
   compose file from outside this public repository that adds a billing service (profile `billing`, `startBilling`); without
   it the trial and members pages are NOT RUN. `E2E_VAULT_COMPOSE` does the same for KyVault (profile `vault`, `startVault`);
-  without it the Vault steps are NOT RUN. `E2E_BROWSER_MEMORY` sets the browser's memory.
+  without it the Vault steps are NOT RUN. `E2E_AGREEMENT=required` fails the run when the trial page has no box for the
+  agreement (`agree` in the script, which takes either page). `E2E_BROWSER_MEMORY` sets the browser's memory.
 - `tree_test.go`: unit test (no Docker) of `orgPrefixes`, the `fs.tree` parser behind
   `s3OrgFiles`, on a listing captured from the pinned SeaweedFS (`testdata/`).
 - `scenarios_test.go`: `TestScenarios`, covering S1–S3, S6, and S7 of the design across all

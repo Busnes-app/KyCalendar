@@ -26,6 +26,9 @@ func TestNewcomer(t *testing.T) {
 	if os.Getenv("E2E_NEWCOMER") == "" {
 		t.Skip("set E2E_NEWCOMER=1 to rehearse the newcomer run")
 	}
+	if agreement := os.Getenv("E2E_AGREEMENT"); agreement != "" && (agreement != "required" || os.Getenv("E2E_BILLING_COMPOSE") == "") {
+		t.Fatal("E2E_AGREEMENT is unset or required, and needs E2E_BILLING_COMPOSE: only the sign-up page asks here")
+	}
 	s := start(t)
 	sink := mailSink{t, "http://" + hostPort(t, s.compose, "mail", "8025")}
 	s.staff.admin(s.adminPass, 200, "PUT", issuer+"/api/admin/suite-settings/email-domains", map[string]any{"domains": []string{suiteMail}})
@@ -62,6 +65,9 @@ func (s *suite) newcomers(t *testing.T, billing, portal platform, withBilling, w
 	billing.t, portal.t = t, t
 	first, second := "try-"+random(3), "try-"+random(3)
 	if withBilling {
+		if os.Getenv("E2E_AGREEMENT") != "" {
+			more = append(more, "NEWCOMER_AGREEMENT=signup") // this KyIdentity is no hosted build: it has no documents and asks nobody
+		}
 		run := s.newcomerScript(t, first, second, append(more, "NEWCOMER_TRIAL="+billingOrigin+"/trial", "NEWCOMER_MEMBERS="+billingOrigin+"/billing/members")...)
 		run("first,second,together,again")
 		return

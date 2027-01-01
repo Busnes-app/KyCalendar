@@ -17,7 +17,9 @@ noticed by itself; look through the pictures as well.
 
 `newcomer.sh rehearse` runs the same script on a throwaway install of the commits in `apps.lock`.
 The trial, the invitation page and Vault come from services outside this repository: without
-`E2E_BILLING_COMPOSE` and `E2E_VAULT_COMPOSE` (see `AGENTS.md`) their steps are NOT RUN.
+`E2E_BILLING_COMPOSE` and `E2E_VAULT_COMPOSE` (see `AGENTS.md`) their steps are NOT RUN. With
+`E2E_AGREEMENT=required` the trial page must ask for the agreement. The account setup never asks
+in a rehearsal: only a hosted build of KyIdentity has documents.
 
 ## Before it starts
 
@@ -29,6 +31,10 @@ The trial, the invitation page and Vault come from services outside this reposit
   with `NEWCOMER_MAILPIT` it reads them from a test mail sink instead.
   Take real inboxes and open the mailed invitation link itself: that confirms the address. Without a
   test mail sink the run does not start before both are given.
+- Where a page asks for the agreement to the service's documents, the run opens each document, ticks the
+  box and notes it under "What was pressed"; where no box is there, it goes on and notes that. Once the
+  service must ask, `NEWCOMER_AGREEMENT` makes a missing box a FAIL: `signup` for the trial page, `setup` for
+  the account setup of a person who hasn't agreed yet, `required` for both.
 - The two names before the @ are free. They are `try-<random>-first` and `-second`, unless
   `NEWCOMER_FIRST_LOCAL` and `NEWCOMER_SECOND_LOCAL` say otherwise.
 - The run opens Mail first and waits there until the mailbox exists.
